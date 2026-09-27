@@ -13,6 +13,7 @@ import {
   isExplicitMidFlowEdit,
   isLocationRefusal,
   hasAddressEvidence,
+  isBareMenuMention,
   isMenuRequest,
   isOrderDonePhrase,
   isPaymentQuestion,
@@ -311,4 +312,79 @@ test('isMenuRequest: word limit, conditional fillers, voice placeholder', () => 
   assert.equal(isMenuRequest('bir menü gönderir misiniz'), true);
   assert.equal(isMenuRequest('Voice message'), false);
   assert.equal(isMenuRequest(''), false);
+});
+
+// Review 27.09: punctuation, everyday greetings/verbs, evaluative sentences.
+test('isMenuRequest: punctuation separates words, only apostrophes are deleted', () => {
+  for (const t of [
+    'Merhaba,menüyü görebilir miyim',
+    'Tamam,menüyü görebilir miyim',
+    'İyi akşamlar,menüyü atar mısınız',
+    'Selam.Menü atar mısın',
+    'tamam,menü',
+    'menü!!',
+    "menü’yü atar mısınız",
+  ]) {
+    assert.equal(isMenuRequest(t), true, `menu request expected: ${t}`);
+  }
+  // a separator no longer glues a product onto the head word
+  for (const t of ['Menü,Adana', 'menü/adana', 'menü-adana']) {
+    assert.equal(isMenuRequest(t), false, `not a menu request: ${t}`);
+  }
+});
+
+test('isMenuRequest: everyday greetings, thanks and request verbs', () => {
+  for (const t of [
+    'merhabalar menüyü görebilir miyim',
+    'günaydın menü',
+    'iyi geceler menü atar mısınız',
+    'kolay gelsin menü atar mısınız',
+    'İyi günler kolay gelsin menüyü atar mısınız',
+    'selamün aleyküm menü',
+    'menüyü atar mısınız teşekkürler',
+    'menüyü tekrar atar mısın',
+    'menüyü bir daha atar mısın',
+    'menüyü yollayabilir misiniz',
+    'menüyü paylaşabilir misiniz',
+    'menüyü atsanıza',
+    'menüyü nereden görebilirim',
+    'menüye nasıl bakabilirim',
+    'menü nerde',
+    'bugün neler var',
+    'fiyat listesi istiyorum',
+    'menünüzü istiyorum',
+  ]) {
+    assert.equal(isMenuRequest(t), true, `menu request expected: ${t}`);
+  }
+  // "tekrar/yine/daha" need a request verb; "istiyorum" still needs gör*/bak* (or a price list)
+  for (const t of ['yine menü', 'menüyü istiyorum', 'daha menü', 'menü tekrar']) {
+    assert.equal(isMenuRequest(t), false, `not a menu request: ${t}`);
+  }
+});
+
+test('isMenuRequest: "my menu", menu options and judgements are not requests', () => {
+  for (const t of [
+    'menüm nerede',
+    'menümü ne zaman getirirsiniz',
+    'menüsüz',
+    'menülü',
+    'menü iyi',
+    'menü tamam',
+    'fiyatlar tamam',
+    'menü evet',
+  ]) {
+    assert.equal(isMenuRequest(t), false, `not a menu request: ${t}`);
+  }
+  // an acknowledgement in FRONT of the head still asks; "iyi" as a greeting still counts
+  assert.equal(isMenuRequest('evet menü'), true);
+  assert.equal(isMenuRequest('iyi akşamlar menü'), true);
+});
+
+test('isBareMenuMention: the word alone may answer "Dürüm mü, Menü mü?"; an explicit request may not', () => {
+  for (const t of ['menü', 'Menü', 'menüyü', 'menü lütfen', 'tamam menü']) {
+    assert.equal(isBareMenuMention(t), true, `bare mention expected: ${t}`);
+  }
+  for (const t of ['menüyü göster', 'menü atar mısın', 'menünüz var mı', 'menüde neler var', 'fiyat listesi', 'pizza menü']) {
+    assert.equal(isBareMenuMention(t), false, `not a bare mention: ${t}`);
+  }
 });

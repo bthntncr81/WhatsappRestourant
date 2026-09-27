@@ -37,6 +37,7 @@ import { geoService } from '../geo.service';
 import { menuCandidateService } from '../nlu/menu-candidate.service';
 import { whatsappProviderService } from '../whatsapp-provider.service';
 import { chatbotService } from '../chatbot.service';
+import { whisperService } from '../nlu/whisper.service';
 import { TEMPLATES } from '../message-templates';
 import type { GeoCheckResult, MessageDto, WhatsAppWebhookPayload } from '@whatres/shared';
 
@@ -266,6 +267,26 @@ function send(text: string, payload: Partial<WhatsAppWebhookPayload> = {}, kind 
     message,
     payload as WhatsAppWebhookPayload
   );
+}
+/** A voice note the (stubbed) Whisper transcribes as `transcript`. */
+function sendVoice(transcript: string) {
+  stub(whisperService, 'isAvailable', () => true);
+  stub(whisperService, 'transcribeVoiceMessage', async () => transcript);
+  const message = {
+    id: `m${++msgSeq}`,
+    kind: 'VOICE',
+    text: null,
+    direction: 'IN',
+    payloadJson: { voiceId: 'v1' },
+  } as unknown as MessageDto;
+  return conversationFlowService.handleIncomingMessage('t1', 'c1', message, {} as WhatsAppWebhookPayload);
+}
+/** A tenant whose working hours say "closed today" (every day is closed). */
+function closedToday() {
+  const closed = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+  fake.__handlers.tenant = {
+    findUnique: async () => ({ isBusy: false, busyEstimateMinutes: null, busyMessage: null, workingHours: { closed } }),
+  };
 }
 const said = (sent: Sent[], re: RegExp) => sent.some((m) => re.test(m.body));
 const bodies = (sent: Sent[]) => JSON.stringify(sent.map((m) => `${m.method}: ${m.body}`));
@@ -749,4 +770,261 @@ test('test console: menu images come back as media, not as "Menu" lines in the r
     { type: 'IMAGE', url: 'https://cdn.test/menu-2.jpg', caption: 'Pizzalar' },
   ]);
   assert.equal(r.reply, `${TEMPLATES.menuMediaIntro}\n\n${TEMPLATES.menuMediaFooter}`);
+});
+
+// ---------------------------------------------------------------- review 27.09 (regressions found on the branch)
+
+/** OPTION_SELECTION for a burger whose first group is Servis [Tek, Menü]; returns the orderItem updates. */
+function burgerOptionStep() {
+  const updates: any[] = [];
+  fake.__handlers.orderItem = {
+    findFirst: async () => ({ id: 'oi1', menuItemId: 'mi-burger', optionsJson: [], unitPrice: 300 }),
+    update: async (a: any) => {
+      updates.push(a);
+      return { id: 'oi1' };
+    },
+    findMany: async () => [{ unitPrice: 300, qty: 1 }],
+  };
+  fake.__handlers.menuItem = {
+    findUnique: async () => ({
+      id: 'mi-burger',
+      name: 'Hamburger',
+      optionGroups: [
+        {
+          group: {
+            name: 'Servis',
+            required: true,
+            minSelect: 1,
+            maxSelect: 1,
+            options: [
+              { name: 'Tek', priceDelta: 0 },
+              { name: 'Menü', priceDelta: 80 },
+            ],
+          },
+        },
+        {
+          group: {
+            name: 'İçecek',
+            required: true,
+            minSelect: 1,
+            maxSelect: 1,
+            options: [{ name: 'Kola', priceDelta: 0 }],
+          },
+        },
+      ],
+    }),
+  };
+  return updates;
+}
+
+test('OPTION_SELECTION: a TYPED "Menü" that names an open option selects it (not a menu dump)', async () => {
+  const s = setupFlow({ phase: 'ORDER_COLLECTING', conv: { flowSubState: 'OPTION_SELECTION' } });
+  const updates = burgerOptionStep();
+  await send('Menü');
+  assert.equal(updates[0]?.data?.optionsJson?.[0]?.groupName, 'Servis', `option not selected: ${bodies(s.sent)}`);
+  assert.equal(updates[0]?.data?.optionsJson?.[0]?.priceDelta, 80);
+  assert.ok(!s.sent.some((m) => m.method === 'sendImage'), bodies(s.sent));
+  assert.ok(s.sent.some((m) => m.method === 'sendListMessage' && /İçecek/.test(m.body)), bodies(s.sent));
+});
+
+test('OPTION_SELECTION: "menüyü göster" is still a menu request there (no option is called that)', async () => {
+  const s = setupFlow({ phase: 'ORDER_COLLECTING', conv: { flowSubState: 'OPTION_SELECTION' } });
+  const updates = burgerOptionStep();
+  await send('menüyü göster');
+  expectMenuThenSameStep(s, (m) => m.method === 'sendListMessage' && /Servis/.test(m.body));
+  assert.equal(updates.length, 0);
+});
+
+const MENU_CHOICE = 'Tavuk Doner olarak hangisini istersiniz: Durum mu, Menu mu?';
+
+test('clarification offering "... Menü": a bare "menü" is the answer — it reaches the NLU (SEAMLESS_ADDITION)', async () => {
+  const s = setupFlow({
+    phase: 'ORDER_COLLECTING',
+    conv: { flowSubState: 'SEAMLESS_ADDITION', flowMetadata: JSON.stringify({ parentOrderId: 'o0' }) },
+    messageFindMany: () => [{ kind: 'TEXT', text: MENU_CHOICE, payloadJson: { isSystemMessage: true } }],
+  });
+  stub(orderService, 'getOrder', async () => null);
+  await send('menü');
+  assert.equal(s.nluCalls.length, 1, bodies(s.sent));
+  assert.equal(s.nluCalls[0][3], 'menü');
+  assert.ok(!s.sent.some((m) => m.method === 'sendImage'), bodies(s.sent));
+});
+
+test('clarification offering "... Menü": a bare "menü" reaches the NLU in ORDER_COLLECTING too', async () => {
+  const s = setupFlow({
+    phase: 'ORDER_COLLECTING',
+    messageFindMany: () => [{ kind: 'TEXT', text: MENU_CHOICE, payloadJson: { isSystemMessage: true } }],
+  });
+  await send('menü');
+  assert.equal(s.nluCalls.length, 1, bodies(s.sent));
+  assert.ok(!s.sent.some((m) => m.method === 'sendImage'), bodies(s.sent));
+});
+
+test('clarification offering "... Menü": an explicit "menüyü göster" still gets the menu, then the question again', async () => {
+  const s = setupFlow({
+    phase: 'ORDER_COLLECTING',
+    conv: { flowSubState: 'SEAMLESS_ADDITION', flowMetadata: JSON.stringify({ parentOrderId: 'o0' }) },
+    messageFindMany: () => [{ kind: 'TEXT', text: MENU_CHOICE, payloadJson: { isSystemMessage: true } }],
+  });
+  await send('menüyü göster');
+  expectMenuThenSameStep(s, (m) => m.body === MENU_CHOICE);
+});
+
+test('a cart summary naming "2\'li Pizza Menü" is no clarification: a bare "menü" gets the menu', async () => {
+  const s = setupFlow({
+    phase: 'ORDER_COLLECTING',
+    messageFindMany: () => [
+      {
+        kind: 'TEXT',
+        text: "Siparisiniz:\n\n  1x 2'li Pizza Menü\n\nOnayliyor musunuz?",
+        payloadJson: { isSystemMessage: true, interactive: { buttons: [{ id: 'confirm_order', title: 'Onayla' }] } },
+      },
+    ],
+  });
+  await send('menü');
+  expectMenuWithFooter(s);
+  assert.equal(s.conv.phase, 'ORDER_COLLECTING');
+});
+
+test('voice note transcribed as "menü" gets the menu in ORDER_COLLECTING / ORDER_REVIEW / LOCATION_REQUEST', async () => {
+  const cases: Array<[string, (m: Sent) => boolean]> = [
+    ['ORDER_COLLECTING', () => true],
+    ['ORDER_REVIEW', hasButton('confirm_order')],
+    ['LOCATION_REQUEST', (m) => m.method === 'sendLocationRequest'],
+  ];
+  for (const [phase, isQuestion] of cases) {
+    const s = setupFlow({ phase });
+    await sendVoice('menü');
+    assert.ok(s.sent.some((m) => m.method === 'sendImage'), `${phase}: menu not sent: ${bodies(s.sent)}`);
+    assert.equal(s.nluCalls.length, 0, `${phase}: reached the NLU`);
+    assert.equal(s.conv.phase, phase);
+    if (phase !== 'ORDER_COLLECTING') expectMenuThenSameStep(s, isQuestion);
+    else assert.equal(s.order.items.length, 1);
+    assert.equal(s.order.deliveryAddress, null, `${phase}: "menü" stored as the address`);
+    restores.splice(0).reverse().forEach((r) => r());
+    fake.__reset();
+  }
+});
+
+test('ORDER_COLLECTING: "tavuk menü olsun" / "2\'li menü olsun" are orders — NLU, never the confirm shortcut', async () => {
+  for (const text of ['tavuk menü olsun', "2'li menü olsun", 'çocuk menüsü olsun']) {
+    const s = setupFlow({ phase: 'ORDER_COLLECTING' });
+    await send(text);
+    assert.equal(s.nluCalls.length, 1, `${text}: ${bodies(s.sent)}`);
+    assert.equal(s.order.items.length, 2, `${text}: item dropped`);
+    assert.ok(!s.sent.some((m) => m.method === 'sendImage'), bodies(s.sent));
+    restores.splice(0).reverse().forEach((r) => r());
+    fake.__reset();
+  }
+});
+
+test('ORDER_COLLECTING: "kola olsun" names a product (menu match) — NLU; a lone "tamam" still shows the cart', async () => {
+  let s = setupFlow({ phase: 'ORDER_COLLECTING', candidates: [{ menuItemId: 'mi-kola', name: 'Kola', score: 0.9 }] });
+  await send('kola olsun');
+  assert.equal(s.nluCalls.length, 1, bodies(s.sent));
+  restores.splice(0).reverse().forEach((r) => r());
+  fake.__reset();
+
+  s = setupFlow({ phase: 'ORDER_COLLECTING' });
+  await send('tamam');
+  assert.equal(s.nluCalls.length, 0);
+  assert.ok(s.sent.some(hasButton('confirm_order')), bodies(s.sent));
+  assert.equal(s.conv.phase, 'ORDER_REVIEW');
+});
+
+test('ORDER_COLLECTING: "Tamam,menüyü görebilir miyim" is a menu request, not "tamam" (no jump to review)', async () => {
+  const s = setupFlow({ phase: 'ORDER_COLLECTING' });
+  await send('Tamam,menüyü görebilir miyim');
+  expectMenuWithFooter(s);
+  assert.equal(s.conv.phase, 'ORDER_COLLECTING');
+  assert.ok(!s.sent.some(hasButton('confirm_order')), bodies(s.sent));
+});
+
+test('outside working hours: a menu request in a free state gets the hours text, as before (closed unchanged)', async () => {
+  for (const phase of ['IDLE', 'ORDER_CONFIRMED', 'AGENT_HANDOFF']) {
+    const s = setupFlow({ phase, order: null });
+    closedToday();
+    await send('menü');
+    assert.ok(said(s.sent, /Bugun kapali gunumuz/), `${phase}: ${bodies(s.sent)}`);
+    assert.ok(!s.sent.some((m) => m.method === 'sendImage'), `${phase}: menu sent while closed`);
+    assert.ok(!s.sent.some((m) => m.body === FOOTER), `${phase}: order-inviting footer sent while closed`);
+    assert.equal(s.conv.phase, 'IDLE');
+    restores.splice(0).reverse().forEach((r) => r());
+    fake.__reset();
+  }
+});
+
+test('outside working hours: KVKK first contact + "menü" → the notice, then the hours text, no menu', async () => {
+  const s = setupFlow({ phase: 'IDLE', order: null, conv: { kvkkConsentAt: null } });
+  closedToday();
+  await send('menüyü görebilir miyim');
+  assert.match(s.sent[0]?.body ?? '', /kişisel verileriniz işlenmektedir/);
+  assert.ok(said(s.sent, /Bugun kapali gunumuz/), bodies(s.sent));
+  assert.ok(!s.sent.some((m) => m.method === 'sendImage'), bodies(s.sent));
+});
+
+test('SEAMLESS_ADDITION: an order-status notice sent after the clarification is skipped — the question comes back', async () => {
+  const clarification = 'Kola kutu mu sise mi olsun?';
+  const s = setupFlow({
+    phase: 'ORDER_COLLECTING',
+    conv: { flowSubState: 'SEAMLESS_ADDITION', flowMetadata: JSON.stringify({ parentOrderId: 'o0' }) },
+    messageFindMany: () => [
+      { kind: 'SYSTEM', text: 'Siparisiniz #12 onaylandi! Hazirlaniyor...', payloadJson: null },
+      { kind: 'TEXT', text: TEMPLATES.restaurantApproved(12), payloadJson: { isSystemMessage: true } },
+      { kind: 'TEXT', text: TEMPLATES.orderPreparing(12), payloadJson: { isSystemMessage: true } },
+      { kind: 'TEXT', text: clarification, payloadJson: { isSystemMessage: true } },
+    ],
+  });
+  await send('menü');
+  expectMenuThenSameStep(s, (m) => m.body === clarification);
+  assert.ok(!said(s.sent, /onaylandi|hazirlaniyor/i), `a status notice was re-sent: ${bodies(s.sent)}`);
+});
+
+test('ORDER_REVIEW with no draft left: menu + footer, phase IDLE — never a dangling bridge', async () => {
+  const s = setupFlow({ phase: 'ORDER_REVIEW', order: null, conv: { activeOrderId: 'gone' } });
+  await send('menü');
+  expectMenuWithFooter(s);
+  assert.equal(s.conv.phase, 'IDLE');
+  assert.equal(s.conv.activeOrderId, null);
+});
+
+test('PAYMENT_PENDING with an expired link: the menu, then the payment choice — the old link is never re-sent', async () => {
+  const s = setupFlow({
+    phase: 'PAYMENT_PENDING',
+    pendingPayment: {
+      checkoutFormUrl: 'https://pay.test/old',
+      createdAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
+    },
+  });
+  await send('menü');
+  assert.ok(s.sent.some((m) => m.method === 'sendImage'), bodies(s.sent));
+  assert.ok(!said(s.sent, /pay\.test\/old/), `expired link re-sent: ${bodies(s.sent)}`);
+  const iBridge = s.sent.findIndex((m) => m.body === BRIDGE);
+  assert.ok(iBridge >= 0 && s.sent.some((m, i) => i > iBridge && m.body === TEMPLATES.paymentLinkExpired), bodies(s.sent));
+  assert.ok(s.sent.some((m, i) => i > iBridge && hasButton('pay_cash')(m)), bodies(s.sent));
+  assert.equal(s.conv.phase, 'PAYMENT_METHOD_SELECTION');
+  assert.equal(s.cashPayments.length + s.cardPayments.length + s.statusChanges.length, 0);
+});
+
+test('survey / consent: a comment that mentions the menu is still a comment; a greeting + request still closes consent', async () => {
+  let s = setupFlow({
+    phase: 'ORDER_CONFIRMED',
+    order: null,
+    conv: { flowSubState: 'SURVEY_COMMENT', flowMetadata: JSON.stringify({ surveyOrderId: 'o9', surveyId: 'sv1' }) },
+  });
+  await send('menü iyi');
+  assert.equal(s.comments.length, 1, bodies(s.sent));
+  assert.ok(!s.sent.some((m) => m.method === 'sendImage'), bodies(s.sent));
+  restores.splice(0).reverse().forEach((r) => r());
+  fake.__reset();
+
+  for (const text of ['İyi akşamlar,menüyü atar mısınız', 'İyi günler kolay gelsin menüyü atar mısınız']) {
+    s = setupFlow({ phase: 'ORDER_CONFIRMED', order: null, conv: { flowSubState: 'BROADCAST_OPT_IN_ASKED' } });
+    await send(text);
+    expectMenuWithFooter(s);
+    assert.equal(s.optIns.length, 0, `${text}: campaign consent recorded`);
+    assert.equal(s.conv.flowSubState, null);
+    restores.splice(0).reverse().forEach((r) => r());
+    fake.__reset();
+  }
 });

@@ -738,6 +738,7 @@ export function isUndoLastChangeIntent(raw: string): 'undo' | 'soft' | null {
   return null;
 }
 
+
 // ==================== MENU REQUEST ====================
 
 // Menu-request contract (27.09): the ONLY words that may stand next to the head
@@ -745,35 +746,94 @@ export function isUndoLastChangeIntent(raw: string): 'undo' | 'soft' | null {
 // an order ("menuden adana istiyorum") — makes the text something other than a
 // plain "show me the menu". Verbs are whole words, never stems.
 const MENU_REQUEST_VERBS = new Set([
-  'goster', 'gosterir', 'gosterin', 'gosterirmisin', 'gosterirmisiniz', 'gostersene', 'gosterebilir',
-  'gosterebilirmisin', 'gosterebilirmisiniz', 'gonder', 'gonderir', 'gonderin', 'gonderirmisin',
-  'gonderirmisiniz', 'gondersene', 'gonderebilir', 'gonderebilirmisin', 'gonderebilirmisiniz', 'at',
-  'atar', 'atin', 'atsana', 'atarmisin', 'atarmisiniz', 'atabilir', 'atabilirmisin', 'atabilirmisiniz',
-  'ativer', 'yolla', 'yollar', 'yollayin', 'yollarmisin', 'yollarmisiniz', 'paylas', 'paylasir',
-  'paylasin', 'paylasirmisin', 'paylasirmisiniz', 'gor', 'gorebilir', 'gorebilirmiyim', 'gorebilirmiyiz',
-  'gorelim', 'goreyim', 'gormek', 'bak', 'bakabilir', 'bakabilirmiyim', 'bakabilirmiyiz', 'bakmak',
-  'bakiyim', 'alabilir', 'alabilirmiyim', 'alabilirmiyiz', 'verir', 'verirmisin', 'verirmisiniz',
-  'verebilir', 'verebilirmisin', 'verebilirmisiniz', 'yazar', 'yazarmisin', 'yazarmisiniz', 'ilet',
-  'iletir', 'iletirmisin', 'iletirmisiniz', 'ogrenebilir', 'ogrenebilirmiyim',
+  'goster', 'gosterir', 'gosterin', 'gosterirmisin', 'gosterirmisiniz', 'gostersene', 'gostersenize',
+  'gosterebilir', 'gosterebilirmisin', 'gosterebilirmisiniz', 'gonder', 'gonderir', 'gonderin',
+  'gonderirmisin', 'gonderirmisiniz', 'gondersene', 'gondersenize', 'gonderebilir', 'gonderebilirmisin',
+  'gonderebilirmisiniz', 'at', 'atar', 'atin', 'atsana', 'atsaniza', 'atarmisin', 'atarmisiniz', 'atabilir',
+  'atabilirmisin', 'atabilirmisiniz', 'ativer', 'yolla', 'yollar', 'yollayin', 'yollasana', 'yollarmisin',
+  'yollarmisiniz', 'yollayabilir', 'yollayabilirmisin', 'yollayabilirmisiniz', 'paylas', 'paylasir',
+  'paylasin', 'paylasirmisin', 'paylasirmisiniz', 'paylasabilir', 'paylasabilirmisin', 'paylasabilirmisiniz',
+  'gor', 'gorebilir', 'gorebilirim', 'gorebilirmiyim', 'gorebilirmiyiz', 'gorelim', 'goreyim', 'gormek',
+  'bak', 'bakabilir', 'bakabilirim', 'bakabilirmiyim', 'bakabilirmiyiz', 'bakmak', 'bakiyim', 'alabilir',
+  'alabilirmiyim', 'alabilirmiyiz', 'verir', 'verirmisin', 'verirmisiniz', 'verebilir', 'verebilirmisin',
+  'verebilirmisiniz', 'yazar', 'yazarmisin', 'yazarmisiniz', 'ilet', 'iletir', 'iletirmisin', 'iletirmisiniz',
+  'ogrenebilir', 'ogrenebilirmiyim',
 ]);
 const MENU_REQUEST_FILLERS = new Set([
-  // question / courtesy
+  // question / courtesy / thanks
   'mi', 'mu', 'misin', 'misiniz', 'musun', 'musunuz', 'miyim', 'miyiz', 'var', 'varmi', 'acaba', 'lutfen',
-  'rica', 'ederim', 'bakalim', 'bakayim',
-  // address / greeting
-  'hocam', 'abi', 'abla', 'kardesim', 'reis', 'kral', 'usta', 'efendim', 'merhaba', 'selam', 'selamlar',
-  'slm', 'mrb', 'sa', 'iyi', 'gunler', 'aksamlar',
-  // acknowledgement
-  'tamam', 'ok', 'okey', 'peki', 'evet', 'simdi', 'hemen',
-  // pronoun / adjective
+  'rica', 'ederim', 'ederiz', 'bakalim', 'bakayim', 'tesekkurler', 'tesekkur', 'sagol', 'sagolun',
+  // address / greeting ("iyi" is below: only as "iyi gunler / aksamlar / geceler")
+  'hocam', 'abi', 'abla', 'kardesim', 'reis', 'kral', 'usta', 'efendim', 'merhaba', 'merhabalar', 'selam',
+  'selamlar', 'slm', 'mrb', 'sa', 'selamun', 'aleykum', 'gunaydin', 'gunler', 'aksamlar', 'geceler', 'kolay',
+  'gelsin',
+  // pronoun / adjective / adverb
   'bana', 'bize', 'sizin', 'sizde', 'sizden', 'guncel', 'yeni', 'tum', 'butun', 'tam', 'nedir', 'ne',
-  'neler', 'nerede', 'nereden', 'nasil',
+  'neler', 'nerede', 'nereden', 'nerde', 'nerden', 'nasil', 'bugun', 'simdi', 'hemen',
   ...MENU_REQUEST_VERBS,
 ]);
-// Filler only next to a see/look verb ("menuyu gormek istiyorum"); "menu istiyorum" may be an order.
+// Filler only in front of the head: "tamam menuyu goster" asks for it, "menu tamam" / "fiyatlar tamam" judges it.
+const MENU_REQUEST_ACK = new Set(['tamam', 'ok', 'okey', 'peki', 'evet']);
+// "iyi" only as a greeting ("iyi aksamlar"); "menu iyi" is a comment.
+const MENU_REQUEST_GOOD_TIMES = new Set(['gunler', 'aksamlar', 'geceler']);
+// Filler only next to a request verb ("bi menu atar misin", "menuyu tekrar atar misin");
+// "bir menu" / "yine menu" are orders. "daha" only in "bir daha".
+const MENU_REQUEST_WITH_VERB = new Set(['bir', 'bi', 'tekrar', 'yine']);
+// Filler only next to a see/look verb ("menuyu gormek istiyorum"), a price list
+// ("fiyat listesi istiyorum") or "your menu" ("menunuzu istiyorum"): none of those
+// can be ordered. "menu istiyorum" / "menuyu istiyorum" may be an order (a "... Menu").
 const MENU_REQUEST_WANT = new Set(['istiyorum', 'isterim', 'istiyoruz']);
-// Filler only next to a request verb ("bi menu atar misin"); "bir menu" is an order.
-const MENU_REQUEST_ONE = new Set(['bir', 'bi']);
+
+/**
+ * A word naming the restaurant's menu. Not "menum/menumu" (my order: "menum
+ * nerede") and not "menulu/menusuz" (a product option).
+ */
+function isMenuHeadWord(w: string): boolean {
+  return w.startsWith('menu') && !/^menu(m|lu|suz)/.test(w);
+}
+
+/** Head words and whether a request verb is present, or null when the text is not a menu request. */
+function parseMenuRequest(raw: string): { heads: string[]; verb: boolean } | null {
+  const ws = foldTr(raw)
+    .replace(/['‘’`´ʼ]/g, '') // apostrophes are deleted: "menü'yü" → menuyu
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ') // other punctuation separates: "Merhaba,menüyü" → merhaba menuyu
+    .split(/\s+/)
+    .filter(Boolean);
+  if (ws.length === 0 || ws.length > 8) return null;
+  if (ws.some((w) => /\d/.test(w))) return null;
+
+  const head = new Set<number>();
+  let notOrderable = false; // a price list or "your menu"
+  ws.forEach((w, i) => {
+    if (isMenuHeadWord(w) || w.startsWith('fiyatlar')) head.add(i);
+    if (w.startsWith('menunuz')) notOrderable = true;
+    if (w === 'neler' && ws[i + 1] === 'var') {
+      head.add(i);
+      head.add(i + 1);
+    }
+    if (w === 'fiyat' && (ws[i + 1] || '').startsWith('liste')) {
+      head.add(i);
+      head.add(i + 1);
+      notOrderable = true;
+    }
+  });
+  if (head.size === 0) return null;
+  const firstHead = Math.min(...head);
+
+  const verbs = ws.filter((w) => MENU_REQUEST_VERBS.has(w));
+  const seeVerb = verbs.some((w) => w.startsWith('gor') || w.startsWith('bak'));
+  const ok = ws.every(
+    (w, i) =>
+      head.has(i) ||
+      MENU_REQUEST_FILLERS.has(w) ||
+      (MENU_REQUEST_ACK.has(w) && i < firstHead) ||
+      (w === 'iyi' && MENU_REQUEST_GOOD_TIMES.has(ws[i + 1])) ||
+      (MENU_REQUEST_WITH_VERB.has(w) && verbs.length > 0) ||
+      (w === 'daha' && (ws[i - 1] === 'bir' || ws[i - 1] === 'bi') && verbs.length > 0) ||
+      (MENU_REQUEST_WANT.has(w) && (seeVerb || notOrderable))
+  );
+  return ok ? { heads: [...head].map((i) => ws[i]), verb: verbs.length > 0 } : null;
+}
 
 /**
  * A plain "show me the menu" request ("menü", "menüyü görebilir miyim",
@@ -783,40 +843,25 @@ const MENU_REQUEST_ONE = new Set(['bir', 'bi']);
  * words) turned "2'li pizza menü", "pizza menü" and "fiyatı ne" into a menu
  * dump, while the phase handlers swallowed the real requests as a survey
  * comment, an address or a yes (SuperPersonel 22–24.09: 9 of 13 lost).
+ *   - apostrophes are deleted, any other punctuation separates words
  *   - no digit, at most 8 words
- *   - a head: a word starting "menu", "neler var", "fiyat liste*" or a word
- *     starting "fiyatlar" (a single "fiyat"/"fiyati" is a product price question)
+ *   - a head: a word starting "menu" (not "menum", "menulu", "menusuz"),
+ *     "neler var", "fiyat liste*" or a word starting "fiyatlar" (a single
+ *     "fiyat"/"fiyati" is a product price question)
  *   - every other word from the filler lists above
  */
 export function isMenuRequest(raw: string): boolean {
-  const ws = foldTr(raw)
-    .replace(/[^\p{L}\p{N}\s]/gu, '') // apostrophes and punctuation are deleted: "menü'yü" → menuyu
-    .split(/\s+/)
-    .filter(Boolean);
-  if (ws.length === 0 || ws.length > 8) return false;
-  if (ws.some((w) => /\d/.test(w))) return false;
+  return parseMenuRequest(raw) !== null;
+}
 
-  const head = new Set<number>();
-  ws.forEach((w, i) => {
-    if (w.startsWith('menu') || w.startsWith('fiyatlar')) head.add(i);
-    if (w === 'neler' && ws[i + 1] === 'var') {
-      head.add(i);
-      head.add(i + 1);
-    }
-    if (w === 'fiyat' && (ws[i + 1] || '').startsWith('liste')) {
-      head.add(i);
-      head.add(i + 1);
-    }
-  });
-  if (head.size === 0) return false;
-
-  const verbs = ws.filter((w) => MENU_REQUEST_VERBS.has(w));
-  const seeVerb = verbs.some((w) => w.startsWith('gor') || w.startsWith('bak'));
-  return ws.every(
-    (w, i) =>
-      head.has(i) ||
-      MENU_REQUEST_FILLERS.has(w) ||
-      (MENU_REQUEST_WANT.has(w) && seeVerb) ||
-      (MENU_REQUEST_ONE.has(w) && verbs.length > 0)
-  );
+/**
+ * A menu request that can also be the ANSWER to a question offering a "...
+ * Menü" product ("Döner olarak hangisini istersiniz: Dürüm mü, Menü mü?" →
+ * "menü"): no request verb, and the head is the word alone ("menu", "menuyu",
+ * "menusu") — not "menunuz", "menude neler var" or a price list. The flow
+ * decides with the question it asked last.
+ */
+export function isBareMenuMention(raw: string): boolean {
+  const p = parseMenuRequest(raw);
+  return !!p && !p.verb && p.heads.every((h) => h === 'menu' || h === 'menuyu' || h === 'menusu');
 }

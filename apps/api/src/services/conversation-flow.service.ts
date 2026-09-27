@@ -18,6 +18,7 @@ import {
   isExplicitMidFlowEdit,
   isLocationRefusal,
   hasAddressEvidence,
+  isBareMenuMention,
   isMenuRequest,
   isMidFlowItemMention,
   isOrderDonePhrase,
@@ -103,6 +104,23 @@ const REMOVE_KEYWORDS = ['cikar', 'kaldir'];
 // rating of 2. Honoured in any phase (the survey overwrites the sub-state
 // whatever the phase is).
 const MENU_CLOSES_SUB_STATES = ['SURVEY_RATING', 'SURVEY_COMMENT', 'BROADCAST_OPT_IN_ASKED'];
+// Order-status notices the restaurant side sends while a question may still be
+// open (a SEAMLESS_ADDITION clarification). Never the question itself, so a
+// menu request does not re-send one in its place.
+const ORDER_NOTICE_PATTERNS: RegExp[] = [
+  (n: number) => TEMPLATES.pendingConfirmation(n),
+  (n: number) => TEMPLATES.restaurantApproved(n),
+  (n: number) => TEMPLATES.additionApproved(n),
+  (n: number) => TEMPLATES.orderPreparing(n),
+  (n: number) => TEMPLATES.orderReady(n),
+  (n: number) => TEMPLATES.orderDelivered(n),
+  (n: number) => TEMPLATES.orderCancelledNotification(n),
+].map((tmpl) => {
+  const escaped = tmpl(987654321)
+    .split('987654321')
+    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  return new RegExp(`^${escaped.join('\\d+')}$`);
+});
 const CASH_KEYWORDS = ['nakit', 'kapida', 'kap\u0131da'];
 const CARD_KEYWORDS = ['kart', 'kredi'];
 const GREETING_KEYWORDS = ['merhaba', 'selam', 'iyi gunler', 'iyi g\u00fcnler', 'nasilsiniz', 'nas\u0131ls\u0131n\u0131z', 'hey', 'sa'];
@@ -338,8 +356,9 @@ export class ConversationFlowService {
           // First ever message — send KVKK notice
           await this.sendText(ctx, WHATSAPP_KVKK_MESSAGE);
           // A first "menu" used to be swallowed by the notice. The menu follows
-          // it; consent stays open (the next reply accepts it, as above).
-          if (this.isMenuRequestMessage(ctx)) {
+          // it (outside working hours: the hours text, as in IDLE); consent
+          // stays open (the next reply accepts it, as above).
+          if (this.isMenuRequestMessage(ctx) && !(await this.replyClosedOrBusy(ctx))) {
             await this.sendMenu(ctx, TEMPLATES.menuMediaFooter);
           }
           return;
@@ -350,8 +369,8 @@ export class ConversationFlowService {
       // it as the answer to its own question (a rating, a complaint comment, an
       // address, an address name, a yes). Everything above (agent lock,
       // PENDING_AGENT, subscription, closed store, reset, KVKK) still wins.
-      if (this.isMenuRequestMessage(ctx)) {
-        const menuPhase = await this.handleMenuRequest(ctx, currentPhase);
+      const menuPhase = await this.answerMenuRequest(ctx, currentPhase);
+      if (menuPhase) {
         if (menuPhase !== currentPhase) {
           await inboxService.updateConversationPhase(tenantId, conversationId, menuPhase);
           logger.info(
@@ -514,10 +533,11 @@ export class ConversationFlowService {
         if (voiceId && whisperService.isAvailable()) {
           const transcribed = await whisperService.transcribeVoiceMessage(tenantId, voiceId);
           if (transcribed) {
-            // Re-process as text message with transcribed content
+            // Re-process as text message with transcribed content. A spoken
+            // "menu" gets the same answer as a typed one.
             const fakeTextMessage = { ...message, kind: 'TEXT' as const, text: transcribed };
             const fakeCtx = { ...ctx, message: fakeTextMessage };
-            return this.handleIdle(fakeCtx);
+            return (await this.answerMenuRequest(fakeCtx, 'IDLE')) ?? this.handleIdle(fakeCtx);
           }
         }
         await this.sendText(ctx, 'Sesli mesajinizi anlayamadim. Ne almak istediginizi yazar misiniz?');
@@ -536,52 +556,8 @@ export class ConversationFlowService {
       return 'IDLE';
     }
 
-    // Check working hours and busy mode
-    const tenant = await prisma.tenant.findUnique({
-      where: { id: tenantId },
-      select: { isBusy: true, busyEstimateMinutes: true, busyMessage: true, workingHours: true },
-    });
-
-    // Working hours check
-    if (tenant?.workingHours) {
-      const wh = tenant.workingHours as any;
-      const now = new Date();
-      const trTime = new Date(now.toLocaleString('en-US', { timeZone: 'Europe/Istanbul' }));
-      const dayNames = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
-      const today = dayNames[trTime.getDay()];
-      const currentTime = `${String(trTime.getHours()).padStart(2, '0')}:${String(trTime.getMinutes()).padStart(2, '0')}`;
-
-      const closedDays: string[] = Array.isArray(wh.closed) ? wh.closed : [];
-      const daySchedule = wh[today];
-      // Supports two UI shapes: top-level `closed: string[]` (settings) and per-day `closed: boolean` (onboarding).
-      if (closedDays.includes(today) || daySchedule?.closed === true) {
-        const nextOpen = this.getNextOpenDay(wh, today);
-        await this.sendText(ctx, `Bugun kapali gunumuz. ${nextOpen}\n\nCalisma saatlerimiz:\n${this.formatWorkingHours(wh)}`);
-        return 'IDLE';
-      }
-
-      // 24h open (allDay flag, or open === close) is always open and skips the time check.
-      // Overnight ranges where close <= open (e.g. 18:00 - 03:00) span midnight.
-      const isAllDay = daySchedule?.allDay === true || (!!daySchedule?.open && daySchedule.open === daySchedule.close);
-      if (!isAllDay && daySchedule?.open && daySchedule?.close) {
-        const { open, close } = daySchedule;
-        const isOpenNow = open < close
-          ? currentTime >= open && currentTime < close
-          : currentTime >= open || currentTime < close;
-        if (!isOpenNow) {
-          await this.sendText(ctx, `Su an siparis alamiyoruz. Bugunun calisma saati: ${open} - ${close}\n\nCalisma saatlerimiz:\n${this.formatWorkingHours(wh)}`);
-          return 'IDLE';
-        }
-      }
-    }
-
-    // Busy mode check
-    if (tenant?.isBusy) {
-      const estimate = tenant.busyEstimateMinutes ? `Tahmini teslimat suresi: ~${tenant.busyEstimateMinutes} dakika.` : '';
-      const custom = tenant.busyMessage || '';
-      const busyText = `Su an yogun bir donemimiz var. ${estimate} ${custom}\n\nSiparis vermeye devam edebilirsiniz.`.trim();
-      await this.sendText(ctx, busyText);
-    }
+    // Working hours (closed: the hours text, stop) and busy mode (a note, go on)
+    if (await this.replyClosedOrBusy(ctx)) return 'IDLE';
 
     // Handle reorder list selection (sub-state)
     if (ctx.conversation.flowSubState === 'REORDER_LIST_SHOWN') {
@@ -643,14 +619,10 @@ export class ConversationFlowService {
       return 'IDLE';
     }
 
-    // Menu request — only a plain "show me the menu" gets the photo/PDF dump
-    // (isMenuRequest). Typed text is answered by the global check in
-    // handleIncomingMessage; this one still catches a transcribed voice message.
-    // A real question that merely mentions the menu is answered below.
-    if (this.isMenuRequestMessage(ctx)) {
-      await this.sendMenu(ctx, TEMPLATES.menuMediaFooter);
-      return 'IDLE';
-    }
+    // A plain "show me the menu" never reaches this point: typed text is answered
+    // by answerMenuRequest in handleIncomingMessage, a transcribed voice note at
+    // the recursion above. A real question that merely mentions the menu is
+    // answered below.
 
     // Reorder / Favorites
     if (this.matchesKeyword(text, REORDER_KEYWORDS)) {
@@ -788,6 +760,63 @@ export class ConversationFlowService {
     }
 
     return 'IDLE';
+  }
+
+  /**
+   * Working hours and busy mode, the first thing a message in IDLE meets.
+   * Closed (a closed day, or outside today's hours): the hours text is sent and
+   * true returned, the message goes no further. Busy: the busy note is sent and
+   * false returned. Shared by handleIdle and the menu request in a free state.
+   */
+  private async replyClosedOrBusy(ctx: FlowContext): Promise<boolean> {
+    const { tenantId } = ctx;
+    const tenant = await prisma.tenant.findUnique({
+      where: { id: tenantId },
+      select: { isBusy: true, busyEstimateMinutes: true, busyMessage: true, workingHours: true },
+    });
+
+    // Working hours check
+    if (tenant?.workingHours) {
+      const wh = tenant.workingHours as any;
+      const now = new Date();
+      const trTime = new Date(now.toLocaleString('en-US', { timeZone: 'Europe/Istanbul' }));
+      const dayNames = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+      const today = dayNames[trTime.getDay()];
+      const currentTime = `${String(trTime.getHours()).padStart(2, '0')}:${String(trTime.getMinutes()).padStart(2, '0')}`;
+
+      const closedDays: string[] = Array.isArray(wh.closed) ? wh.closed : [];
+      const daySchedule = wh[today];
+      // Supports two UI shapes: top-level `closed: string[]` (settings) and per-day `closed: boolean` (onboarding).
+      if (closedDays.includes(today) || daySchedule?.closed === true) {
+        const nextOpen = this.getNextOpenDay(wh, today);
+        await this.sendText(ctx, `Bugun kapali gunumuz. ${nextOpen}\n\nCalisma saatlerimiz:\n${this.formatWorkingHours(wh)}`);
+        return true;
+      }
+
+      // 24h open (allDay flag, or open === close) is always open and skips the time check.
+      // Overnight ranges where close <= open (e.g. 18:00 - 03:00) span midnight.
+      const isAllDay = daySchedule?.allDay === true || (!!daySchedule?.open && daySchedule.open === daySchedule.close);
+      if (!isAllDay && daySchedule?.open && daySchedule?.close) {
+        const { open, close } = daySchedule;
+        const isOpenNow = open < close
+          ? currentTime >= open && currentTime < close
+          : currentTime >= open || currentTime < close;
+        if (!isOpenNow) {
+          await this.sendText(ctx, `Su an siparis alamiyoruz. Bugunun calisma saati: ${open} - ${close}\n\nCalisma saatlerimiz:\n${this.formatWorkingHours(wh)}`);
+          return true;
+        }
+      }
+    }
+
+    // Busy mode check
+    if (tenant?.isBusy) {
+      const estimate = tenant.busyEstimateMinutes ? `Tahmini teslimat suresi: ~${tenant.busyEstimateMinutes} dakika.` : '';
+      const custom = tenant.busyMessage || '';
+      const busyText = `Su an yogun bir donemimiz var. ${estimate} ${custom}\n\nSiparis vermeye devam edebilirsiniz.`.trim();
+      await this.sendText(ctx, busyText);
+    }
+
+    return false;
   }
 
   // ==================== ADDITION PROMPT (legacy fallback) ====================
@@ -1060,7 +1089,7 @@ export class ConversationFlowService {
           if (transcribed) {
             const fakeTextMessage = { ...message, kind: 'TEXT' as const, text: transcribed };
             const fakeCtx = { ...ctx, message: fakeTextMessage };
-            return this.handleOrderCollecting(fakeCtx);
+            return (await this.answerMenuRequest(fakeCtx, 'ORDER_COLLECTING')) ?? this.handleOrderCollecting(fakeCtx);
           }
         }
         await this.sendText(ctx, 'Sesli mesajinizi anlayamadim. Ne eklemek istediginizi yazar misiniz?');
@@ -1090,8 +1119,12 @@ export class ConversationFlowService {
     // Only a REAL special request skips the shortcut: the raw regex also
     // matched "tamam sadece bu kadar" / "baska bir sey istemiyorum", which then
     // reached the NLU and could empty the cart.
+    // A product with a confirm word ("tavuk menu olsun", "kola olsun") is an
+    // order too: the shortcut used to drop it and show the old cart for Onayla.
     if (
-      (this.matchesKeyword(text, CONFIRM_KEYWORDS) && !deriveSpecialRequest(text, null, [])) ||
+      (this.matchesKeyword(text, CONFIRM_KEYWORDS) &&
+        !deriveSpecialRequest(text, null, []) &&
+        !(await this.confirmTextNamesItem(ctx, message.text || ''))) ||
       isOrderDonePhrase(text)
     ) {
       const order = await this.getActiveOrder(ctx);
@@ -1188,7 +1221,8 @@ export class ConversationFlowService {
       if (message.kind === 'VOICE') {
         const transcribed = await this.transcribeVoice(ctx);
         if (transcribed) {
-          return this.handleOrderReview({ ...ctx, message: { ...message, kind: 'TEXT' as const, text: transcribed } });
+          const voiceCtx = { ...ctx, message: { ...message, kind: 'TEXT' as const, text: transcribed } };
+          return (await this.answerMenuRequest(voiceCtx, 'ORDER_REVIEW')) ?? this.handleOrderReview(voiceCtx);
         }
         await this.sendText(ctx, 'Sesli mesajinizi anlayamadim. Siparisinizi onaylamak icin asagidaki *Onayla* butonunu kullanabilirsiniz.');
       } else if (message.kind === 'LOCATION') {
@@ -1819,7 +1853,8 @@ export class ConversationFlowService {
     if (message.kind === 'VOICE') {
       const transcribed = await this.transcribeVoice(ctx);
       if (transcribed) {
-        return this.handleLocationRequest({ ...ctx, message: { ...message, kind: 'TEXT' as const, text: transcribed } });
+        const voiceCtx = { ...ctx, message: { ...message, kind: 'TEXT' as const, text: transcribed } };
+        return (await this.answerMenuRequest(voiceCtx, 'LOCATION_REQUEST')) ?? this.handleLocationRequest(voiceCtx);
       }
       await this.sendText(ctx, 'Sesli mesajinizi anlayamadim. Konumunuzu paylasabilir ya da acik adresinizi yazabilirsiniz.');
       return 'LOCATION_REQUEST';
@@ -2020,12 +2055,9 @@ export class ConversationFlowService {
 
     if (pendingPayment?.checkoutFormUrl) {
       // Adim 11: Odeme linki suresi dolmus mu kontrol et
-      const paymentCreatedAt = pendingPayment.createdAt ? new Date(pendingPayment.createdAt).getTime() : 0;
-      const now = Date.now();
-
-      if (paymentCreatedAt && (now - paymentCreatedAt) > PAYMENT_LINK_EXPIRY_MS) {
+      if (this.isPaymentLinkExpired(pendingPayment)) {
         // Odeme linki suresi dolmus - tekrar secim yap
-        await this.sendText(ctx, 'Odeme linkinin suresi doldu. Lutfen odeme yontemini tekrar secin.');
+        await this.sendText(ctx, TEMPLATES.paymentLinkExpired);
         await this.sendPaymentButtons(ctx);
         return 'PAYMENT_METHOD_SELECTION';
       }
@@ -2037,6 +2069,12 @@ export class ConversationFlowService {
     }
 
     return 'PAYMENT_PENDING';
+  }
+
+  /** A checkout link older than PAYMENT_LINK_EXPIRY_MS (30 min) is no longer usable. */
+  private isPaymentLinkExpired(pending: { createdAt?: Date | string | null }): boolean {
+    const createdAt = pending.createdAt ? new Date(pending.createdAt).getTime() : 0;
+    return !!createdAt && Date.now() - createdAt > PAYMENT_LINK_EXPIRY_MS;
   }
 
   /**
@@ -3224,10 +3262,79 @@ export class ConversationFlowService {
   }
 
   /**
+   * The menu answer to a plain menu request, typed or a transcribed voice note
+   * (the phase to stay in), or null when the handler of `phase` must take the
+   * text: it is no menu request, or it answers the open step (menuTextAnswersStep).
+   */
+  private async answerMenuRequest(ctx: FlowContext, phase: ConversationPhase): Promise<ConversationPhase | null> {
+    if (!this.isMenuRequestMessage(ctx)) return null;
+    if (await this.menuTextAnswersStep(ctx, phase)) return null;
+    return this.handleMenuRequest(ctx, phase);
+  }
+
+  /**
+   * A menu request that is really the answer to the open question, so the
+   * step handler takes it:
+   *   - OPTION_SELECTION: the typed text is the name of an option the item can
+   *     still take ("Menü" in Tek / Menü) — only a tapped row was safe before;
+   *   - an NLU clarification offering a "... Menü" product ("Dürüm mü, Menü
+   *     mü?") answered with the bare word ("menü"): it goes to the NLU. An
+   *     explicit request ("menüyü göster") still gets the menu.
+   */
+  private async menuTextAnswersStep(ctx: FlowContext, phase: ConversationPhase): Promise<boolean> {
+    if (phase !== 'ORDER_COLLECTING') return false;
+    const sub = ctx.conversation.flowSubState || null;
+    if (sub === 'OPTION_SELECTION') return this.isTypedOpenOption(ctx);
+    if (sub && sub !== 'SEAMLESS_ADDITION') return false;
+    if (!isBareMenuMention(ctx.message.text || '')) return false;
+    const last = await this.findLastBotMessage(ctx);
+    if (!last?.text) return false;
+    const p = (last.payloadJson as any) || {};
+    if (p.interactive || p.type === 'location_request') return false; // a cart summary, a list: not a clarification
+    const ws = foldedWords(last.text);
+    const isQuestion = last.text.includes('?') || ws.some((w) => w === 'mi' || w === 'mu');
+    return isQuestion && ws.some((w) => w.startsWith('menu'));
+  }
+
+  /**
+   * OPTION_SELECTION: the text is the name of an option the open item can still
+   * take — the same lookup and match (normalizeTr equality, group not full) the
+   * handler selects with.
+   */
+  private async isTypedOpenOption(ctx: FlowContext): Promise<boolean> {
+    try {
+      const orderId = ctx.conversation.activeOrderId;
+      if (!orderId) return false;
+      const orderItem = await prisma.orderItem.findFirst({
+        where: { orderId },
+        orderBy: { createdAt: 'desc' },
+      });
+      if (!orderItem) return false;
+      const menuItem = await prisma.menuItem.findUnique({
+        where: { id: orderItem.menuItemId },
+        include: { optionGroups: { include: { group: { include: { options: true } } } } },
+      });
+      if (!menuItem) return false;
+      const text = normalizeTr(ctx.message.text || '');
+      const current = (orderItem.optionsJson as any[]) || [];
+      return menuItem.optionGroups.some(
+        (og) =>
+          current.filter((co: any) => co.groupName === og.group.name).length <
+            (og.group.maxSelect || og.group.minSelect || 1) &&
+          og.group.options.some((o) => normalizeTr(o.name) === text),
+      );
+    } catch (error) {
+      logger.warn({ error, conversationId: ctx.conversationId }, 'Failed to match a typed option');
+      return false;
+    }
+  }
+
+  /**
    * Menu request in any phase (menu contract, 27.09). Returns the phase to stay in.
    *   - survey / campaign-consent sub-states: closed without recording anything
    *   - free states (IDLE, ADDITION_PROMPT, ORDER_CONFIRMED, AGENT_HANDOFF,
-   *     unknown): the menu with the usual footer, phase IDLE
+   *     unknown, a review whose draft is gone): the menu with the usual footer,
+   *     phase IDLE; outside working hours the hours text instead, as in IDLE
    *   - ORDER_COLLECTING without a sub-state: the menu with the usual footer,
    *     then an open special-request question
    *   - every step that waits for an answer: the menu WITHOUT the "anything you
@@ -3258,7 +3365,14 @@ export class ConversationFlowService {
       if (!pending?.checkoutFormUrl) sub = null;
     }
 
-    if (this.isMenuPendingStep(phase, sub)) {
+    let pendingStep = this.isMenuPendingStep(phase, sub);
+    // A review with no draft left has no summary to show again (a bare bridge
+    // would dangle): answered as a free state, which also drops the dead phase.
+    if (pendingStep && phase === 'ORDER_REVIEW' && !(await this.getActiveOrder(ctx))?.items?.length) {
+      pendingStep = false;
+    }
+
+    if (pendingStep) {
       await this.sendMenu(ctx, null);
       await this.sendText(ctx, TEMPLATES.menuResumeBridge);
       return this.repromptCurrentStep(ctx, phase, { resumeOpenQuestion: true });
@@ -3284,7 +3398,10 @@ export class ConversationFlowService {
       ctx.conversation.phase = 'IDLE';
       ctx.conversation.activeOrderId = null;
     }
-    await this.sendMenu(ctx, TEMPLATES.menuMediaFooter);
+    // Closed (working hours): the hours text, as IDLE answers every message then.
+    if (!(await this.replyClosedOrBusy(ctx))) {
+      await this.sendMenu(ctx, TEMPLATES.menuMediaFooter);
+    }
     return 'IDLE';
   }
 
@@ -3352,12 +3469,11 @@ export class ConversationFlowService {
   }
 
   /**
-   * Re-send the bot's last message before THIS customer message, with its
-   * buttons / list. Only for questions stored nowhere else (an NLU
-   * clarification, a list whose data is gone). Menu and inactivity messages
-   * are skipped. Returns false when there is nothing to re-send.
+   * The bot's last message before THIS customer message that can be a question:
+   * a TEXT row (never a DB-only SYSTEM note), not the menu dump, the inactivity
+   * lines or an order-status notice sent meanwhile ("Siparisiniz onaylandi!").
    */
-  private async resendLastBotQuestion(ctx: FlowContext): Promise<boolean> {
+  private async findLastBotMessage(ctx: FlowContext): Promise<{ text: string | null; payloadJson: unknown } | null> {
     const { tenantId, conversationId, message } = ctx;
     const skip = new Set<string>([
       TEMPLATES.menuMediaIntro,
@@ -3374,16 +3490,42 @@ export class ConversationFlowService {
           conversationId,
           tenantId,
           direction: 'OUT',
+          kind: 'TEXT',
           senderUserId: null,
           ...(inAt && !Number.isNaN(inAt.getTime()) ? { createdAt: { lt: inAt } } : {}),
         },
         orderBy: { createdAt: 'desc' },
         take: 20,
       });
-      const last = recent.find((m: any) => {
-        const p = (m.payloadJson as any) || {};
-        return !!m.text && m.kind !== 'IMAGE' && !p.documentUrl && !skip.has(m.text);
-      });
+      return (
+        recent.find((m: any) => {
+          const p = (m.payloadJson as any) || {};
+          return (
+            !!m.text &&
+            m.kind === 'TEXT' &&
+            !p.imageUrl &&
+            !p.documentUrl &&
+            !skip.has(m.text) &&
+            !ORDER_NOTICE_PATTERNS.some((re) => re.test(m.text))
+          );
+        }) ?? null
+      );
+    } catch (error) {
+      logger.warn({ error, conversationId }, 'Failed to read the last bot message');
+      return null;
+    }
+  }
+
+  /**
+   * Re-send the bot's last message before THIS customer message, with its
+   * buttons / list. Only for questions stored nowhere else (an NLU
+   * clarification, a list whose data is gone). Returns false when there is
+   * nothing to re-send.
+   */
+  private async resendLastBotQuestion(ctx: FlowContext): Promise<boolean> {
+    const { tenantId, conversationId } = ctx;
+    try {
+      const last = await this.findLastBotMessage(ctx);
       if (!last?.text) return false;
       const interactive = ((last.payloadJson as any) || {}).interactive;
       if (Array.isArray(interactive?.buttons) && interactive.buttons.length > 0) {
@@ -4358,10 +4500,12 @@ export class ConversationFlowService {
       case 'PAYMENT_PENDING': {
         const orderId = ctx.conversation.activeOrderId;
         const pending = orderId ? await orderPaymentService.getPendingPayment(tenantId, orderId) : null;
-        if (pending?.checkoutFormUrl) {
+        // An expired link is never handed out again: the method choice, as handlePaymentPending does.
+        if (pending?.checkoutFormUrl && !this.isPaymentLinkExpired(pending)) {
           await this.sendText(ctx, TEMPLATES.reminderPayment(pending.checkoutFormUrl));
           return 'PAYMENT_PENDING';
         }
+        if (pending?.checkoutFormUrl) await this.sendText(ctx, TEMPLATES.paymentLinkExpired);
         await this.sendPaymentButtons(ctx);
         return 'PAYMENT_METHOD_SELECTION';
       }
@@ -4401,6 +4545,19 @@ export class ConversationFlowService {
     } catch {
       return { matched: false, name: null };
     }
+  }
+
+  /**
+   * Does a text with a confirm word ("olsun", "tamam", "iyi") also name a
+   * product? A word starting "menu" is enough: a plain menu request never gets
+   * this far, so it is a product ("tavuk menu olsun", "2'li menu olsun").
+   * Otherwise a strong menu match in THIS text ("kola olsun"). A lone word
+   * ("tamam", "olsun") is never searched.
+   */
+  private async confirmTextNamesItem(ctx: FlowContext, rawText: string): Promise<boolean> {
+    const ws = foldedWords(rawText);
+    if (ws.some((w) => w.startsWith('menu'))) return true;
+    return ws.length > 1 && (await this.menuMatchInCurrentText(ctx, rawText));
   }
 
   /**

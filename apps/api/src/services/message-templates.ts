@@ -383,6 +383,9 @@ export const TEMPLATES = {
     );
   },
 
+  /** The checkout link is older than 30 minutes; the payment buttons follow. */
+  paymentLinkExpired: 'Odeme linkinin suresi doldu. Lutfen odeme yontemini tekrar secin.',
+
   pendingConfirmation(orderNumber: number): string {
     return (
       `Siparis No: #${orderNumber}\n` +
