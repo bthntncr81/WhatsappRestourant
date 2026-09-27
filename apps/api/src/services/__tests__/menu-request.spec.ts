@@ -1028,3 +1028,285 @@ test('survey / consent: a comment that mentions the menu is still a comment; a g
     fake.__reset();
   }
 });
+
+// ---------------------------------------------------------------- a "no" stays a no (shared rule set B1–B6, L1–L3, 27.09)
+// The same rules as SuperPersonel (its b2e0783 + this set). matchesKeyword folds
+// Turkish letters and matches at a word start, so CONFIRM 'dogru' / 'super' /
+// 'guzel' matched inside refusals, compliments and names, and CANCEL 'sil'
+// matched "Şile": a no became a yes (address, save, CAMPAIGN CONSENT) and a
+// typed address cancelled the order.
+
+function resetAll() {
+  restores.splice(0).reverse().forEach((r) => r());
+  fake.__reset();
+}
+const cancelledNow = (s: Flow) =>
+  s.sent.some((m) => m.body === TEMPLATES.orderCancelled) || writes('order', 'updateMany').length > 0;
+const EDIT_PROMPT = /siparisinizde neyi degistirelim/;
+
+test('B1 ADDRESS_COLLECTION confirm: "hayır doğru değil" / "doğru değil" / "yanlış adres" re-open the address; no save question', async () => {
+  for (const text of ['hayır doğru değil', 'doğru değil', 'yanlış adres', 'hayir dogru degil', 'dogru degil']) {
+    const s = setupFlow({ phase: 'ADDRESS_COLLECTION', order: draftOrder({ deliveryAddress: 'Ataturk Mah. 5' }) });
+    await send(text);
+    assert.ok(!s.sent.some(hasButton('save_address_yes')), `${text}: address confirmed: ${bodies(s.sent)}`);
+    assert.equal(s.order.deliveryAddress, null, `${text}: address kept`);
+    assert.ok(s.sent.some((m) => m.body === TEMPLATES.addressRetry), `${text}: ${bodies(s.sent)}`);
+    assert.equal(s.conv.flowSubState, null, text);
+    resetAll();
+  }
+});
+
+test('B1 ADDRESS_COLLECTION confirm: a short yes still confirms ("tamam doğru", "Evet.", "adres doğru", "Tamamdır", "iyi")', async () => {
+  for (const text of ['tamam doğru', 'Evet.', 'adres doğru', 'Tamamdır', 'iyi', 'evet', 'sorun yok']) {
+    const s = setupFlow({ phase: 'ADDRESS_COLLECTION', order: draftOrder({ deliveryAddress: 'Ataturk Mah. 5' }) });
+    await send(text);
+    assert.ok(s.sent.some(hasButton('save_address_yes')), `${text}: not confirmed: ${bodies(s.sent)}`);
+    assert.equal(s.conv.flowSubState, 'WAITING_SAVE_CONFIRM', text);
+    assert.equal(s.order.deliveryAddress, 'Ataturk Mah. 5', text);
+    resetAll();
+  }
+});
+
+test('B1 ADDRESS_COLLECTION confirm: a new address starting Güzel- / Doğru- / Süper- never confirms the OLD one', async () => {
+  for (const text of ['Güzelyalı mah 12. sok no 5', 'Güzelbahçe Atatürk caddesi', 'Doğrular sok no 4', 'Süperkent sitesi A blok']) {
+    const s = setupFlow({ phase: 'ADDRESS_COLLECTION', order: draftOrder({ deliveryAddress: 'Eski adres 1' }) });
+    await send(text);
+    assert.ok(!s.sent.some(hasButton('save_address_yes')), `${text}: old address confirmed: ${bodies(s.sent)}`);
+    assert.ok(s.sent.some(hasButton('address_confirm')), `${text}: ${bodies(s.sent)}`);
+    assert.equal(s.conv.phase, 'ADDRESS_COLLECTION', text);
+    assert.equal(s.conv.flowSubState, null, text);
+    resetAll();
+  }
+});
+
+test('B5 + L1: a typed address in Şile / Silivri / "Vazgeçmez Sok." never cancels the order at the address steps', async () => {
+  const cases: Array<[string, string]> = [
+    ['ADDRESS_COLLECTION', 'Şile Kumbaba Mah. Deniz Sk. No 5'],
+    ['ADDRESS_COLLECTION', 'Silivri merkez Deniz Sk. No 5'],
+    ['ADDRESS_COLLECTION', 'Vazgeçmez Sok. No 3'],
+    ['LOCATION_REQUEST', 'Şile merkez Hacı Kadın cad no 5'],
+    ['LOCATION_REQUEST', 'Vazgeçmez Sok. No 3'],
+    ['LOCATION_REQUEST', "sipariş Şile'ye"],
+    ['ADDRESS_SELECTION', 'Şile'],
+    ['ADDRESS_SELECTION', 'Vazgeçmez Sok. No 3'],
+  ];
+  for (const [phase, text] of cases) {
+    const s = setupFlow({ phase });
+    await send(text);
+    assert.ok(!cancelledNow(s), `${phase} "${text}": order cancelled: ${bodies(s.sent)}`);
+    assert.notEqual(s.conv.phase, 'IDLE', `${phase} "${text}"`);
+    if (phase === 'ADDRESS_COLLECTION') assert.equal(s.order.deliveryAddress, text, 'stored as the address');
+    resetAll();
+  }
+  // the delete verb and a whole cancel phrase still cancel
+  for (const [phase, text] of [
+    ['LOCATION_REQUEST', 'siparişi silin'],
+    ['ADDRESS_COLLECTION', 'vazgeçtim'],
+    ['ADDRESS_SELECTION', 'iptal'],
+  ]) {
+    const s = setupFlow({ phase });
+    await send(text);
+    assert.ok(s.sent.some((m) => m.body === TEMPLATES.orderCancelled), `${phase} "${text}": ${bodies(s.sent)}`);
+    assert.equal(s.conv.phase, 'IDLE', `${phase} "${text}"`);
+    resetAll();
+  }
+});
+
+test('B5: "sil" is only the delete verb at every other cancel check (option list, addition, payment change, confirmed order)', async () => {
+  const matchesCancel = (t: string): boolean => (conversationFlowService as any).matchesCancelKeyword(t);
+  const fullCancel = (t: string): boolean => (conversationFlowService as any).isFullCancelIntent(t);
+  for (const t of ['iptal', 'siparişi iptal et', 'vazgeçtim', 'istemiyorum', 'temizle', 'sil', 'kolayı sil', 'hepsini silin', 'silebilir misin', 'siler misin']) {
+    assert.equal(matchesCancel(t), true, `cancel expected: ${t}`);
+  }
+  for (const t of ['Şile Kumbaba Mah. Deniz Sk. No 5', 'Şile', 'Silivri merkez', 'Silifke', 'şilte', 'Şili', 'Silahtar Sok. No 4', 'yeşil biber']) {
+    assert.equal(matchesCancel(t), false, `not a cancel: ${t}`);
+  }
+  for (const t of ['siparis sil', 'siparisi silin', 'siparisimi siler misiniz', 'siparisi iptal et', 'siparis vazgectim']) {
+    assert.equal(fullCancel(t), true, `full cancel expected: ${t}`);
+  }
+  for (const t of ["siparis sile'ye", 'siparisi silivriye', 'siparis silte']) {
+    assert.equal(fullCancel(t), false, `not a full cancel: ${t}`);
+  }
+
+  // SEAMLESS_ADDITION: "Şile" is not "Ekleme iptal edildi"; "sil" still is
+  let s = setupFlow({
+    phase: 'ORDER_COLLECTING',
+    conv: { flowSubState: 'SEAMLESS_ADDITION', flowMetadata: JSON.stringify({ parentOrderId: 'o0' }) },
+  });
+  stub(orderService, 'getOrder', async () => null);
+  await send('Şile');
+  assert.ok(!said(s.sent, /Ekleme iptal edildi/), bodies(s.sent));
+  assert.equal(s.nluCalls.length, 1, bodies(s.sent));
+  resetAll();
+  s = setupFlow({
+    phase: 'ORDER_COLLECTING',
+    conv: { flowSubState: 'SEAMLESS_ADDITION', flowMetadata: JSON.stringify({ parentOrderId: 'o0' }) },
+  });
+  await send('sil');
+  assert.ok(said(s.sent, /Ekleme iptal edildi/), bodies(s.sent));
+  resetAll();
+
+  // PAYMENT_CHANGE_PENDING: "şilte" keeps the pending card payment; "iptal" reverts it
+  for (const [text, cancels] of [['şilte', false], ['iptal', true]] as Array<[string, boolean]>) {
+    s = setupFlow({
+      phase: 'ORDER_CONFIRMED',
+      order: null,
+      conv: { flowSubState: 'PAYMENT_CHANGE_PENDING', activeOrderId: 'o7' },
+      pendingPayment: { checkoutFormUrl: 'https://pay.test/change', createdAt: new Date().toISOString() },
+    });
+    await send(text);
+    assert.equal(said(s.sent, /Online odeme iptal edildi/), cancels, `${text}: ${bodies(s.sent)}`);
+    assert.equal(s.conv.flowSubState, cancels ? null : 'PAYMENT_CHANGE_PENDING', text);
+    resetAll();
+  }
+
+  // OPTION_SELECTION: "Şili" is not a cancel of the order
+  s = setupFlow({ phase: 'ORDER_COLLECTING', conv: { flowSubState: 'OPTION_SELECTION' } });
+  burgerOptionStep();
+  await send('Şili');
+  assert.ok(!cancelledNow(s), bodies(s.sent));
+  assert.equal(s.conv.phase, 'ORDER_COLLECTING');
+  resetAll();
+
+  // ORDER_CONFIRMED (still cancellable): "sipariş Şile'ye" keeps the order; "sipariş silinsin" cancels it
+  for (const [text, cancels] of [["sipariş Şile'ye", false], ['sipariş silinsin', true]] as Array<[string, boolean]>) {
+    s = setupFlow({ phase: 'ORDER_CONFIRMED', order: draftOrder({ status: 'PENDING_CONFIRMATION' }) });
+    await send(text);
+    assert.equal(s.order.status, cancels ? 'CANCELLED' : 'PENDING_CONFIRMATION', `${text}: ${bodies(s.sent)}`);
+    assert.equal(said(s.sent, /Siparisiniz iptal edildi/), cancels, `${text}: ${bodies(s.sent)}`);
+    resetAll();
+  }
+});
+
+test('B2 BROADCAST_OPT_IN_ASKED: a compliment, a greeting or a refusal is never campaign consent', async () => {
+  for (const text of ['Yemekler çok güzeldi, teşekkürler', 'Süper, teşekkürler', 'Doğru, sağolun', 'hiç güzel değil', 'tamam', 'iyi günler']) {
+    const s = setupFlow({ phase: 'ORDER_CONFIRMED', order: null, conv: { flowSubState: 'BROADCAST_OPT_IN_ASKED' } });
+    await send(text);
+    assert.equal(s.optIns.length, 0, `${text}: ${JSON.stringify(s.optIns)}`);
+    assert.ok(said(s.sent, /butonlardan birini secin/), `${text}: ${bodies(s.sent)}`);
+    assert.equal(s.conv.flowSubState, 'BROADCAST_OPT_IN_ASKED', text);
+    resetAll();
+  }
+  // a no wins over a yes word
+  const s = setupFlow({ phase: 'ORDER_CONFIRMED', order: null, conv: { flowSubState: 'BROADCAST_OPT_IN_ASKED' } });
+  await send('süper ama istemiyorum');
+  assert.deepEqual(s.optIns.map((c) => c[2]), [false]);
+  assert.ok(s.sent.some((m) => m.body === TEMPLATES.broadcastOptOutConfirmed), bodies(s.sent));
+});
+
+test('B2 BROADCAST_OPT_IN_ASKED: the buttons (alone) and a plain typed yes still record the answer', async () => {
+  const button = (id: string, title: string) =>
+    ({ interactive: { type: 'button_reply', buttonReply: { id, title } } }) as unknown as Partial<WhatsAppWebhookPayload>;
+  const cases: Array<[string, Partial<WhatsAppWebhookPayload>, boolean]> = [
+    ['Evet, istiyorum', button('broadcast_yes', 'Evet, istiyorum'), true],
+    ['Hayir', button('broadcast_no', 'Hayir'), false],
+    // the button id decides, not its title
+    ['İstemiyorum', button('broadcast_yes', 'İstemiyorum'), true],
+    ['evet', {}, true],
+    ['Evet, istiyorum', {}, true],
+    ['kabul ediyorum', {}, true],
+    ['kampanya istemiyorum', {}, false],
+  ];
+  for (const [text, payload, value] of cases) {
+    const s = setupFlow({ phase: 'ORDER_CONFIRMED', order: null, conv: { flowSubState: 'BROADCAST_OPT_IN_ASKED' } });
+    await send(text, payload);
+    assert.deepEqual(s.optIns.map((c) => c[2]), [value], `${text}: ${bodies(s.sent)}`);
+    assert.equal(s.conv.flowSubState, null, text);
+    resetAll();
+  }
+});
+
+test('B3 ADDRESS_SAVE_PROMPT: "hayır doğru adres kaydetme" is a no (not saved, payment next); "evet" still asks for a name', async () => {
+  for (const text of ['hayır doğru adres kaydetme', 'doğru ama istemiyorum']) {
+    const s = setupFlow({
+      phase: 'ADDRESS_SAVE_PROMPT',
+      order: draftOrder({ deliveryAddress: 'Ataturk Mah. 5' }),
+      conv: { flowSubState: 'WAITING_SAVE_CONFIRM', customerLat: 41.08, customerLng: 31.12, nearestStoreId: 's1' },
+    });
+    await send(text);
+    assert.notEqual(s.conv.flowSubState, 'WAITING_ADDRESS_NAME', `${text}: ${bodies(s.sent)}`);
+    assert.ok(s.sent.some((m) => m.body === TEMPLATES.addressNotSaved), `${text}: ${bodies(s.sent)}`);
+    assert.equal(s.savedAddresses.length, 0, text);
+    resetAll();
+  }
+
+  const s = setupFlow({
+    phase: 'ADDRESS_SAVE_PROMPT',
+    order: draftOrder({ deliveryAddress: 'Ataturk Mah. 5' }),
+    conv: { flowSubState: 'WAITING_SAVE_CONFIRM', customerLat: 41.08, customerLng: 31.12, nearestStoreId: 's1' },
+  });
+  await send('evet');
+  assert.equal(s.conv.flowSubState, 'WAITING_ADDRESS_NAME', bodies(s.sent));
+  assert.ok(s.sent.some(hasButton('addr_name_ev')), bodies(s.sent));
+});
+
+test('B4 SEAMLESS_ADDITION: an answer naming "Süper Karışık" or saying "doğru değil" reaches the NLU, not "ekleme kaydedildi"', async () => {
+  const cases: Array<[string, FlowSetup['candidates']]> = [
+    ['Süper Karışık', [{ menuItemId: 'mi-sk', name: 'Süper Karışık Pizza', score: 0.8 }]],
+    ['doğru değil', []],
+    ['tamam değil', []],
+  ];
+  for (const [text, candidates] of cases) {
+    const s = setupFlow({
+      phase: 'ORDER_COLLECTING',
+      candidates,
+      conv: { flowSubState: 'SEAMLESS_ADDITION', flowMetadata: JSON.stringify({ parentOrderId: 'o0' }) },
+    });
+    stub(orderService, 'getOrder', async () => null);
+    await send(text);
+    assert.ok(!said(s.sent, /ekleme kaydedildi/), `${text}: ${bodies(s.sent)}`);
+    assert.equal(s.nluCalls.length, 1, `${text}: ${bodies(s.sent)}`);
+    resetAll();
+  }
+  // a plain acknowledgement is still acknowledged without the NLU
+  const s = setupFlow({
+    phase: 'ORDER_COLLECTING',
+    conv: { flowSubState: 'SEAMLESS_ADDITION', flowMetadata: JSON.stringify({ parentOrderId: 'o0' }) },
+  });
+  await send('tamamdır');
+  assert.ok(said(s.sent, /ekleme kaydedildi/), bodies(s.sent));
+  assert.equal(s.nluCalls.length, 0);
+  assert.equal(s.conv.flowSubState, null);
+});
+
+test('B6 ORDER_REVIEW: a reply starting "Hayır" / "değiş*" naming no product is the edit prompt; one naming a product reaches the NLU', async () => {
+  for (const text of ['Hayır, bir şey daha ekleyeceğim', 'hayır', 'değiştir', 'Değiştirmek istiyorum bir şeyi']) {
+    const s = setupFlow({ phase: 'ORDER_REVIEW' });
+    await send(text);
+    assert.ok(said(s.sent, EDIT_PROMPT), `${text}: ${bodies(s.sent)}`);
+    assert.equal(s.nluCalls.length, 0, text);
+    assert.equal(s.conv.phase, 'ORDER_COLLECTING', text);
+    resetAll();
+  }
+  for (const text of ['hayır bir kola da ekle', 'kolayı fanta ile değiştir']) {
+    const s = setupFlow({ phase: 'ORDER_REVIEW', candidates: [{ menuItemId: 'mi-kola', name: 'Kola', score: 0.9 }] });
+    await send(text);
+    assert.equal(s.nluCalls.length, 1, `${text}: ${bodies(s.sent)}`);
+    assert.ok(!said(s.sent, EDIT_PROMPT), `${text}: ${bodies(s.sent)}`);
+    resetAll();
+  }
+});
+
+test('L3 ORDER_REVIEW: "kola ekle" adds kola through the NLU — "ekle" is not an edit word', async () => {
+  const s = setupFlow({ phase: 'ORDER_REVIEW', candidates: [{ menuItemId: 'mi-kola', name: 'Kola', score: 0.9 }] });
+  await send('kola ekle');
+  assert.equal(s.nluCalls.length, 1, bodies(s.sent));
+  assert.ok(!said(s.sent, EDIT_PROMPT), bodies(s.sent));
+});
+
+test('L2 ORDER_COLLECTING: "doğru değil" / "tamam değil" are not the confirm shortcut; "tamam" still is', async () => {
+  for (const text of ['doğru değil', 'tamam değil', 'hayır tamam değil']) {
+    const s = setupFlow({ phase: 'ORDER_COLLECTING' });
+    await send(text);
+    assert.equal(s.nluCalls.length, 1, `${text}: confirm shortcut taken: ${bodies(s.sent)}`);
+    resetAll();
+  }
+  for (const text of ['tamam', 'tamam başka bir şey istemiyorum']) {
+    const s = setupFlow({ phase: 'ORDER_COLLECTING' });
+    await send(text);
+    assert.equal(s.nluCalls.length, 0, text);
+    assert.ok(s.sent.some(hasButton('confirm_order')), `${text}: ${bodies(s.sent)}`);
+    assert.equal(s.conv.phase, 'ORDER_REVIEW', text);
+    resetAll();
+  }
+});

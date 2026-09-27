@@ -7,8 +7,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   classifyAddressText,
+  hasDeleteVerb,
+  hasNegation,
   isAddressConfirmReply,
+  isAddressRejectReply,
   isAddressWaitReply,
+  isExplicitConsentReply,
   isAreaComplaint,
   isExplicitMidFlowEdit,
   isLocationRefusal,
@@ -386,5 +390,65 @@ test('isBareMenuMention: the word alone may answer "Dürüm mü, Menü mü?"; an
   }
   for (const t of ['menüyü göster', 'menü atar mısın', 'menünüz var mı', 'menüde neler var', 'fiyat listesi', 'pizza menü']) {
     assert.equal(isBareMenuMention(t), false, `not a bare mention: ${t}`);
+  }
+});
+
+// ---------------------------------------------------------------- yes / no guards (shared rule set B1–B5, 27.09)
+// Same predicates and cases as SuperPersonel. Folded CONFIRM 'dogru' / 'super'
+// / 'guzel' matched inside a "no" and CANCEL 'sil' matched "Şile".
+
+test('hasNegation: a "no" word anywhere; "sorun yok" is not one', () => {
+  for (const t of ['hayır doğru değil', 'doğru değil', 'Hayır', 'yanlış adres', 'süper ama istemiyorum', 'hiç güzel değil', 'olmaz', 'tamam değil']) {
+    assert.equal(hasNegation(t), true, `negation expected: ${t}`);
+  }
+  for (const t of ['evet', 'tamam doğru', 'sorun yok', 'Güzelyalı mah 12', 'Değirmendere', 'süper']) {
+    assert.equal(hasNegation(t), false, `no negation: ${t}`);
+  }
+});
+
+test('isAddressConfirmReply / isAddressRejectReply: a short yes, a short "no"', () => {
+  for (const t of ['evet', 'Evet.', 'tamam doğru', 'adres doğru', 'Tamamdır', 'evet doğru adres bu', 'sorun yok']) {
+    assert.equal(isAddressConfirmReply(t), true, `confirm expected: ${t}`);
+  }
+  for (const t of ['doğru değil', 'hayır doğru', 'tamam ama daire 5', 'Güzelyalı mah 12. sok no 5', 'Güzelbahçe Atatürk caddesi']) {
+    assert.equal(isAddressConfirmReply(t), false, `not a confirm: ${t}`);
+  }
+  for (const t of ['doğru değil', 'hayır doğru değil', 'yanlış adres', 'adres yanlis']) {
+    assert.equal(isAddressRejectReply(t), true, `reject expected: ${t}`);
+  }
+  for (const t of ['evet', 'hayır', 'Değirmen sok no 4 yanlış yazmışım kusura bakmayın']) {
+    assert.equal(isAddressRejectReply(t), false, `not a reject: ${t}`);
+  }
+});
+
+test('isExplicitConsentReply: only a plain yes is campaign consent', () => {
+  for (const t of ['evet', 'Evet, istiyorum', 'isterim', 'evet isterim', 'olur', 'kabul ediyorum', 'tabii ki', 'Evet lütfen', 'onaylıyorum']) {
+    assert.equal(isExplicitConsentReply(t), true, `consent expected: ${t}`);
+  }
+  for (const t of [
+    'Yemekler çok güzeldi, teşekkürler',
+    'Süper, teşekkürler',
+    'Doğru, sağolun',
+    'süper ama istemiyorum',
+    'hiç güzel değil',
+    'tamam',
+    'tamam teşekkürler',
+    'iyi günler',
+    'iyi akşamlar',
+    'menüyü görebilir miyim',
+    'istemiyorum',
+    'evet ama çok sık atmayın',
+    'evet 2',
+  ]) {
+    assert.equal(isExplicitConsentReply(t), false, `not consent: ${t}`);
+  }
+});
+
+test('hasDeleteVerb: "sil" and its request forms, never a word that only starts with "sil"', () => {
+  for (const t of ['sil', 'kolayı sil', 'hepsini silin', 'silebilir misin', 'siler misin', 'siler misiniz', 'siparişi silelim', 'silinsin']) {
+    assert.equal(hasDeleteVerb(t), true, `delete verb expected: ${t}`);
+  }
+  for (const t of ['Şile Kumbaba Mah.', 'Şile', 'Silivri merkez', 'Silifke', 'şilte', 'Şili', 'Silahtar Sok. No 4', 'silindir', 'yeşil biber']) {
+    assert.equal(hasDeleteVerb(t), false, `no delete verb: ${t}`);
   }
 });

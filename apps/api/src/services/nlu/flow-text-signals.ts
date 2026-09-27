@@ -643,6 +643,60 @@ export function isAddressRejectReply(raw: string): boolean {
   return ws.includes('degil') || ws.some((w) => w.startsWith('yanlis'));
 }
 
+// ==================== YES / NO GUARDS ====================
+// Same rules as SuperPersonel (27.09, shared rule set B1–B5). matchesKeyword
+// folds Turkish letters and matches at a word start, so CONFIRM 'dogru',
+// 'super', 'guzel' also hit "doğru değil", "süper ama istemiyorum",
+// "güzeldi" and CANCEL 'sil' hit "Şile": a no became a yes (address, save,
+// CAMPAIGN CONSENT) and a typed address cancelled the order.
+
+// Whole words (and "yanlis*") that turn a reply into a no, whatever else it says.
+// Not "yok": "sorun yok" is a yes.
+const NEGATION_WORDS = new Set([
+  'hayir', 'degil', 'degildir', 'olmaz', 'olmadi', 'istemem', 'istemiyorum', 'istemiyoruz', 'istemeyiz',
+]);
+
+/** "dogru degil", "hayir", "yanlis adres", "istemiyorum": never a yes to the step's question. */
+export function hasNegation(raw: string): boolean {
+  return words(raw).some((w) => NEGATION_WORDS.has(w) || w.startsWith('yanlis'));
+}
+
+// "Kampanyalarimizdan ... haberdar olmak ister misiniz?" — only a plain yes is consent.
+const CONSENT_YES = new Set([
+  'evet', 'evt', 'isterim', 'istiyorum', 'istiyoruz', 'olur', 'onayla', 'onayliyorum', 'onaylarim', 'kabul',
+  'tabi', 'tabii', 'tabiki', 'kesinlikle',
+]);
+const CONSENT_FILLER = new Set([
+  'tamam', 'ok', 'okey', 'olsun', 'ki', 'lutfen', 'ederim', 'ediyorum', 'ediyoruz', 'tesekkurler', 'tesekkur',
+  'sagol', 'sagolun', 'abi', 'abla', 'hocam', 'efendim',
+]);
+
+/**
+ * An explicit yes to the campaign opt-in question: "evet", "Evet, istiyorum",
+ * "isterim", "kabul ediyorum", "tabii ki". At most 4 words, every word from the
+ * lists above — so a compliment right after the survey ("Süper, teşekkürler",
+ * "yemekler çok güzeldi"), a refusal ("süper ama istemiyorum", "hiç güzel
+ * değil") or a lone "tamam" is never recorded as consent.
+ */
+export function isExplicitConsentReply(raw: string): boolean {
+  const ws = words(raw);
+  if (ws.length === 0 || ws.length > 4 || /\d/.test(raw)) return false;
+  return ws.some((w) => CONSENT_YES.has(w)) && ws.every((w) => CONSENT_YES.has(w) || CONSENT_FILLER.has(w));
+}
+
+// The delete verb "sil" and its request forms — whole words only.
+const DELETE_VERB =
+  /^sil(?:in|iniz|insin|sene|senize|sin|elim|eyim|er|ermisin|ermisiniz|ebilir|ebilirmisin|ebilirmisiniz|ebilirsin|ebilirsiniz|mek|meniz|menizi|mesini|inmesini|iver|iverin)?$/;
+
+/**
+ * "sil", "hepsini silin", "silebilir misin": the delete verb. Not a word that
+ * merely starts with "sil" — "Şile" (folded: sile), "Silivri", "Silifke",
+ * "şilte", "Şili", "Silahtar Sok." are addresses and things, not a cancel.
+ */
+export function hasDeleteVerb(raw: string): boolean {
+  return words(raw).some((w) => DELETE_VERB.test(w));
+}
+
 const DONE_FILLER = new Set(['tamam', 'evet', 'lutfen', 'tesekkurler', 'tesekkur', 'ederim', 'olur', 'peki', 'abi', 'hocam', 'simdilik', 'o', 'zaman']);
 const DONE_PHRASES = new Set([
   'baska bir sey istemiyorum', 'baska sey istemiyorum', 'baska istemiyorum', 'baska bir sey yok', 'baska yok',

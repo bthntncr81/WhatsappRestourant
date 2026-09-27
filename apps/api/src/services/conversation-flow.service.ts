@@ -9,12 +9,15 @@ import {
   words as foldedWords,
   classifyAddressText,
   hasAddSignal,
+  hasDeleteVerb,
+  hasNegation,
   hasQuestionSignal as textHasQuestionSignal,
   isAddressConfirmReply,
   isAddressRejectReply,
   isAddressWaitReply,
   isAreaComplaint,
   isConfusionAboutCart,
+  isExplicitConsentReply,
   isExplicitMidFlowEdit,
   isLocationRefusal,
   hasAddressEvidence,
@@ -90,6 +93,10 @@ function deaccentTr(text: string): string {
 // Keywords for user intent detection
 const CONFIRM_KEYWORDS = ['evet', 'onayla', 'tamam', 'olsun', 'tamamla', 'onayliyorum', 'harika', 'super', 'guzel', 'iyi', 'mükemmel', 'mukemmel', 'dogru', 'aynen', 'kesinlikle'];
 const CANCEL_KEYWORDS = ['iptal', 'vazgec', 'istemiyorum', 'sil', 'temizle'];
+// 'sil' as a word START (word-prefix matchesKeyword + folded letters) also
+// caught "Şile" (→ sile), "Silivri", "şilte": a typed answer cancelled the
+// order. matchesCancelKeyword takes 'sil' only as the delete verb.
+const CANCEL_WORD_START_KEYWORDS = CANCEL_KEYWORDS.filter((kw) => kw !== 'sil');
 // NOTE: 'ekle' and 'cikar' were REMOVED on purpose. They are content-bearing
 // order commands ("bi kremali mantarli makarna da ekle", "kolayi cikar") and
 // must reach the NLU so the product actually lands in / leaves the cart.
@@ -845,7 +852,7 @@ export class ConversationFlowService {
       // re-sending the option list forever instead of cancelling.
       const cancelText = normalizeTr(selectedOption);
 
-      if (this.isFullCancelIntent(text) || this.matchesKeyword(cancelText, CANCEL_KEYWORDS)) {
+      if (this.isFullCancelIntent(text) || this.matchesCancelKeyword(cancelText)) {
         await this.cancelActiveOrder(ctx);
         await prisma.conversation.update({
           where: { id: conversationId },
@@ -1001,8 +1008,15 @@ export class ConversationFlowService {
 
       if (parentOrderId && message.kind === 'TEXT' && text) {
         // Check if user is confirming/acknowledging the addition (e.g. "tamamdır", "tamam", "ok")
-        // Don't send to NLU - just acknowledge and clear sub-state
-        if (this.matchesKeyword(text, CONFIRM_KEYWORDS)) {
+        // Don't send to NLU - just acknowledge and clear sub-state.
+        // Not a "no" ("doğru değil") and not an answer naming a product: with
+        // Turkish letters folded, CONFIRM 'super' / 'guzel' / 'dogru' also
+        // start product names ("Süper Karışık"), which must reach the NLU.
+        if (
+          this.matchesKeyword(text, CONFIRM_KEYWORDS) &&
+          !hasNegation(message.text || '') &&
+          !(await this.confirmTextNamesItem(ctx, message.text || ''))
+        ) {
           await prisma.conversation.update({
             where: { id: conversationId },
             data: { flowSubState: null, flowMetadata: null },
@@ -1012,7 +1026,7 @@ export class ConversationFlowService {
         }
 
         // Check if user wants to cancel/undo the addition
-        if (this.matchesKeyword(text, CANCEL_KEYWORDS)) {
+        if (this.matchesCancelKeyword(text)) {
           await prisma.conversation.update({
             where: { id: conversationId },
             data: { flowSubState: null, flowMetadata: null },
@@ -1121,8 +1135,11 @@ export class ConversationFlowService {
     // reached the NLU and could empty the cart.
     // A product with a confirm word ("tavuk menu olsun", "kola olsun") is an
     // order too: the shortcut used to drop it and show the old cart for Onayla.
+    // A "no" is never the confirm word's yes: "doğru değil" / "tamam değil"
+    // reach the NLU ("tamam başka bir şey istemiyorum" is the done phrase below).
     if (
       (this.matchesKeyword(text, CONFIRM_KEYWORDS) &&
+        !hasNegation(message.text || '') &&
         !deriveSpecialRequest(text, null, []) &&
         !(await this.confirmTextNamesItem(ctx, message.text || ''))) ||
       isOrderDonePhrase(text)
@@ -1246,8 +1263,12 @@ export class ConversationFlowService {
 
     // "X iptal" / "kolayi cikar" / "ayrani kaldir" — item-level removal goes to
     // the NLU. REMOVE_KEYWORDS is included because 'cikar' and 'kaldir' used to
-    // be swallowed by the edit-template dead-end below.
-    if (!this.isFullCancelIntent(text) && this.matchesKeyword(text, [...CANCEL_KEYWORDS, ...REMOVE_KEYWORDS])) {
+    // be swallowed by the edit-template dead-end below. 'sil' only as the
+    // delete verb ("kolayi sil"), never "Şile" / "Silivri".
+    if (
+      !this.isFullCancelIntent(text) &&
+      (this.matchesCancelKeyword(text) || this.matchesKeyword(text, REMOVE_KEYWORDS))
+    ) {
       // Save order state before NLU processing (in case NLU incorrectly removes all items)
       const orderBefore = await this.getActiveOrder(ctx);
       const itemCountBefore = orderBefore?.items?.length || 0;
@@ -1341,8 +1362,16 @@ export class ConversationFlowService {
     // also names a product ("bi kremali mantarli makarna da ekle") must fall
     // through to the NLU below so the product actually reaches the cart —
     // this branch used to swallow those messages and the product vanished.
+    // A longer reply that STARTS with "hayir" / "degis*" and names no product
+    // ("Hayır, bir şey daha ekleyeceğim") is the edit prompt too — the same
+    // rule as SuperPersonel; "hayır bir kola da ekle" still reaches the NLU.
     const reviewWords = text.split(/\s+/).filter(Boolean);
-    if (reviewWords.length <= 2 && this.matchesKeyword(text, EDIT_KEYWORDS)) {
+    const leadWord = foldedWords(text)[0] || '';
+    if (
+      (reviewWords.length <= 2 && this.matchesKeyword(text, EDIT_KEYWORDS)) ||
+      ((leadWord === 'hayir' || leadWord.startsWith('degis')) &&
+        !(await this.confirmTextNamesItem(ctx, message.text || '')))
+    ) {
       await this.sendText(ctx, 'Tabii, siparisinizde neyi degistirelim?');
       return 'ORDER_COLLECTING';
     }
@@ -2099,7 +2128,7 @@ export class ConversationFlowService {
     if (subState === 'PAYMENT_CHANGE_PENDING') {
       const text = normalizeTr(message.text || '');
       // Cancel payment change — revert to cash
-      if (this.matchesKeyword(text, CANCEL_KEYWORDS) || this.matchesKeyword(text, CASH_KEYWORDS)) {
+      if (this.matchesCancelKeyword(text) || this.matchesKeyword(text, CASH_KEYWORDS)) {
         await prisma.conversation.update({
           where: { id: conversationId },
           data: { flowSubState: null },
@@ -2302,8 +2331,16 @@ export class ConversationFlowService {
     const text = normalizeTr(ctx.message.text || '');
     const buttonId = payload.interactive?.buttonReply?.id;
 
-    const accepted = buttonId === 'broadcast_yes' || this.matchesKeyword(text, CONFIRM_KEYWORDS);
-    const rejected = buttonId === 'broadcast_no' || this.matchesKeyword(text, CANCEL_KEYWORDS);
+    // Campaign consent is a legal record: the "Evet, istiyorum" button or a
+    // plain typed yes ("evet", "isterim", "kabul ediyorum") — never the loose
+    // CONFIRM list, which (folded) took "Süper, teşekkürler", "yemekler çok
+    // güzeldi" or "iyi günler" right after the survey as consent. A no wins
+    // over a yes ("süper ama istemiyorum" is an opt-out); a pressed button
+    // decides alone.
+    const rejected = buttonId ? buttonId === 'broadcast_no' : this.matchesCancelKeyword(text);
+    const accepted = buttonId
+      ? buttonId === 'broadcast_yes'
+      : !rejected && isExplicitConsentReply(ctx.message.text || '');
 
     if (accepted || rejected) {
       try {
@@ -2535,9 +2572,15 @@ export class ConversationFlowService {
       // "tamam dogru", "adres dogru", "Tamamdir" are a yes — isConfirmIntent alone
       // (only 'i' folded) missed them and the free-text branch below appended
       // "tamam dogru" to the address.
+      // A "no" first, and never a yes with a "no" word: 'dogru' is a strong
+      // confirm word, so "hayır doğru değil" / "doğru değil" kept the address.
+      const typedReject = !buttonId && isAddressRejectReply(raw);
       if (
         buttonId === 'address_confirm' ||
-        (!buttonId && (this.isConfirmIntent(deaccentTr(raw)) || isAddressConfirmReply(raw)))
+        (!buttonId &&
+          !typedReject &&
+          !hasNegation(raw) &&
+          (this.isConfirmIntent(deaccentTr(raw)) || isAddressConfirmReply(raw)))
       ) {
         if (this.isTypedAddressOrder(order)) {
           // A written address has no coordinates/store, which a SavedAddress
@@ -2565,9 +2608,9 @@ export class ConversationFlowService {
       if (
         buttonId === 'address_retry' ||
         this.matchesKeyword(text, EDIT_KEYWORDS) ||
-        (!buttonId && isAddressRejectReply(raw))
+        typedReject
       ) {
-        // User wants to re-enter address
+        // User wants to re-enter address ("hayir", "dogru degil", "yanlis adres")
         await prisma.order.update({
           where: { id: order.id },
           data: { deliveryAddress: null },
@@ -2772,7 +2815,13 @@ export class ConversationFlowService {
     const subState = conversation.flowSubState || 'WAITING_SAVE_CONFIRM';
 
     if (subState === 'WAITING_SAVE_CONFIRM') {
-      if (buttonId === 'save_address_yes' || this.matchesKeyword(text, CONFIRM_KEYWORDS)) {
+      // A "no" is never a yes: folded CONFIRM 'dogru' is also in "hayır doğru
+      // adres kaydetme", which went on to name and save the address.
+      const raw = message.text || '';
+      if (
+        buttonId === 'save_address_yes' ||
+        (!hasNegation(raw) && !this.matchesCancelKeyword(text) && this.matchesKeyword(text, CONFIRM_KEYWORDS))
+      ) {
         // User wants to save — ask for name with buttons
         await prisma.conversation.update({
           where: { id: conversationId },
@@ -2785,7 +2834,7 @@ export class ConversationFlowService {
         return 'ADDRESS_SAVE_PROMPT';
       }
 
-      if (buttonId === 'save_address_no' || this.matchesKeyword(text, CANCEL_KEYWORDS) || this.matchesKeyword(text, EDIT_KEYWORDS)) {
+      if (buttonId === 'save_address_no' || this.matchesCancelKeyword(text) || this.matchesKeyword(text, EDIT_KEYWORDS)) {
         // "hayir" or cancel — skip saving, go to payment
         await prisma.conversation.update({
           where: { id: conversationId },
@@ -5259,6 +5308,17 @@ export class ConversationFlowService {
   }
 
   /**
+   * CANCEL_KEYWORDS for the flow: every keyword at a word start as usual, but
+   * 'sil' only as the delete verb ("sil", "hepsini silin", "silebilir misin").
+   * A word merely starting with "sil" — "Şile" folded to "sile", "Silivri",
+   * "şilte", "Şili" — is an address or a thing and never cancels the order.
+   * Same rule as SuperPersonel.
+   */
+  private matchesCancelKeyword(text: string): boolean {
+    return this.matchesKeyword(text, CANCEL_WORD_START_KEYWORDS) || hasDeleteVerb(text);
+  }
+
+  /**
    * Determine if user text is a genuine order confirmation intent.
    * Prevents false positives from ambiguous words like "olsun" (let it be),
    * "iyi" (good), "guzel" (nice) that appear in food notes/instructions
@@ -5371,10 +5431,11 @@ export class ConversationFlowService {
     // If there's only one word and it's a cancel keyword, it's full cancel
     if (words.length === 1 && CANCEL_KEYWORDS.includes(words[0])) return true;
 
-    // If the text starts with "siparis" + cancel keyword, it's full cancel
-    if (words.length <= 3 && words[0] === 'siparis' && CANCEL_KEYWORDS.some(k => text.includes(k))) return true;
-    if (words.length <= 3 && words[0] === 'siparisi' && CANCEL_KEYWORDS.some(k => text.includes(k))) return true;
-    if (words.length <= 3 && words[0] === 'siparisimi' && CANCEL_KEYWORDS.some(k => text.includes(k))) return true;
+    // If the text starts with "siparis" + cancel keyword, it's full cancel.
+    // A cancel WORD, 'sil' only as the delete verb: the old substring check
+    // cancelled "siparis Şile'ye" / "siparisi Silivri'ye" (folded: sile, silivri).
+    const siparisLead = ['siparis', 'siparisi', 'siparisimi'];
+    if (words.length <= 3 && siparisLead.includes(words[0]) && this.matchesCancelKeyword(text)) return true;
 
     // Otherwise, likely item-level removal (e.g., "salata iptal", "1 kola sil")
     return false;
