@@ -2,7 +2,6 @@ import prisma from '../db/prisma';
 import { inboxService } from './inbox.service';
 import { whatsappService } from './whatsapp.service';
 import { nluOrchestratorService, OptionSelectionRequest } from './nlu/orchestrator.service';
-import { deriveSpecialRequest } from './nlu/intent-analysis.service';
 import { menuCandidateService } from './nlu/menu-candidate.service';
 import {
   foldTr,
@@ -19,6 +18,8 @@ import {
   isConfusionAboutCart,
   isExplicitConsentReply,
   isExplicitMidFlowEdit,
+  isExplicitRefusalReply,
+  hasNegatedAddVerb,
   isLocationRefusal,
   hasAddressEvidence,
   isBareMenuMention,
@@ -26,8 +27,14 @@ import {
   isMidFlowItemMention,
   isOrderDonePhrase,
   isPaymentQuestion,
+  isPlainConfirmReply,
+  isStandaloneAddress,
   isUndoLastChangeIntent,
   mentionsMenuItemName,
+  paymentChoiceText,
+  saveVerbReply,
+  stripAddressAck,
+  textAfterNegation,
 } from './nlu/flow-text-signals';
 import {
   conversationAnswerService,
@@ -886,6 +893,10 @@ export class ConversationFlowService {
 
           let matchedGroupName = '';
           let matchedPriceDelta = 0;
+          // The option's own name ("Menü"), not the typed text ("menü"): the
+          // kitchen and the receipt show it (a list reply and a typed answer
+          // used to store different spellings).
+          let matchedOptionName = selectedOption;
           if (menuItem) {
             for (const og of menuItem.optionGroups) {
               const opt = og.group.options.find(
@@ -899,6 +910,7 @@ export class ConversationFlowService {
                 if (existingForGroup < (og.group.maxSelect || og.group.minSelect || 1)) {
                   matchedGroupName = og.group.name;
                   matchedPriceDelta = Number(opt.priceDelta);
+                  matchedOptionName = opt.name;
                   break;
                 }
               }
@@ -908,7 +920,7 @@ export class ConversationFlowService {
           if (matchedGroupName) {
             currentOptions.push({
               groupName: matchedGroupName,
-              optionName: selectedOption,
+              optionName: matchedOptionName,
               priceDelta: matchedPriceDelta,
             });
 
@@ -1012,8 +1024,12 @@ export class ConversationFlowService {
         // Not a "no" ("doğru değil") and not an answer naming a product: with
         // Turkish letters folded, CONFIRM 'super' / 'guzel' / 'dogru' also
         // start product names ("Süper Karışık"), which must reach the NLU.
+        // Only a PLAIN yes: "acılı olsun" / "iyi pişmiş olsun" answer the
+        // clarification and must reach the NLU too (same rule as the
+        // ORDER_COLLECTING shortcut, both products).
         if (
           this.matchesKeyword(text, CONFIRM_KEYWORDS) &&
+          isPlainConfirmReply(message.text || '') &&
           !hasNegation(message.text || '') &&
           !(await this.confirmTextNamesItem(ctx, message.text || ''))
         ) {
@@ -1128,19 +1144,18 @@ export class ConversationFlowService {
     // "2'li pizza menu" into a menu dump instead of adding it to the cart.
 
     // Confirm order -> move to review (only if draft order exists with items)
-    // 'olsun' is a confirm keyword, but "sadece peynir olsun" is a special
-    // request, not a "show me the summary" confirmation: let it reach the NLU.
-    // Only a REAL special request skips the shortcut: the raw regex also
-    // matched "tamam sadece bu kadar" / "baska bir sey istemiyorum", which then
-    // reached the NLU and could empty the cart.
-    // A product with a confirm word ("tavuk menu olsun", "kola olsun") is an
-    // order too: the shortcut used to drop it and show the old cart for Onayla.
+    // Only a PLAIN yes ("tamam", "tamamdır", "evet onaylıyorum"): 'olsun' / 'iyi'
+    // are confirm keywords, but "sadece peynir olsun", "acısız olsun", "iyi
+    // pişmiş olsun" or "tamam soğan olmasın" are wishes for the kitchen and
+    // "kola olsun" / "tavuk menu olsun" are orders — the shortcut used to drop
+    // them and show the old cart for Onayla (isPlainConfirmReply).
     // A "no" is never the confirm word's yes: "doğru değil" / "tamam değil"
     // reach the NLU ("tamam başka bir şey istemiyorum" is the done phrase below).
+    // Same condition as SuperPersonel.
     if (
       (this.matchesKeyword(text, CONFIRM_KEYWORDS) &&
+        isPlainConfirmReply(message.text || '') &&
         !hasNegation(message.text || '') &&
-        !deriveSpecialRequest(text, null, []) &&
         !(await this.confirmTextNamesItem(ctx, message.text || ''))) ||
       isOrderDonePhrase(text)
     ) {
@@ -1222,7 +1237,15 @@ export class ConversationFlowService {
 
     // Handle confirm button ("bu kadar" / "baska bir sey istemiyorum" = that's all → confirm;
     // the old path sent it to the cancel-keyword branch and could cancel a one-item order)
-    if (buttonId === 'confirm_order' || this.isConfirmIntent(text) || (message.kind === 'TEXT' && isOrderDonePhrase(text))) {
+    // A typed yes is read with Turkish letters folded ("süper", "doğru", "tamam
+    // doğru" were missed) and never with a "no" word ("hayir dogru degil" /
+    // "dogru degil" confirmed the order) or a product ("Süper Karışık" is an
+    // order line, not 'super'). Same rule as SuperPersonel.
+    const typedYes =
+      this.isConfirmIntent(deaccentTr(text)) &&
+      !hasNegation(message.text || '') &&
+      !(await this.confirmTextNamesItem(ctx, message.text || ''));
+    if (buttonId === 'confirm_order' || typedYes || (message.kind === 'TEXT' && isOrderDonePhrase(text))) {
       return this.handleOrderConfirm(ctx);
     }
 
@@ -1520,10 +1543,19 @@ export class ConversationFlowService {
       upsellMeta = JSON.parse(conversation.flowMetadata || '{}');
     } catch { /* ignore */ }
 
-    const accepted = buttonId === 'upsell_accept' ||
-      this.matchesKeyword(text, ['ekle', 'evet', 'tamam', 'olsun']);
-    const rejected = buttonId === 'upsell_reject' ||
-      this.matchesKeyword(text, ['hayir', 'istemiyorum', 'yok', 'gecen']);
+    // The no first, and a yes only without any "no" word: 'ekle' at a word
+    // start also matched "eklemeyin" / "hayır ekleme" / "istemiyorum ekleme",
+    // and the accept check ran first — a refusal ADDED the paid item. A pressed
+    // button decides alone. Same rule as SuperPersonel.
+    const raw = ctx.message.text || '';
+    const rejected = buttonId
+      ? buttonId === 'upsell_reject'
+      : this.matchesKeyword(text, ['hayir', 'istemiyorum', 'yok', 'gecen', 'kalsin']) ||
+        hasNegation(raw) ||
+        hasNegatedAddVerb(raw);
+    const accepted = buttonId
+      ? buttonId === 'upsell_accept'
+      : !rejected && this.matchesKeyword(text, ['ekle', 'evet', 'tamam', 'olsun']);
 
     if (accepted && upsellMeta.upsellItemId) {
       // Add upsell item to order
@@ -1702,7 +1734,11 @@ export class ConversationFlowService {
     const answered = await this.tryAnswerPaymentQuestion(ctx, raw, 'DELIVERY_TYPE_SELECTION');
     if (answered) return answered;
 
-    const isPickup = buttonId === 'delivery_type_pickup' || this.isPickupIntent(text);
+    // Only what follows the last "no" word chooses: "gel al istemiyorum" is no
+    // Gel Al (it used to select it), "paket istemiyorum gel al" is. Same rule
+    // as SuperPersonel.
+    const choiceText = textAfterNegation(raw) ?? text;
+    const isPickup = buttonId === 'delivery_type_pickup' || this.isPickupIntent(choiceText);
     if (isPickup) {
       return this.switchToPickup(ctx, order);
     }
@@ -1732,7 +1768,7 @@ export class ConversationFlowService {
       }
     }
 
-    const isDelivery = buttonId === 'delivery_type_delivery' || this.isDeliveryIntent(text);
+    const isDelivery = buttonId === 'delivery_type_delivery' || this.isDeliveryIntent(choiceText);
     if (isDelivery) {
       // Paket Servis selected
       await prisma.order.update({
@@ -2011,19 +2047,24 @@ export class ConversationFlowService {
       if (answered) return answered;
     }
 
+    // The typed choice: only what follows the last "no" word ("nakit istemiyorum"
+    // placed a CASH order, "nakit değil kartla" too), and never 'kart' of "menü
+    // kartı" (it started an online card payment). Same rule as SuperPersonel.
+    const choiceText = paymentChoiceText(raw);
+
     // "kart kapida" / "kart kasada" is card at the door, not cash.
     if (
       buttonId === 'pay_card_door' ||
-      (!buttonId && this.matchesKeyword(text, CARD_KEYWORDS) && this.matchesKeyword(text, ['kapida', 'kasada']))
+      (!buttonId && this.matchesKeyword(choiceText, CARD_KEYWORDS) && this.matchesKeyword(choiceText, ['kapida', 'kasada']))
     ) {
       return this.handleCardDoorPayment(ctx);
     }
 
-    if (buttonId === 'pay_cash' || this.matchesKeyword(text, CASH_KEYWORDS)) {
+    if (buttonId === 'pay_cash' || this.matchesKeyword(choiceText, CASH_KEYWORDS)) {
       return this.handleCashPayment(ctx);
     }
 
-    if (buttonId === 'pay_card_online' || buttonId === 'pay_card' || this.matchesKeyword(text, CARD_KEYWORDS)) {
+    if (buttonId === 'pay_card_online' || buttonId === 'pay_card' || this.matchesKeyword(choiceText, CARD_KEYWORDS)) {
       return this.handleCardPayment(ctx);
     }
 
@@ -2337,7 +2378,10 @@ export class ConversationFlowService {
     // güzeldi" or "iyi günler" right after the survey as consent. A no wins
     // over a yes ("süper ama istemiyorum" is an opt-out); a pressed button
     // decides alone.
-    const rejected = buttonId ? buttonId === 'broadcast_no' : this.matchesCancelKeyword(text);
+    // A plain "hayır" / "yok sağol" is an opt-out too (it got the reminder).
+    const rejected = buttonId
+      ? buttonId === 'broadcast_no'
+      : this.matchesCancelKeyword(text) || isExplicitRefusalReply(ctx.message.text || '');
     const accepted = buttonId
       ? buttonId === 'broadcast_yes'
       : !rejected && isExplicitConsentReply(ctx.message.text || '');
@@ -2574,12 +2618,16 @@ export class ConversationFlowService {
       // "tamam dogru" to the address.
       // A "no" first, and never a yes with a "no" word: 'dogru' is a strong
       // confirm word, so "hayır doğru değil" / "doğru değil" kept the address.
+      // Never a yes that is itself an address: "Süper sitesi 5", "Doğru sokak
+      // 12" (a strong word + at most 3 words) confirmed the OLD address.
       const typedReject = !buttonId && isAddressRejectReply(raw);
       if (
         buttonId === 'address_confirm' ||
         (!buttonId &&
           !typedReject &&
           !hasNegation(raw) &&
+          !/\d/.test(raw) &&
+          classifyAddressText(raw).kind === 'none' &&
           (this.isConfirmIntent(deaccentTr(raw)) || isAddressConfirmReply(raw)))
       ) {
         if (this.isTypedAddressOrder(order)) {
@@ -2635,13 +2683,17 @@ export class ConversationFlowService {
         }
         // Only real detail extends the address: a number, a street / site /
         // block word, or a longer description. A stored non-address reply
-        // ("tamam yaziyorum") is replaced instead of extended.
-        const detailCls = classifyAddressText(raw);
+        // ("tamam yaziyorum") is replaced instead of extended. The leading
+        // yes / but words are not address ("evet ama daire 5" → "daire 5"), and
+        // a complete new address ("Güzelyalı mah 12. sok no 5") replaces the
+        // old one instead of being glued to it. Same rule as SuperPersonel.
+        const detail = stripAddressAck(raw);
+        const detailCls = classifyAddressText(detail);
         const hasDetail =
-          /\d/.test(raw) || detailCls.kind !== 'none' || detailCls.hasDetail || foldedWords(raw).length >= 3;
-        if (hasDetail && !this.isChatter(raw) && !isAddressWaitReply(raw)) {
+          /\d/.test(detail) || detailCls.kind !== 'none' || detailCls.hasDetail || foldedWords(detail).length >= 3;
+        if (detail && hasDetail && !this.isChatter(detail) && !isAddressWaitReply(detail)) {
           const base = this.isPlausibleAddressReply(order.deliveryAddress || '') ? order.deliveryAddress : null;
-          const updated = this.joinParked(base, raw);
+          const updated = isStandaloneAddress(detail) ? detail.substring(0, 400) : this.joinParked(base, detail);
           await prisma.order.update({ where: { id: order.id }, data: { deliveryAddress: updated } });
           await this.sendText(ctx, TEMPLATES.addressConfirmation(updated));
           await whatsappService.sendInteractiveButtons(ctx.tenantId, ctx.conversationId, tmpl.body, tmpl.buttons);
@@ -2816,11 +2868,16 @@ export class ConversationFlowService {
 
     if (subState === 'WAITING_SAVE_CONFIRM') {
       // A "no" is never a yes: folded CONFIRM 'dogru' is also in "hayır doğru
-      // adres kaydetme", which went on to name and save the address.
+      // adres kaydetme", which went on to name and save the address. The verb
+      // itself answers too: "kaydet" is a yes, "tamam kaydetme" a no.
       const raw = message.text || '';
+      const saveVerb = saveVerbReply(raw);
       if (
         buttonId === 'save_address_yes' ||
-        (!hasNegation(raw) && !this.matchesCancelKeyword(text) && this.matchesKeyword(text, CONFIRM_KEYWORDS))
+        (saveVerb !== 'no' &&
+          !hasNegation(raw) &&
+          !this.matchesCancelKeyword(text) &&
+          (saveVerb === 'yes' || this.matchesKeyword(text, CONFIRM_KEYWORDS)))
       ) {
         // User wants to save — ask for name with buttons
         await prisma.conversation.update({
@@ -2834,7 +2891,12 @@ export class ConversationFlowService {
         return 'ADDRESS_SAVE_PROMPT';
       }
 
-      if (buttonId === 'save_address_no' || this.matchesCancelKeyword(text) || this.matchesKeyword(text, EDIT_KEYWORDS)) {
+      if (
+        buttonId === 'save_address_no' ||
+        this.matchesCancelKeyword(text) ||
+        this.matchesKeyword(text, EDIT_KEYWORDS) ||
+        saveVerb === 'no'
+      ) {
         // "hayir" or cancel — skip saving, go to payment
         await prisma.conversation.update({
           where: { id: conversationId },
@@ -5434,7 +5496,9 @@ export class ConversationFlowService {
     // If the text starts with "siparis" + cancel keyword, it's full cancel.
     // A cancel WORD, 'sil' only as the delete verb: the old substring check
     // cancelled "siparis Şile'ye" / "siparisi Silivri'ye" (folded: sile, silivri).
-    const siparisLead = ['siparis', 'siparisi', 'siparisimi'];
+    // "hepsini silin" / "tümünü iptal edin" are the whole order too (only the
+    // bare "hepsini sil" was listed).
+    const siparisLead = ['siparis', 'siparisi', 'siparisimi', 'hepsini', 'tumunu'];
     if (words.length <= 3 && siparisLead.includes(words[0]) && this.matchesCancelKeyword(text)) return true;
 
     // Otherwise, likely item-level removal (e.g., "salata iptal", "1 kola sil")

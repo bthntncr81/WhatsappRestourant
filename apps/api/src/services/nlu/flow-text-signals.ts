@@ -715,6 +715,162 @@ export function isOrderDonePhrase(raw: string): boolean {
   return DONE_PHRASES.has(ws.slice(s, e).join(' '));
 }
 
+// ==================== STEP ANSWERS (parity audit, 27.09) ====================
+// Same rules in OtOrder AI and SuperPersonel: a step's typed answer is read
+// the same way in both products, and a "no" never selects anything.
+
+// Word starts of a plain yes (the flow's CONFIRM keywords, word start) and the
+// politeness that may stand next to them.
+const CONFIRM_REPLY_STARTS = [
+  'evet', 'onayl', 'tamam', 'olsun', 'olur', 'harika', 'super', 'guzel', 'iyi', 'mukemmel', 'dogru', 'aynen',
+  'kesinlikle',
+];
+const CONFIRM_REPLY_FILLER = new Set([
+  'ok', 'okey', 'peki', 'o', 'zaman', 'boyle', 'oyle', 'bu', 'sekilde', 'kalsin', 'lutfen', 'tesekkurler',
+  'tesekkur', 'ederim', 'ederiz', 'sagol', 'sagolun', 'abi', 'abim', 'abicim', 'abla', 'hocam', 'kardesim', 'kanka',
+  'reis', 'usta', 'efendim', 'ya', 'cok', 'gayet', 'simdilik',
+  'hepsi', 'her', 'sey', 'devam', 'edelim', 'edin', 'gonder', 'gonderin', 'yolla', 'yollayin', 'siparis',
+  'siparisi', 'siparisim', 'siparisimi',
+]);
+
+/**
+ * "tamam", "tamamdır", "tamam olsun", "evet onaylıyorum", "süper teşekkürler":
+ * a plain yes with nothing else in it — the ORDER_COLLECTING shortcut to the
+ * cart for Onayla and the "ekleme kaydedildi" acknowledgement. Any other word
+ * makes it an order line for the NLU: a wish ("acısız olsun", "iyi pişmiş
+ * olsun", "sadece peynir olsun", "tamam soğan olmasın"), a product ("kola
+ * olsun") or a quantity. Those used to be taken as the yes and the request
+ * was lost.
+ */
+export function isPlainConfirmReply(raw: string): boolean {
+  const ws = words(raw);
+  if (ws.length === 0 || ws.length > 6 || /\d/.test(raw)) return false;
+  const isYes = (w: string) => CONFIRM_REPLY_STARTS.some((s) => w.startsWith(s));
+  return ws.some(isYes) && ws.every((w) => isYes(w) || CONFIRM_REPLY_FILLER.has(w));
+}
+
+/**
+ * The words after the last "no" word, folded and joined ("paket istemiyorum
+ * gel al" → "gel al", "nakit değil kartla" → "kartla", "gel al istemiyorum" →
+ * ""); null when the text has no "no" word. A step choice (delivery type,
+ * payment method) is read only from what follows the refusal: "X değil Y"
+ * chooses Y, "X istemiyorum" chooses nothing. "nakit istemiyorum" used to
+ * place a CASH order and "gel al istemiyorum" chose Gel Al.
+ */
+export function textAfterNegation(raw: string): string | null {
+  const ws = words(raw);
+  let last = -1;
+  ws.forEach((w, i) => {
+    if (NEGATION_WORDS.has(w) || w.startsWith('yanlis')) last = i;
+  });
+  return last < 0 ? null : ws.slice(last + 1).join(' ');
+}
+
+const PAY_PLACE = ['kapida', 'kasada'];
+
+/**
+ * The part of a payment-step reply that chooses the method, folded: the words
+ * after the last "no" word (textAfterNegation), plus "kapıda" when only the
+ * method before it was refused ("kapıda nakit değil kartla" → card at the
+ * door; "kapıda değil, kartla" / "kapıda ödeme istemiyorum kartla" refuse the
+ * place itself). Empty when nothing is chosen ("nakit istemiyorum") and for
+ * "menü kartı(nı)" — asking for the menu card is no card payment.
+ */
+export function paymentChoiceText(raw: string): string {
+  const ws = words(raw);
+  if (ws.some((w) => w.startsWith('menu'))) return '';
+  let last = -1;
+  ws.forEach((w, i) => {
+    if (NEGATION_WORDS.has(w) || w.startsWith('yanlis')) last = i;
+  });
+  if (last < 0) return ws.join(' ');
+  const tail = ws.slice(last + 1);
+  if (tail.length === 0) return '';
+  const isPlace = (w: string) => PAY_PLACE.some((p) => w.startsWith(p));
+  let refused = last - 1; // the word the "no" refers to, skipping "ödeme / ödemek"
+  while (refused >= 0 && ws[refused].startsWith('odem')) refused--;
+  const placeKept = ws.slice(0, last).some((w, i) => isPlace(w) && i !== refused);
+  return (placeKept && !tail.some(isPlace) ? ['kapida', ...tail] : tail).join(' ');
+}
+
+/** "eklemeyin", "hayır ekleme", "eklemesin": the negated verb "ekle" — never an accept. */
+export function hasNegatedAddVerb(raw: string): boolean {
+  return words(raw).some((w) => w === 'ekleme' || w.startsWith('eklemey') || w === 'eklemesin');
+}
+
+// "Kampanyalarimizdan haberdar olmak ister misiniz?" — a plain no.
+const REFUSAL_NO = new Set(['hayir', 'hayr', 'yok', 'istemem', 'istemiyorum', 'istemiyoruz', 'istemeyiz', 'kalsin']);
+const REFUSAL_FILLER = new Set([...CONSENT_FILLER, 'gerek', 'simdilik', 'hic', 'ben', 'biz']);
+
+/**
+ * A plain no to the campaign question ("hayır", "hayır teşekkürler", "yok
+ * sağol", "gerek yok"): recorded as an opt-out. At most 4 words from the lists,
+ * so a comment ("hiç güzel değil") is still neither a yes nor a no.
+ */
+export function isExplicitRefusalReply(raw: string): boolean {
+  const ws = words(raw);
+  if (ws.length === 0 || ws.length > 4 || /\d/.test(raw)) return false;
+  return ws.some((w) => REFUSAL_NO.has(w)) && ws.every((w) => REFUSAL_NO.has(w) || REFUSAL_FILLER.has(w));
+}
+
+const SAVE_YES = new Set([
+  'kaydet', 'kaydedin', 'kaydedelim', 'kaydetsene', 'kaydediver', 'kaydeder', 'kaydedermisin', 'kaydedermisiniz',
+  'kaydedebilir', 'kaydedebilirsin', 'kaydedebilirsiniz', 'kaydedebilirmisin', 'kaydedebilirmisiniz',
+]);
+
+/**
+ * The verb of "Bu adresi kaydetmek ister misiniz?" typed as the answer:
+ * "kaydet" / "kaydedin" → yes, "kaydetme" / "kaydetmeyin" → no. "kaydetmek"
+ * alone is neither.
+ */
+export function saveVerbReply(raw: string): 'yes' | 'no' | null {
+  const ws = words(raw);
+  if (ws.some((w) => w === 'kaydetme' || w.startsWith('kaydetmey') || w === 'kaydetmesin')) return 'no';
+  return ws.some((w) => SAVE_YES.has(w)) ? 'yes' : null;
+}
+
+// Leading words of "evet ama daire 5" / "Tamam, B blok" that are not address.
+const ADDRESS_ACK_LEAD = new Set(['evet', 'evt', 'tamam', 'tamamdir', 'ok', 'okey', 'ama', 'fakat', 'ancak', 'yalniz', 'ayrica']);
+// Only as "dogru ama ..." / "aynen, ...": "Doğru Sokak 12" is a street.
+const ADDRESS_ACK_BEFORE_BUT = new Set(['dogru', 'aynen', 'super', 'guzel', 'harika']);
+const ADDRESS_BUT = new Set(['ama', 'fakat', 'ancak', 'yalniz']);
+
+/**
+ * The address detail of a free-text reply to "Bu adres doğru mu?", without
+ * the leading yes / but words, in the customer's spelling: "evet ama daire 5"
+ * → "daire 5", "Tamam, B blok" → "B blok", "Doğru Sokak 12" unchanged.
+ */
+export function stripAddressAck(raw: string): string {
+  const tokens = (raw || '').trim().split(/\s+/).filter(Boolean);
+  const bare = (t: string) => words(t).join(' ');
+  let i = 0;
+  while (i < tokens.length) {
+    const w = bare(tokens[i]);
+    if (!w || ADDRESS_ACK_LEAD.has(w)) {
+      i++;
+      continue;
+    }
+    if (ADDRESS_ACK_BEFORE_BUT.has(w) && (/[,.;:!]$/.test(tokens[i]) || ADDRESS_BUT.has(bare(tokens[i + 1] || '')))) {
+      i++;
+      continue;
+    }
+    break;
+  }
+  return tokens.slice(i).join(' ');
+}
+
+/**
+ * A complete address of its own — a street word plus a number or detail
+ * ("Güzelyalı mah 12. sok no 5", "Doğrular sok no 4"). Typed while another
+ * address waits for confirmation it REPLACES that address; a detail ("daire
+ * 5", "Süperkent sitesi A blok") extends it instead.
+ */
+export function isStandaloneAddress(raw: string): boolean {
+  const ws = words(raw);
+  const street = ws.some((w) => STREET_EXACT.has(w) || STREET_PREFIX.some((p) => w.startsWith(p)));
+  return street && classifyAddressText(raw).kind === 'full';
+}
+
 // ==================== UNDO ====================
 
 const UNDO_EXCLUDE_EXACT = ['km', 'mah', 'cad', 'pin', 'yer', 'yere', 'yeri', 'yerde', 'yerden'];
@@ -837,6 +993,10 @@ const MENU_REQUEST_WITH_VERB = new Set(['bir', 'bi', 'tekrar', 'yine']);
 // ("fiyat listesi istiyorum") or "your menu" ("menunuzu istiyorum"): none of those
 // can be ordered. "menu istiyorum" / "menuyu istiyorum" may be an order (a "... Menu").
 const MENU_REQUEST_WANT = new Set(['istiyorum', 'isterim', 'istiyoruz']);
+// "menü kartı / kartını / kartınızı" right after the head is the menu itself
+// ("menü kartını atar mısınız"). At the payment step its 'kart' used to start
+// an ONLINE CARD PAYMENT.
+const MENU_CARD_WORDS = new Set(['kart', 'karti', 'kartini', 'kartiniz', 'kartinizi']);
 
 /**
  * A word naming the restaurant's menu. Not "menum/menumu" (my order: "menum
@@ -876,17 +1036,21 @@ function parseMenuRequest(raw: string): { heads: string[]; verb: boolean } | nul
 
   const verbs = ws.filter((w) => MENU_REQUEST_VERBS.has(w));
   const seeVerb = verbs.some((w) => w.startsWith('gor') || w.startsWith('bak'));
+  const cardWord = (w: string, i: number) => MENU_CARD_WORDS.has(w) && i > 0 && isMenuHeadWord(ws[i - 1]);
   const ok = ws.every(
     (w, i) =>
       head.has(i) ||
       MENU_REQUEST_FILLERS.has(w) ||
+      cardWord(w, i) ||
       (MENU_REQUEST_ACK.has(w) && i < firstHead) ||
       (w === 'iyi' && MENU_REQUEST_GOOD_TIMES.has(ws[i + 1])) ||
       (MENU_REQUEST_WITH_VERB.has(w) && verbs.length > 0) ||
       (w === 'daha' && (ws[i - 1] === 'bir' || ws[i - 1] === 'bi') && verbs.length > 0) ||
       (MENU_REQUEST_WANT.has(w) && (seeVerb || notOrderable))
   );
-  return ok ? { heads: [...head].map((i) => ws[i]), verb: verbs.length > 0 } : null;
+  // "menü kartı" asks for the card: never the bare answer "menü" to a "... Menü mü?" question
+  const explicit = verbs.length > 0 || ws.some(cardWord);
+  return ok ? { heads: [...head].map((i) => ws[i]), verb: explicit } : null;
 }
 
 /**

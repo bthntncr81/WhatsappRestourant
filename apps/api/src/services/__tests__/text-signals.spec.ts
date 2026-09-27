@@ -22,6 +22,14 @@ import {
   isOrderDonePhrase,
   isPaymentQuestion,
   isUndoLastChangeIntent,
+  hasNegatedAddVerb,
+  isExplicitRefusalReply,
+  isPlainConfirmReply,
+  isStandaloneAddress,
+  paymentChoiceText,
+  saveVerbReply,
+  stripAddressAck,
+  textAfterNegation,
 } from '../nlu/flow-text-signals';
 import {
   deriveSpecialRequest,
@@ -451,4 +459,97 @@ test('hasDeleteVerb: "sil" and its request forms, never a word that only starts 
   for (const t of ['Şile Kumbaba Mah.', 'Şile', 'Silivri merkez', 'Silifke', 'şilte', 'Şili', 'Silahtar Sok. No 4', 'silindir', 'yeşil biber']) {
     assert.equal(hasDeleteVerb(t), false, `no delete verb: ${t}`);
   }
+});
+
+// ---------------------------------------------------------------- parity audit, round 2 (27.09)
+// The same table in OtOrder AI and SuperPersonel: both products must read
+// every one of these step answers identically.
+
+test('isPlainConfirmReply: a plain yes only — a wish, a product or a quantity is an order line', () => {
+  for (const t of ['tamam', 'Tamamdır', 'tamam olsun', 'evet onaylıyorum', 'Süper, teşekkürler', 'her şey tamam', 'evet böyle kalsın', 'tamam kardeşim', 'evet aynen öyle', 'iyi', 'doğru']) {
+    assert.equal(isPlainConfirmReply(t), true, `plain yes expected: ${t}`);
+  }
+  for (const t of [
+    'acısız olsun',
+    'iyi pişmiş olsun',
+    'sadece peynir olsun',
+    'tamam soğan olmasın',
+    'kola olsun',
+    'tavuk menü olsun',
+    'tamam 2 olsun',
+    'sos az olsun',
+    'doğru değil',
+    'tamam ama',
+    '',
+  ]) {
+    assert.equal(isPlainConfirmReply(t), false, `not a plain yes: ${t}`);
+  }
+});
+
+test('textAfterNegation: only what follows the last "no" word chooses; null without a "no"', () => {
+  assert.equal(textAfterNegation('paket istemiyorum gel al'), 'gel al');
+  assert.equal(textAfterNegation('gel al istemiyorum'), '');
+  assert.equal(textAfterNegation('nakit değil kartla'), 'kartla');
+  assert.equal(textAfterNegation('yanlış bastım nakit'), 'bastim nakit');
+  assert.equal(textAfterNegation('gel al'), null);
+});
+
+test('paymentChoiceText: "X değil Y" chooses Y, "X istemiyorum" nothing, the menu card never a card', () => {
+  const cases: Array<[string, string]> = [
+    ['nakit', 'nakit'],
+    ['kapıda kartla ödeyeceğim', 'kapida kartla odeyecegim'],
+    ['nakit istemiyorum', ''],
+    ['kartla ödemek istemiyorum', ''],
+    ['nakit değil kartla', 'kartla'],
+    ['kart değil nakit', 'nakit'],
+    ['kapıda nakit değil kartla', 'kapida kartla'],
+    ['kapıda değil kartla', 'kartla'],
+    ['kapıda ödeme istemiyorum kartla', 'kartla'],
+    ['menü kartını atar mısınız', ''],
+    ['menü kartı', ''],
+  ];
+  for (const [text, choice] of cases) assert.equal(paymentChoiceText(text), choice, text);
+});
+
+test('hasNegatedAddVerb: "eklemeyin" / "hayır ekleme" never accept an offer; "ekle" / "ekleyin" do not match', () => {
+  for (const t of ['eklemeyin', 'hayır ekleme', 'istemiyorum ekleme', 'eklemesin']) assert.equal(hasNegatedAddVerb(t), true, t);
+  for (const t of ['ekle', 'ekleyin', 'evet ekleyelim', 'kola ekle']) assert.equal(hasNegatedAddVerb(t), false, t);
+});
+
+test('isExplicitRefusalReply: a plain no to the campaign question; a comment is neither yes nor no', () => {
+  for (const t of ['hayır', 'Hayır, teşekkürler', 'yok sağol', 'gerek yok', 'istemem', 'şimdilik kalsın']) {
+    assert.equal(isExplicitRefusalReply(t), true, `refusal expected: ${t}`);
+  }
+  for (const t of ['hiç güzel değil', 'yemekler çok güzeldi', 'evet', 'Şili', 'hayır ama pizza soğuktu 2 kez']) {
+    assert.equal(isExplicitRefusalReply(t), false, `not a refusal: ${t}`);
+  }
+});
+
+test('saveVerbReply: "kaydet" is a yes, "kaydetme" a no, "kaydetmek" alone neither', () => {
+  for (const t of ['kaydet', 'kaydedin lütfen', 'kaydeder misin', 'evet kaydedelim']) assert.equal(saveVerbReply(t), 'yes', t);
+  for (const t of ['kaydetme', 'tamam kaydetme', 'kaydetmeyin', 'hayır doğru adres kaydetme']) assert.equal(saveVerbReply(t), 'no', t);
+  for (const t of ['kaydetmek', 'evet', 'Silivri']) assert.equal(saveVerbReply(t), null, t);
+});
+
+test('stripAddressAck / isStandaloneAddress: detail extends, a complete new address replaces', () => {
+  assert.equal(stripAddressAck('evet ama daire 5'), 'daire 5');
+  assert.equal(stripAddressAck('Tamam, B blok'), 'B blok');
+  assert.equal(stripAddressAck('doğru ama kat 3'), 'kat 3');
+  assert.equal(stripAddressAck('Doğru sokak 12'), 'Doğru sokak 12');
+  assert.equal(stripAddressAck('Süper sitesi 5'), 'Süper sitesi 5');
+  assert.equal(stripAddressAck('evet'), '');
+  for (const t of ['Güzelyalı mah 12. sok no 5', 'Doğrular sok no 4', 'Doğru sokak 12', 'Atatürk Cad. No:7']) {
+    assert.equal(isStandaloneAddress(t), true, `complete address expected: ${t}`);
+  }
+  for (const t of ['daire 5', 'B blok', 'Süperkent sitesi A blok', 'kat 3 daire 7', 'Şile']) {
+    assert.equal(isStandaloneAddress(t), false, `detail expected: ${t}`);
+  }
+});
+
+test('menu card: "menü kartını atar mısınız" / "menü kartı" ask for the menu, never the bare answer "menü"', () => {
+  for (const t of ['menü kartını atar mısınız', 'menü kartı', 'Menü kartınızı gönderir misiniz']) {
+    assert.equal(isMenuRequest(t), true, t);
+    assert.equal(isBareMenuMention(t), false, t);
+  }
+  for (const t of ['kartla ödeyeceğim', 'kart menü', 'menü kart 2']) assert.equal(isMenuRequest(t), false, t);
 });
