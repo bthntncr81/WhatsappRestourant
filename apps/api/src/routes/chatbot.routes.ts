@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { ApiResponse } from '@whatres/shared';
 import { requireAuth } from '../middleware/auth.middleware';
 import { validate } from '../middleware/validation.middleware';
-import { chatbotService } from '../services/chatbot.service';
+import { chatbotService, ChatbotMedia } from '../services/chatbot.service';
 
 const router = Router();
 
@@ -25,7 +25,7 @@ const locationSchema = z.object({
 router.post(
   '/message',
   validate(messageSchema),
-  async (req: Request, res: Response<ApiResponse<{ reply: string; buttons?: Array<{ id: string; title: string }>; orderIntent?: unknown }>>, next: NextFunction) => {
+  async (req: Request, res: Response<ApiResponse<{ reply: string; buttons?: Array<{ id: string; title: string }>; media?: ChatbotMedia[]; orderIntent?: unknown }>>, next: NextFunction) => {
     try {
       const { message } = req.body;
       const result = await chatbotService.processMessage(
@@ -47,7 +47,7 @@ router.post(
 router.post(
   '/location',
   validate(locationSchema),
-  async (req: Request, res: Response<ApiResponse<{ reply: string; buttons?: Array<{ id: string; title: string }> }>>, next: NextFunction) => {
+  async (req: Request, res: Response<ApiResponse<{ reply: string; buttons?: Array<{ id: string; title: string }>; media?: ChatbotMedia[] }>>, next: NextFunction) => {
     try {
       const { latitude, longitude } = req.body;
       const result = await chatbotService.sendLocation(

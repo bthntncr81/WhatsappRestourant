@@ -558,6 +558,9 @@ export const TEMPLATES = {
   menuNotAvailable:
     'Menu gorseli henuz yuklenmemis ama urunlerimizi size sayabilirim. Ne tur bir sey ariyorsunuz?',
 
+  /** Sent instead of menuMediaFooter when a step question is still open; that question follows it. */
+  menuResumeBridge: 'Kaldigimiz yerden devam edelim 👇',
+
   // ==================== UPSELL ====================
   upsellButtons(price: number): { buttons: Array<{ id: string; title: string }> } {
     return {
@@ -566,6 +569,11 @@ export const TEMPLATES = {
         { id: 'upsell_reject', title: 'Hayir' },
       ],
     };
+  },
+
+  /** The open upsell asked again (the original, possibly AI-written, text is not stored). */
+  upsellReask(itemName: string, price: number): string {
+    return `Siparisinize *${itemName}* ekleyelim mi? (${price.toFixed(0)} TL)`;
   },
 
   // ==================== SATISFACTION SURVEY ====================

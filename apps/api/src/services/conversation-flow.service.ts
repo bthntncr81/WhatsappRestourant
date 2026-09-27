@@ -18,6 +18,7 @@ import {
   isExplicitMidFlowEdit,
   isLocationRefusal,
   hasAddressEvidence,
+  isMenuRequest,
   isMidFlowItemMention,
   isOrderDonePhrase,
   isPaymentQuestion,
@@ -96,7 +97,12 @@ const CANCEL_KEYWORDS = ['iptal', 'vazgec', 'istemiyorum', 'sil', 'temizle'];
 const EDIT_KEYWORDS = ['hayir', 'degistir', 'degis'];
 // Item-level removal verbs — routed to the NLU, never to a template.
 const REMOVE_KEYWORDS = ['cikar', 'kaldir'];
-const MENU_KEYWORDS = ['menu', 'men\u00fc', 'neler var', 'fiyat', 'liste'];
+// A menu request closes these instead of answering them: recording "menuyu
+// gorebilir miyim" as a rating, a complaint comment or a campaign consent is
+// wrong, and re-asking would make the next product message ("2 lahmacun") a
+// rating of 2. Honoured in any phase (the survey overwrites the sub-state
+// whatever the phase is).
+const MENU_CLOSES_SUB_STATES = ['SURVEY_RATING', 'SURVEY_COMMENT', 'BROADCAST_OPT_IN_ASKED'];
 const CASH_KEYWORDS = ['nakit', 'kapida', 'kap\u0131da'];
 const CARD_KEYWORDS = ['kart', 'kredi'];
 const GREETING_KEYWORDS = ['merhaba', 'selam', 'iyi gunler', 'iyi g\u00fcnler', 'nasilsiniz', 'nas\u0131ls\u0131n\u0131z', 'hey', 'sa'];
@@ -331,8 +337,29 @@ export class ConversationFlowService {
         } else {
           // First ever message — send KVKK notice
           await this.sendText(ctx, WHATSAPP_KVKK_MESSAGE);
+          // A first "menu" used to be swallowed by the notice. The menu follows
+          // it; consent stays open (the next reply accepts it, as above).
+          if (this.isMenuRequestMessage(ctx)) {
+            await this.sendMenu(ctx, TEMPLATES.menuMediaFooter);
+          }
           return;
         }
+      }
+
+      // Menu request — answered in EVERY phase, before a phase handler can take
+      // it as the answer to its own question (a rating, a complaint comment, an
+      // address, an address name, a yes). Everything above (agent lock,
+      // PENDING_AGENT, subscription, closed store, reset, KVKK) still wins.
+      if (this.isMenuRequestMessage(ctx)) {
+        const menuPhase = await this.handleMenuRequest(ctx, currentPhase);
+        if (menuPhase !== currentPhase) {
+          await inboxService.updateConversationPhase(tenantId, conversationId, menuPhase);
+          logger.info(
+            { tenantId, conversationId, from: currentPhase, to: menuPhase },
+            'Phase transition (menu request)',
+          );
+        }
+        return;
       }
 
       let nextPhase: ConversationPhase;
@@ -616,13 +643,12 @@ export class ConversationFlowService {
       return 'IDLE';
     }
 
-    // Menu request — only a short, explicit "show me the menu" request gets the
-    // photo/PDF dump. A real question that merely mentions the menu is answered.
-    if (!hasOrderSignal && this.isMenuMediaRequest(text)) {
-      const sent = await this.sendMenuMedia(ctx);
-      if (!sent) {
-        await this.sendText(ctx, TEMPLATES.menuNotAvailable);
-      }
+    // Menu request — only a plain "show me the menu" gets the photo/PDF dump
+    // (isMenuRequest). Typed text is answered by the global check in
+    // handleIncomingMessage; this one still catches a transcribed voice message.
+    // A real question that merely mentions the menu is answered below.
+    if (this.isMenuRequestMessage(ctx)) {
+      await this.sendMenu(ctx, TEMPLATES.menuMediaFooter);
       return 'IDLE';
     }
 
@@ -1054,14 +1080,9 @@ export class ConversationFlowService {
       return 'IDLE';
     }
 
-    // Menu request — only for a short, explicit "show me the menu"
-    if (this.isMenuMediaRequest(text)) {
-      const sent = await this.sendMenuMedia(ctx);
-      if (!sent) {
-        await this.sendText(ctx, TEMPLATES.menuNotAvailable);
-      }
-      return 'ORDER_COLLECTING';
-    }
+    // A menu request never reaches this point (global check in
+    // handleIncomingMessage). The old loose check here turned product text like
+    // "2'li pizza menu" into a menu dump instead of adding it to the cart.
 
     // Confirm order -> move to review (only if draft order exists with items)
     // 'olsun' is a confirm keyword, but "sadece peynir olsun" is a special
@@ -1292,20 +1313,9 @@ export class ConversationFlowService {
       return 'ORDER_COLLECTING';
     }
 
-    // Menu request — only for a short, explicit "show me the menu"
-    if (this.isMenuMediaRequest(text)) {
-      const sent = await this.sendMenuMedia(ctx);
-      if (!sent) {
-        await this.sendText(ctx, TEMPLATES.menuNotAvailable);
-      }
-      // Re-send current order summary with buttons
-      const order = await this.getActiveOrder(ctx);
-      if (order && order.items.length > 0) {
-        const summary = this.buildOrderSummary(order);
-        await this.sendOrderConfirmButtons(ctx, summary);
-      }
-      return 'ORDER_REVIEW';
-    }
+    // A menu request never reaches this point: the global check in
+    // handleIncomingMessage sends the menu and re-shows the summary + buttons.
+    // Product text containing "menu" ("2'li pizza menu") goes to the NLU below.
 
     // Default: treat as new product or note — pass to NLU
     const result = await nluOrchestratorService.processMessage(
@@ -3199,14 +3209,197 @@ export class ConversationFlowService {
     return phrases.some((p) => text.includes(p));
   }
 
+  // ==================== MENU REQUEST ====================
+
   /**
-   * Menu media (photos / PDF) should only be pushed for an actual "show me the
-   * menu" request. A real question that merely contains the word "menude"
-   * ("en ucuz ne var menude") deserves an answer, not a photo dump.
+   * A typed plain "show me the menu" (isMenuRequest). Button and list replies
+   * never count: their title arrives as the text, and an option or product row
+   * may be called "Menu".
    */
-  private isMenuMediaRequest(text: string): boolean {
-    const words = deaccentTr(text).split(/\s+/).filter(Boolean);
-    return words.length <= 3 && this.matchesKeyword(text, MENU_KEYWORDS);
+  private isMenuRequestMessage(ctx: FlowContext): boolean {
+    const { message, payload } = ctx;
+    if (message.kind !== 'TEXT') return false;
+    if (payload.interactive?.buttonReply || payload.interactive?.listReply) return false;
+    return isMenuRequest(message.text || '');
+  }
+
+  /**
+   * Menu request in any phase (menu contract, 27.09). Returns the phase to stay in.
+   *   - survey / campaign-consent sub-states: closed without recording anything
+   *   - free states (IDLE, ADDITION_PROMPT, ORDER_CONFIRMED, AGENT_HANDOFF,
+   *     unknown): the menu with the usual footer, phase IDLE
+   *   - ORDER_COLLECTING without a sub-state: the menu with the usual footer,
+   *     then an open special-request question
+   *   - every step that waits for an answer: the menu WITHOUT the "anything you
+   *     like?" footer, a short bridge, then the step's own question again with
+   *     its buttons. Phase, sub-state and flowMetadata stay; nothing is written
+   *     (no order change, address, rating, consent), the flow never advances.
+   */
+  private async handleMenuRequest(ctx: FlowContext, phase: ConversationPhase): Promise<ConversationPhase> {
+    const { tenantId, conversationId } = ctx;
+    // ctx.conversation, not the turn-start record: the inactivity reset above
+    // restores the sub-state on a refreshed copy.
+    let sub: string | null = ctx.conversation.flowSubState || null;
+
+    if (sub && MENU_CLOSES_SUB_STATES.includes(sub)) {
+      await prisma.conversation.update({
+        where: { id: conversationId },
+        data: { flowSubState: null, flowMetadata: null },
+      });
+      ctx.conversation.flowSubState = null;
+      ctx.conversation.flowMetadata = null;
+      sub = null;
+    }
+
+    // A payment change whose link is gone is stale; its handler drops it too.
+    if (phase === 'ORDER_CONFIRMED' && sub === 'PAYMENT_CHANGE_PENDING') {
+      const orderId = ctx.conversation.activeOrderId;
+      const pending = orderId ? await orderPaymentService.getPendingPayment(tenantId, orderId) : null;
+      if (!pending?.checkoutFormUrl) sub = null;
+    }
+
+    if (this.isMenuPendingStep(phase, sub)) {
+      await this.sendMenu(ctx, null);
+      await this.sendText(ctx, TEMPLATES.menuResumeBridge);
+      return this.repromptCurrentStep(ctx, phase, { resumeOpenQuestion: true });
+    }
+
+    if (phase === 'ORDER_COLLECTING') {
+      await this.sendMenu(ctx, TEMPLATES.menuMediaFooter);
+      // Only the open special-request question (repromptCurrentStep, no sub-state).
+      return this.repromptCurrentStep(ctx, 'ORDER_COLLECTING');
+    }
+
+    // Free state. A leftover sub-state (REORDER_LIST_SHOWN, a stale one) is dropped.
+    if (ctx.conversation.flowSubState) {
+      await prisma.conversation.update({
+        where: { id: conversationId },
+        data: { flowSubState: null },
+      });
+      ctx.conversation.flowSubState = null;
+    }
+    if (phase !== 'IDLE') {
+      // Same reset as handleOrderConfirmed / handleAgentHandoff / handleAdditionPrompt.
+      await inboxService.updateConversationPhase(tenantId, conversationId, 'IDLE', null);
+      ctx.conversation.phase = 'IDLE';
+      ctx.conversation.activeOrderId = null;
+    }
+    await this.sendMenu(ctx, TEMPLATES.menuMediaFooter);
+    return 'IDLE';
+  }
+
+  /** (phase, sub-state) pairs whose handler waits for an answer to a question. */
+  private isMenuPendingStep(phase: ConversationPhase, sub: string | null): boolean {
+    switch (phase) {
+      case 'ORDER_COLLECTING':
+        return sub === 'OPTION_SELECTION' || sub === 'SEAMLESS_ADDITION';
+      case 'ORDER_REVIEW':
+      case 'DELIVERY_TYPE_SELECTION':
+      case 'LOCATION_REQUEST':
+      case 'ADDRESS_SELECTION':
+      case 'ADDRESS_COLLECTION':
+      case 'ADDRESS_SAVE_PROMPT':
+      case 'PAYMENT_METHOD_SELECTION':
+      case 'PAYMENT_PENDING':
+        return true;
+      case 'ORDER_CONFIRMED':
+        return sub === 'PAYMENT_CHANGE_PENDING';
+      default:
+        return false;
+    }
+  }
+
+  /** Menu media, or the no-media note. `footer` null: a step question follows instead. */
+  private async sendMenu(ctx: FlowContext, footer: string | null): Promise<void> {
+    const sent = await this.sendMenuMedia(ctx, footer);
+    if (!sent) {
+      await this.sendText(ctx, TEMPLATES.menuNotAvailable);
+    }
+  }
+
+  /** "X siparisinize eklensin mi?" again, while that question is still open at this step. */
+  private async resendPendingMidFlowAdd(ctx: FlowContext, phase: ConversationPhase): Promise<boolean> {
+    const pending = (await this.readFlowMeta(ctx.conversationId)).pendingMidFlowAdd;
+    const fresh =
+      !!pending && typeof pending.text === 'string' && Date.now() - Date.parse(pending.at) < MID_FLOW_UNDO_TTL_MS;
+    if (!fresh || (pending.phase && pending.phase !== phase)) return false;
+    const match = await this.findMenuMatch(ctx, pending.text);
+    if (!match.name) return false;
+    await whatsappService.sendInteractiveButtons(
+      ctx.tenantId,
+      ctx.conversationId,
+      TEMPLATES.midFlowAddAsk(match.name),
+      TEMPLATES.midFlowAddButtons,
+    );
+    return true;
+  }
+
+  /** The open upsell, rebuilt from flowMetadata (the offer text itself is not stored). */
+  private async resendUpsellOffer(ctx: FlowContext): Promise<boolean> {
+    let meta: any = {};
+    try {
+      meta = JSON.parse(ctx.conversation.flowMetadata || '{}') || {};
+    } catch { /* ignore */ }
+    const price = Number(meta.upsellPrice);
+    if (!meta.upsellItemName || !Number.isFinite(price)) return false;
+    await whatsappService.sendInteractiveButtons(
+      ctx.tenantId,
+      ctx.conversationId,
+      TEMPLATES.upsellReask(meta.upsellItemName, price),
+      TEMPLATES.upsellButtons(price).buttons,
+    );
+    return true;
+  }
+
+  /**
+   * Re-send the bot's last message before THIS customer message, with its
+   * buttons / list. Only for questions stored nowhere else (an NLU
+   * clarification, a list whose data is gone). Menu and inactivity messages
+   * are skipped. Returns false when there is nothing to re-send.
+   */
+  private async resendLastBotQuestion(ctx: FlowContext): Promise<boolean> {
+    const { tenantId, conversationId, message } = ctx;
+    const skip = new Set<string>([
+      TEMPLATES.menuMediaIntro,
+      TEMPLATES.menuMediaFooter,
+      TEMPLATES.menuNotAvailable,
+      TEMPLATES.menuResumeBridge,
+      TEMPLATES.inactivityWarning,
+      TEMPLATES.inactivityResumed,
+    ]);
+    try {
+      const inAt = message.createdAt ? new Date(message.createdAt) : null;
+      const recent = await prisma.message.findMany({
+        where: {
+          conversationId,
+          tenantId,
+          direction: 'OUT',
+          senderUserId: null,
+          ...(inAt && !Number.isNaN(inAt.getTime()) ? { createdAt: { lt: inAt } } : {}),
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 20,
+      });
+      const last = recent.find((m: any) => {
+        const p = (m.payloadJson as any) || {};
+        return !!m.text && m.kind !== 'IMAGE' && !p.documentUrl && !skip.has(m.text);
+      });
+      if (!last?.text) return false;
+      const interactive = ((last.payloadJson as any) || {}).interactive;
+      if (Array.isArray(interactive?.buttons) && interactive.buttons.length > 0) {
+        await whatsappService.sendInteractiveButtons(tenantId, conversationId, last.text, interactive.buttons);
+      } else if (interactive?.type === 'list' && Array.isArray(interactive.sections)) {
+        await whatsappService.sendListMessage(tenantId, conversationId, last.text, 'Seçenekler', interactive.sections);
+      } else if ((last.payloadJson as any)?.type === 'location_request') {
+        await whatsappService.sendLocationRequest(tenantId, conversationId, last.text);
+      } else {
+        await this.sendText(ctx, last.text);
+      }
+      return true;
+    } catch (error) {
+      logger.warn({ error, conversationId }, 'Failed to re-send the last bot question');
+      return false;
+    }
   }
 
   // ==================== MIN BASKET WARNING (Adim 9) ====================
@@ -4071,15 +4264,66 @@ export class ConversationFlowService {
     return restored;
   }
 
-  /** Re-send the prompt of the step the customer is on. */
-  private async repromptCurrentStep(ctx: FlowContext, phase: ConversationPhase): Promise<ConversationPhase> {
+  /**
+   * Re-send the prompt of the step the customer is on. Never advances the flow
+   * (no proceedToAddressFlow / processGeoResult / handleOrderConfirm) and writes
+   * nothing. `resumeOpenQuestion` (menu request): an open "X eklensin mi?"
+   * question is asked again instead of the step prompt, and a delivery address
+   * waiting for confirmation is shown again with its buttons.
+   */
+  private async repromptCurrentStep(
+    ctx: FlowContext,
+    phase: ConversationPhase,
+    opts: { resumeOpenQuestion?: boolean } = {},
+  ): Promise<ConversationPhase> {
     const { tenantId, conversationId } = ctx;
+    if (opts.resumeOpenQuestion && (await this.resendPendingMidFlowAdd(ctx, phase))) return phase;
     switch (phase) {
+      case 'ORDER_COLLECTING': {
+        const sub = ctx.conversation.flowSubState;
+        if (sub === 'OPTION_SELECTION') {
+          if (!(await this.resendOptionSelectionList(ctx))) await this.resendLastBotQuestion(ctx);
+        } else if (sub === 'SEAMLESS_ADDITION') {
+          // The NLU clarification for the addition is not stored anywhere else.
+          await this.resendLastBotQuestion(ctx);
+        } else {
+          const open = await nluOrchestratorService.getOpenSpecialRequestQuestion(tenantId, conversationId);
+          if (open) await this.sendText(ctx, open);
+        }
+        return 'ORDER_COLLECTING';
+      }
+      case 'ORDER_REVIEW': {
+        if (ctx.conversation.flowSubState === 'UPSELL_OFFERED') {
+          if (!(await this.resendUpsellOffer(ctx))) await this.resendLastBotQuestion(ctx);
+          return 'ORDER_REVIEW';
+        }
+        const order = await this.getActiveOrder(ctx);
+        if (order && order.items.length > 0) {
+          await this.sendOrderConfirmButtons(ctx, this.buildOrderSummary(order));
+        }
+        return 'ORDER_REVIEW';
+      }
       case 'DELIVERY_TYPE_SELECTION':
         return this.proceedToDeliveryTypeSelection(ctx);
-      case 'LOCATION_REQUEST':
+      case 'LOCATION_REQUEST': {
+        // The same three variants proceedToAddressFlow asks with, without its
+        // side effects (a reused pin there runs processGeoResult).
+        const oosGeo = await this.getFreshOutOfAreaGeo(ctx);
+        if (oosGeo) return this.sendOutOfAreaOptions(ctx, oosGeo);
+        const order = await this.getActiveOrder(ctx);
+        if (order?.deliveryAddress) {
+          await whatsappService.sendLocationRequest(
+            tenantId,
+            conversationId,
+            TEMPLATES.locationRequestWithParked(order.deliveryAddress),
+          );
+          const tmpl = TEMPLATES.typedAddressContinueButtons;
+          await whatsappService.sendInteractiveButtons(tenantId, conversationId, tmpl.body, tmpl.buttons);
+          return 'LOCATION_REQUEST';
+        }
         await whatsappService.sendLocationRequest(tenantId, conversationId, TEMPLATES.locationRequest);
         return 'LOCATION_REQUEST';
+      }
       case 'ADDRESS_SELECTION': {
         const order = await this.getActiveOrder(ctx);
         if (await this.sendSavedAddressList(ctx, order?.deliveryAddress ?? null)) return 'ADDRESS_SELECTION';
@@ -4089,6 +4333,8 @@ export class ConversationFlowService {
       case 'ADDRESS_COLLECTION': {
         const order = await this.getActiveOrder(ctx);
         if (order?.deliveryAddress) {
+          // After a menu dump "Bu adres dogru mu?" alone no longer says which address.
+          if (opts.resumeOpenQuestion) await this.sendText(ctx, TEMPLATES.addressConfirmation(order.deliveryAddress));
           const tmpl = TEMPLATES.addressConfirmButtons;
           await whatsappService.sendInteractiveButtons(tenantId, conversationId, tmpl.body, tmpl.buttons);
         } else {
@@ -4118,6 +4364,16 @@ export class ConversationFlowService {
         }
         await this.sendPaymentButtons(ctx);
         return 'PAYMENT_METHOD_SELECTION';
+      }
+      case 'ORDER_CONFIRMED': {
+        if (ctx.conversation.flowSubState === 'PAYMENT_CHANGE_PENDING') {
+          const orderId = ctx.conversation.activeOrderId;
+          const pending = orderId ? await orderPaymentService.getPendingPayment(tenantId, orderId) : null;
+          if (pending?.checkoutFormUrl) {
+            await this.sendText(ctx, TEMPLATES.reminderPayment(pending.checkoutFormUrl));
+          }
+        }
+        return 'ORDER_CONFIRMED';
       }
       default:
         return phase;
@@ -4880,8 +5136,9 @@ export class ConversationFlowService {
   /**
    * Send uploaded menu media (images/PDFs) to the customer.
    * Returns true if media was sent, false if no media uploaded.
+   * `footer` null: no closing line (a step question is re-asked right after).
    */
-  private async sendMenuMedia(ctx: FlowContext): Promise<boolean> {
+  private async sendMenuMedia(ctx: FlowContext, footer: string | null = TEMPLATES.menuMediaFooter): Promise<boolean> {
     const { menuMediaService } = await import('./menu-media.service');
     const media = await menuMediaService.getMediaForTenant(ctx.tenantId);
 
@@ -4903,7 +5160,7 @@ export class ConversationFlowService {
       }
     }
 
-    await this.sendText(ctx, TEMPLATES.menuMediaFooter);
+    if (footer) await this.sendText(ctx, footer);
     return true;
   }
 

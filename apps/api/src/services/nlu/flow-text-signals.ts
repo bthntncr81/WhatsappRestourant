@@ -737,3 +737,86 @@ export function isUndoLastChangeIntent(raw: string): 'undo' | 'soft' | null {
     return 'soft';
   return null;
 }
+
+// ==================== MENU REQUEST ====================
+
+// Menu-request contract (27.09): the ONLY words that may stand next to the head
+// word. Anything else — a product ("pizza menu"), an address ("Listeli Sok."),
+// an order ("menuden adana istiyorum") — makes the text something other than a
+// plain "show me the menu". Verbs are whole words, never stems.
+const MENU_REQUEST_VERBS = new Set([
+  'goster', 'gosterir', 'gosterin', 'gosterirmisin', 'gosterirmisiniz', 'gostersene', 'gosterebilir',
+  'gosterebilirmisin', 'gosterebilirmisiniz', 'gonder', 'gonderir', 'gonderin', 'gonderirmisin',
+  'gonderirmisiniz', 'gondersene', 'gonderebilir', 'gonderebilirmisin', 'gonderebilirmisiniz', 'at',
+  'atar', 'atin', 'atsana', 'atarmisin', 'atarmisiniz', 'atabilir', 'atabilirmisin', 'atabilirmisiniz',
+  'ativer', 'yolla', 'yollar', 'yollayin', 'yollarmisin', 'yollarmisiniz', 'paylas', 'paylasir',
+  'paylasin', 'paylasirmisin', 'paylasirmisiniz', 'gor', 'gorebilir', 'gorebilirmiyim', 'gorebilirmiyiz',
+  'gorelim', 'goreyim', 'gormek', 'bak', 'bakabilir', 'bakabilirmiyim', 'bakabilirmiyiz', 'bakmak',
+  'bakiyim', 'alabilir', 'alabilirmiyim', 'alabilirmiyiz', 'verir', 'verirmisin', 'verirmisiniz',
+  'verebilir', 'verebilirmisin', 'verebilirmisiniz', 'yazar', 'yazarmisin', 'yazarmisiniz', 'ilet',
+  'iletir', 'iletirmisin', 'iletirmisiniz', 'ogrenebilir', 'ogrenebilirmiyim',
+]);
+const MENU_REQUEST_FILLERS = new Set([
+  // question / courtesy
+  'mi', 'mu', 'misin', 'misiniz', 'musun', 'musunuz', 'miyim', 'miyiz', 'var', 'varmi', 'acaba', 'lutfen',
+  'rica', 'ederim', 'bakalim', 'bakayim',
+  // address / greeting
+  'hocam', 'abi', 'abla', 'kardesim', 'reis', 'kral', 'usta', 'efendim', 'merhaba', 'selam', 'selamlar',
+  'slm', 'mrb', 'sa', 'iyi', 'gunler', 'aksamlar',
+  // acknowledgement
+  'tamam', 'ok', 'okey', 'peki', 'evet', 'simdi', 'hemen',
+  // pronoun / adjective
+  'bana', 'bize', 'sizin', 'sizde', 'sizden', 'guncel', 'yeni', 'tum', 'butun', 'tam', 'nedir', 'ne',
+  'neler', 'nerede', 'nereden', 'nasil',
+  ...MENU_REQUEST_VERBS,
+]);
+// Filler only next to a see/look verb ("menuyu gormek istiyorum"); "menu istiyorum" may be an order.
+const MENU_REQUEST_WANT = new Set(['istiyorum', 'isterim', 'istiyoruz']);
+// Filler only next to a request verb ("bi menu atar misin"); "bir menu" is an order.
+const MENU_REQUEST_ONE = new Set(['bir', 'bi']);
+
+/**
+ * A plain "show me the menu" request ("menü", "menüyü görebilir miyim",
+ * "neler var", "fiyat listesi"), answered in EVERY conversation state.
+ *
+ * Strict on purpose: the old MENU_KEYWORDS test (menu/fiyat/liste prefix, <= 3
+ * words) turned "2'li pizza menü", "pizza menü" and "fiyatı ne" into a menu
+ * dump, while the phase handlers swallowed the real requests as a survey
+ * comment, an address or a yes (SuperPersonel 22–24.09: 9 of 13 lost).
+ *   - no digit, at most 8 words
+ *   - a head: a word starting "menu", "neler var", "fiyat liste*" or a word
+ *     starting "fiyatlar" (a single "fiyat"/"fiyati" is a product price question)
+ *   - every other word from the filler lists above
+ */
+export function isMenuRequest(raw: string): boolean {
+  const ws = foldTr(raw)
+    .replace(/[^\p{L}\p{N}\s]/gu, '') // apostrophes and punctuation are deleted: "menü'yü" → menuyu
+    .split(/\s+/)
+    .filter(Boolean);
+  if (ws.length === 0 || ws.length > 8) return false;
+  if (ws.some((w) => /\d/.test(w))) return false;
+
+  const head = new Set<number>();
+  ws.forEach((w, i) => {
+    if (w.startsWith('menu') || w.startsWith('fiyatlar')) head.add(i);
+    if (w === 'neler' && ws[i + 1] === 'var') {
+      head.add(i);
+      head.add(i + 1);
+    }
+    if (w === 'fiyat' && (ws[i + 1] || '').startsWith('liste')) {
+      head.add(i);
+      head.add(i + 1);
+    }
+  });
+  if (head.size === 0) return false;
+
+  const verbs = ws.filter((w) => MENU_REQUEST_VERBS.has(w));
+  const seeVerb = verbs.some((w) => w.startsWith('gor') || w.startsWith('bak'));
+  return ws.every(
+    (w, i) =>
+      head.has(i) ||
+      MENU_REQUEST_FILLERS.has(w) ||
+      (MENU_REQUEST_WANT.has(w) && seeVerb) ||
+      (MENU_REQUEST_ONE.has(w) && verbs.length > 0)
+  );
+}

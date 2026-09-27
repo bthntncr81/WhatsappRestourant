@@ -13,6 +13,7 @@ import {
   isExplicitMidFlowEdit,
   isLocationRefusal,
   hasAddressEvidence,
+  isMenuRequest,
   isOrderDonePhrase,
   isPaymentQuestion,
   isUndoLastChangeIntent,
@@ -249,4 +250,65 @@ test('hasAddressEvidence / isLocationRefusal: lead-in + address is an address, i
   // Tek başına "yok" / "istemiyorum" başka sorulara da cevap olabilir.
   assert.equal(isLocationRefusal('yok'), false);
   assert.equal(isLocationRefusal('istemiyorum'), false);
+});
+
+// Menü isteği sözleşmesi (27.09, MENU-SOZLESME.md §1): every ✓ / ✗ example of
+// the contract. The same table is the reference for SuperPersonel.
+test('isMenuRequest: plain menu requests (contract ✓ list)', () => {
+  for (const t of [
+    'menü',
+    'Menu',
+    'menüyü göster',
+    'menüyü görebilir miyim',
+    'Menüyü görebilir miyim?',
+    'menünüz var mı',
+    'neler var',
+    'menüde neler var',
+    'tamam menüyü göster',
+    'merhaba menü',
+    'menüyü görmek istiyorum',
+    'menü atar mısın',
+    'bi menü atar mısın',
+    'fiyat listesi',
+    'fiyatlarınız',
+    'menüyü görebilir miyim acaba',
+    "menü'yü atar mısınız lütfen",
+  ]) {
+    assert.equal(isMenuRequest(t), true, `menu request expected: ${t}`);
+  }
+});
+
+test('isMenuRequest: products, orders, addresses and step answers are not (contract ✗ list)', () => {
+  for (const t of [
+    "2'li pizza menü",
+    'pizza menü',
+    'Tavuk Döner Menü',
+    'çocuk menüsü istiyorum',
+    'bir menü',
+    'menü istiyorum',
+    '2 menü',
+    'paket menü var mı',
+    'fiyatı ne',
+    'teslimat fiyatı',
+    'listeden seçemiyorum',
+    'Listeli Sokak No 4',
+    'menüden adana istiyorum',
+    'menü 1',
+    'iptal',
+    'evet',
+    'tamam',
+  ]) {
+    assert.equal(isMenuRequest(t), false, `not a menu request: ${t}`);
+  }
+});
+
+test('isMenuRequest: word limit, conditional fillers, voice placeholder', () => {
+  // more than 8 words
+  assert.equal(isMenuRequest('merhaba hocam acaba menüyü bana şimdi hemen gönderir misiniz lütfen'), false);
+  // "istiyorum" only next to a see/look verb, "bir/bi" only next to a request verb
+  assert.equal(isMenuRequest('menüye bakmak istiyorum'), true);
+  assert.equal(isMenuRequest('menüyü göster istiyorum'), false);
+  assert.equal(isMenuRequest('bir menü gönderir misiniz'), true);
+  assert.equal(isMenuRequest('Voice message'), false);
+  assert.equal(isMenuRequest(''), false);
 });

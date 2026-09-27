@@ -487,12 +487,23 @@ export class WhatsAppProviderService {
 
   // ==================== PRIVATE ====================
 
+  /**
+   * The panel's chatbot test console talks to a fake recipient ("chatbot-<userId>").
+   * Meta rejects it anyway: skip the HTTP call (and its error log). The message
+   * is still stored by whatsapp.service, which is what the console reads.
+   */
+  private chatbotStub(formattedTo: string): { messageId: string } | null {
+    return formattedTo.startsWith('chatbot-') ? { messageId: `chatbot_${Date.now()}` } : null;
+  }
+
   private async sendMessageWithConfig(
     to: string,
     messagePayload: Record<string, unknown>,
     tenantConfig: { phoneNumberId: string; accessToken: string },
   ): Promise<{ messageId: string }> {
     const formattedTo = to.replace(/^\+/, '');
+    const stub = this.chatbotStub(formattedTo);
+    if (stub) return stub;
     const body = {
       messaging_product: 'whatsapp',
       recipient_type: 'individual',
@@ -534,6 +545,8 @@ export class WhatsAppProviderService {
     messagePayload: Record<string, unknown>,
   ): Promise<{ messageId: string }> {
     const formattedTo = to.replace(/^\+/, '');
+    const stub = this.chatbotStub(formattedTo);
+    if (stub) return stub;
 
     const body = {
       messaging_product: 'whatsapp',

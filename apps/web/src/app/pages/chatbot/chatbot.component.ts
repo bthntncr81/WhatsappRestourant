@@ -11,11 +11,18 @@ interface ChatButton {
   title: string;
 }
 
+interface ChatMedia {
+  type: 'IMAGE';
+  url: string;
+  caption?: string;
+}
+
 interface ChatMessage {
   role: 'user' | 'assistant' | 'system';
   content: string;
   timestamp: Date;
   buttons?: ChatButton[];
+  media?: ChatMedia[];
 }
 
 @Component({
@@ -48,6 +55,18 @@ interface ChatMessage {
             </div>
             <div class="message-content">
               <p>{{ msg.content }}</p>
+              @if (msg.role === 'assistant' && msg.media && msg.media.length > 0) {
+                <div class="media-list">
+                  @for (m of msg.media; track $index) {
+                    <a class="media-item" [href]="m.url" target="_blank" rel="noopener">
+                      <img [src]="m.url" [alt]="m.caption || 'Menü görseli'" loading="lazy" />
+                    </a>
+                    @if (m.caption) {
+                      <span class="media-caption">{{ m.caption }}</span>
+                    }
+                  }
+                </div>
+              }
               @if (msg.buttons && msg.buttons.length > 0) {
                 <div class="inline-buttons">
                   @for (btn of msg.buttons; track btn.id) {
@@ -266,6 +285,27 @@ interface ChatMessage {
       margin: 0;
       line-height: 1.5;
       white-space: pre-wrap;
+    }
+
+    .media-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-top: 8px;
+    }
+
+    .media-item img {
+      display: block;
+      max-width: 100%;
+      max-height: 320px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--color-border);
+      cursor: zoom-in;
+    }
+
+    .media-caption {
+      font-size: 0.8rem;
+      color: var(--color-text-secondary);
     }
 
     .inline-buttons {
@@ -510,7 +550,7 @@ export class ChatbotComponent {
     this.isLoading.set(true);
     this.scrollToBottom();
 
-    this.http.post<{success: boolean; data: {reply: string; buttons?: ChatButton[]}}>(
+    this.http.post<{success: boolean; data: {reply: string; buttons?: ChatButton[]; media?: ChatMedia[]}}>(
       `${environment.apiBaseUrl}/chatbot/location`,
       { latitude: loc.lat, longitude: loc.lng },
       { headers: this.authService.getAuthHeaders() }
@@ -522,6 +562,7 @@ export class ChatbotComponent {
             content: response.data.reply,
             timestamp: new Date(),
             buttons: response.data.buttons,
+            media: response.data.media,
           }]);
         }
         this.isLoading.set(false);
@@ -557,7 +598,7 @@ export class ChatbotComponent {
     this.scrollToBottom();
 
     // Call the chatbot API
-    this.http.post<{success: boolean; data: {reply: string; buttons?: ChatButton[]; order?: unknown}}>(`${environment.apiBaseUrl}/chatbot/message`,
+    this.http.post<{success: boolean; data: {reply: string; buttons?: ChatButton[]; media?: ChatMedia[]; order?: unknown}}>(`${environment.apiBaseUrl}/chatbot/message`,
       { message: text },
       { headers: this.authService.getAuthHeaders() }
     ).subscribe({
@@ -568,6 +609,7 @@ export class ChatbotComponent {
             content: response.data.reply,
             timestamp: new Date(),
             buttons: response.data.buttons,
+            media: response.data.media,
           }]);
         }
         this.isLoading.set(false);

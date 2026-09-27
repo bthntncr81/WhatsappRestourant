@@ -7,6 +7,15 @@ import { WhatsAppWebhookPayload } from '@whatres/shared';
 
 const logger = createLogger();
 
+/** An image the bot sent in this turn (menu photos); shown by the panel's test console. */
+export interface ChatbotMedia {
+  type: 'IMAGE';
+  url: string;
+  caption?: string;
+}
+
+type BotMessage = { kind: string; text: string | null; payloadJson: any };
+
 /**
  * ChatbotService acts as a WhatsApp simulator for testing.
  * All messages go through the same conversation-flow.service.ts state machine
@@ -21,7 +30,7 @@ export class ChatbotService {
     tenantId: string,
     userId: string,
     userMessage: string,
-  ): Promise<{ reply: string; buttons?: Array<{ id: string; title: string }>; order?: unknown }> {
+  ): Promise<{ reply: string; buttons?: Array<{ id: string; title: string }>; media?: ChatbotMedia[]; order?: unknown }> {
     const chatbotPhone = `chatbot-${userId}`;
 
     // Get or create conversation (same as WhatsApp incoming)
@@ -70,13 +79,14 @@ export class ChatbotService {
     const botResponses = await this.getRecentBotMessages(tenantId, conversation.id, message.createdAt);
 
     const reply = botResponses.length > 0
-      ? botResponses.map((m) => m.text).join('\n\n')
+      ? this.buildReplyText(botResponses)
       : 'Mesajiniz alindi.';
 
     // Extract interactive buttons from bot responses
     const buttons = this.extractButtons(botResponses, reply);
+    const media = this.extractMedia(botResponses);
 
-    return { reply, ...(buttons ? { buttons } : {}) };
+    return { reply, ...(buttons ? { buttons } : {}), ...(media.length > 0 ? { media } : {}) };
   }
 
   /**
@@ -87,7 +97,7 @@ export class ChatbotService {
     userId: string,
     latitude: number,
     longitude: number,
-  ): Promise<{ reply: string; buttons?: Array<{ id: string; title: string }> }> {
+  ): Promise<{ reply: string; buttons?: Array<{ id: string; title: string }>; media?: ChatbotMedia[] }> {
     const chatbotPhone = `chatbot-${userId}`;
 
     const conversation = await inboxService.getOrCreateConversation(
@@ -124,13 +134,14 @@ export class ChatbotService {
     const botResponses = await this.getRecentBotMessages(tenantId, conversation.id, message.createdAt);
 
     const reply = botResponses.length > 0
-      ? botResponses.map((m) => m.text).join('\n\n')
+      ? this.buildReplyText(botResponses)
       : 'Konum alindi.';
 
     // Extract interactive buttons from bot responses
     const buttons = this.extractButtons(botResponses, reply);
+    const media = this.extractMedia(botResponses);
 
-    return { reply, ...(buttons ? { buttons } : {}) };
+    return { reply, ...(buttons ? { buttons } : {}), ...(media.length > 0 ? { media } : {}) };
   }
 
   /**
@@ -140,7 +151,7 @@ export class ChatbotService {
     tenantId: string,
     conversationId: string,
     afterTimestamp: string,
-  ): Promise<Array<{ text: string | null; payloadJson: any }>> {
+  ): Promise<BotMessage[]> {
     const messages = await prisma.message.findMany({
       where: {
         tenantId,
@@ -149,10 +160,39 @@ export class ChatbotService {
         createdAt: { gt: new Date(afterTimestamp) },
       },
       orderBy: { createdAt: 'asc' },
-      select: { text: true, payloadJson: true },
+      select: { kind: true, text: true, payloadJson: true },
     });
 
     return messages;
+  }
+
+  /**
+   * Text of the bot's messages. Images are returned as `media` instead: their
+   * stored text is only the caption, or the placeholder "Menu".
+   */
+  private buildReplyText(botResponses: BotMessage[]): string {
+    return botResponses
+      .filter((m) => !this.imageUrlOf(m))
+      .map((m) => m.text)
+      .join('\n\n');
+  }
+
+  private imageUrlOf(m: BotMessage): string | null {
+    const url = m.kind === 'IMAGE' ? (m.payloadJson as any)?.imageUrl : null;
+    return typeof url === 'string' && url ? url : null;
+  }
+
+  /** Images the bot sent (payloadJson.imageUrl of OUT IMAGE messages), in order. */
+  private extractMedia(botResponses: BotMessage[]): ChatbotMedia[] {
+    const media: ChatbotMedia[] = [];
+    for (const m of botResponses) {
+      const url = this.imageUrlOf(m);
+      if (!url) continue;
+      // whatsapp.service stores a missing caption as "Menu"
+      const caption = m.text && m.text !== 'Menu' ? m.text : undefined;
+      media.push({ type: 'IMAGE', url, ...(caption ? { caption } : {}) });
+    }
+    return media;
   }
 
   /**
@@ -162,7 +202,7 @@ export class ChatbotService {
    * 2. Text patterns like "hangisini istersiniz: X mi, Y mi?"
    */
   private extractButtons(
-    botResponses: Array<{ text: string | null; payloadJson: any }>,
+    botResponses: BotMessage[],
     fullReply: string,
   ): Array<{ id: string; title: string }> | undefined {
     // 1. Check payloadJson for interactive buttons

@@ -1,0 +1,752 @@
+/**
+ * Menu request in every conversation state (menu contract, 27.09).
+ *
+ * Live evidence (SuperPersonel, 22–24.09): 9 of 13 real menu requests got no
+ * menu. The phase handlers took "menüyü görebilir miyim" as the answer to their
+ * own question: a survey complaint comment, "Tamam, ekleme kaydedildi!", a
+ * saved address name, a written delivery address, a campaign consent. OtOrder
+ * had the same holes, plus the opposite bug: "2'li pizza menü" dumped the menu
+ * instead of reaching the cart.
+ *
+ * The rule under test: a plain menu request gets the menu in ANY state. A step
+ * that waits for an answer keeps its phase / sub-state / flowMetadata, gets
+ * the menu without the general footer, then its own question again with its
+ * buttons; nothing is written. Survey / consent questions are closed.
+ *
+ * Real flow code, in-memory Prisma fake, stubbed WhatsApp/LLM (same pattern as
+ * transcripts.spec.ts). Run: node scripts/test-api.mjs
+ */
+import { test, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import prismaClient from '../../db/prisma';
+import type { FakePrisma } from './fakes/prisma';
+import { conversationFlowService } from '../conversation-flow.service';
+import { nluOrchestratorService } from '../nlu/orchestrator.service';
+import { inboxService } from '../inbox.service';
+import { whatsappService } from '../whatsapp.service';
+import { billingService } from '../billing.service';
+import { storeService } from '../store.service';
+import { orderService } from '../order.service';
+import { orderPaymentService } from '../order-payment.service';
+import { savedAddressService } from '../saved-address.service';
+import { surveyService } from '../survey.service';
+import { broadcastService } from '../broadcast.service';
+import { upsellService } from '../upsell.service';
+import { menuMediaService } from '../menu-media.service';
+import { geoService } from '../geo.service';
+import { menuCandidateService } from '../nlu/menu-candidate.service';
+import { whatsappProviderService } from '../whatsapp-provider.service';
+import { chatbotService } from '../chatbot.service';
+import { TEMPLATES } from '../message-templates';
+import type { GeoCheckResult, MessageDto, WhatsAppWebhookPayload } from '@whatres/shared';
+
+const fake = prismaClient as unknown as FakePrisma;
+
+// ---------------------------------------------------------------- helpers (as in transcripts.spec.ts)
+
+const restores: Array<() => void> = [];
+function stub(obj: object, key: string, impl: (...args: any[]) => unknown): Array<any[]> {
+  const target = obj as Record<string, unknown>;
+  if (typeof target[key] !== 'function') throw new Error(`cannot stub ${key}`);
+  const orig = target[key];
+  const calls: Array<any[]> = [];
+  target[key] = (...args: any[]) => {
+    calls.push(args);
+    return impl(...args);
+  };
+  restores.push(() => {
+    target[key] = orig;
+  });
+  return calls;
+}
+afterEach(() => {
+  while (restores.length) restores.pop()!();
+  fake.__reset();
+});
+
+const TWO_PIZZA = {
+  menuItemId: 'mi-2li',
+  menuItemName: "2'li Pizza Menü",
+  qty: 1,
+  unitPrice: 1060,
+  optionsJson: [{ groupName: '1. Pizza', optionName: 'Margarita', priceDelta: 0 }],
+  extrasJson: null,
+  notes: null,
+};
+
+const MENU_MEDIA = [
+  { id: 'mm1', type: 'IMAGE', url: 'https://cdn.test/menu-1.jpg', filename: 'menu-1.jpg', caption: null },
+  { id: 'mm2', type: 'IMAGE', url: 'https://cdn.test/menu-2.jpg', filename: 'menu-2.jpg', caption: 'Pizzalar' },
+];
+
+type Sent = { method: string; body: string; buttons?: Array<{ id: string; title: string }> };
+
+interface FlowSetup {
+  phase: string;
+  order?: any | null;
+  conv?: Record<string, unknown>;
+  geoCheck?: GeoCheckResult | null;
+  candidates?: Array<{ menuItemId: string; name: string; score: number }>;
+  messageFindFirst?: (args: any) => unknown;
+  messageFindMany?: (args: any) => unknown;
+  media?: unknown[];
+  pendingPayment?: unknown;
+}
+
+function draftOrder(extra: Record<string, unknown> = {}) {
+  return {
+    id: 'o1',
+    tenantId: 't1',
+    conversationId: 'c1',
+    status: 'DRAFT',
+    createdAt: new Date(Date.now() - 20 * 60 * 1000),
+    deliveryType: 'DELIVERY',
+    deliveryAddress: null,
+    discountPercent: null,
+    discountAmount: null,
+    totalPrice: 1060,
+    notes: null,
+    items: [{ ...TWO_PIZZA }],
+    ...extra,
+  };
+}
+
+function setupFlow(s: FlowSetup) {
+  const sent: Sent[] = [];
+  const order = s.order === undefined ? draftOrder() : s.order;
+  const conv: Record<string, any> = {
+    id: 'c1',
+    tenantId: 't1',
+    phase: s.phase,
+    status: 'OPEN',
+    customerPhone: '905551112233',
+    kvkkConsentAt: new Date(),
+    activeOrderId: order ? order.id : null,
+    flowSubState: null,
+    flowMetadata: null,
+    ...s.conv,
+  };
+
+  stub(inboxService, 'getConversationRaw', async () => conv);
+  const phaseUpdates = stub(
+    inboxService,
+    'updateConversationPhase',
+    async (_t: string, _c: string, phase: string, orderId?: string | null) => {
+      conv.phase = phase;
+      if (orderId !== undefined) conv.activeOrderId = orderId;
+    }
+  );
+  stub(inboxService, 'getConversationGeoCheck', async () => s.geoCheck ?? null);
+  stub(inboxService, 'updateConversationGeoCheck', async () => undefined);
+  stub(billingService, 'isSubscriptionActive', async () => ({ active: true }));
+  stub(storeService, 'areAllStoresClosed', async () => false);
+  stub(orderService, 'findActiveOrderForConversation', async () => null);
+  const statusChanges = stub(orderService, 'setPendingConfirmation', async () => ({ orderNumber: 1 }));
+  stub(savedAddressService, 'getByCustomerPhone', async () => []);
+  const savedAddresses = stub(savedAddressService, 'create', async () => ({ id: 'sa1' }));
+  stub(menuCandidateService, 'findCandidates', async () =>
+    (s.candidates ?? []).map((c) => ({ category: 'x', basePrice: 50, synonymsMatched: [], ...c }))
+  );
+  stub(menuMediaService, 'getMediaForTenant', async () => s.media ?? MENU_MEDIA);
+  stub(orderPaymentService, 'getPendingPayment', async () => s.pendingPayment ?? null);
+  const cashPayments = stub(orderPaymentService, 'recordCashPayment', async () => undefined);
+  const cardPayments = stub(orderPaymentService, 'initiateCardPayment', async () => ({
+    checkoutFormUrl: 'https://pay.test/new',
+  }));
+  const surveys = stub(surveyService, 'createSurvey', async () => ({ id: 'sv-new' }));
+  const comments = stub(surveyService, 'addComment', async () => undefined);
+  const optIns = stub(broadcastService, 'handleOptInResponse', async () => undefined);
+  stub(broadcastService, 'askOptIn', async () => false);
+  const upsellEvents = stub(upsellService, 'logEvent', async () => undefined);
+  stub(geoService, 'getTypedAddressTerms', async () => ({
+    store: { id: 's1', name: 'High Five', phone: '03745550000' },
+    deliveryFee: 0,
+    minBasket: 100,
+    maxRadiusKm: 3,
+  }));
+
+  stub(whatsappService, 'sendText', async (_t: string, _c: string, body: string) => {
+    sent.push({ method: 'sendText', body });
+  });
+  stub(whatsappService, 'sendLocationRequest', async (_t: string, _c: string, body: string) => {
+    sent.push({ method: 'sendLocationRequest', body });
+  });
+  stub(
+    whatsappService,
+    'sendInteractiveButtons',
+    async (_t: string, _c: string, body: string, buttons: any) => {
+      sent.push({ method: 'sendInteractiveButtons', body, buttons });
+    }
+  );
+  stub(whatsappService, 'sendListMessage', async (_t: string, _c: string, body: string) => {
+    sent.push({ method: 'sendListMessage', body });
+  });
+  stub(whatsappService, 'sendImage', async (_t: string, _c: string, url: string) => {
+    sent.push({ method: 'sendImage', body: url });
+  });
+  stub(whatsappService, 'sendDocument', async (_t: string, _c: string, url: string) => {
+    sent.push({ method: 'sendDocument', body: url });
+  });
+
+  const nluCalls = stub(nluOrchestratorService, 'processMessage', async () => {
+    if (order) {
+      order.items.push({ ...TWO_PIZZA });
+      order.totalPrice += 1060;
+    }
+    return {
+      success: true,
+      draftOrderId: order?.id,
+      itemsExtracted: true,
+      confirmationMessage: "Siparisiniz:\n\n  2x 2'li Pizza Menü",
+    };
+  });
+
+  fake.__handlers.conversationLock = { findUnique: async () => null };
+  fake.__handlers.conversationAssignment = { findUnique: async () => null };
+  fake.__handlers.tenant = { findUnique: async () => null };
+  fake.__handlers.message = {
+    findFirst: async (a: any) => (s.messageFindFirst ? s.messageFindFirst(a) : null),
+    findMany: async (a: any) => (s.messageFindMany ? s.messageFindMany(a) : []),
+  };
+  fake.__handlers.order = {
+    findFirst: async (a: any) => {
+      const st = a?.where?.status;
+      if (!order || (st && typeof st === 'object')) return null;
+      if (a?.where?.id && a.where.id !== order.id) return null;
+      return !st || st === order.status ? order : null;
+    },
+    update: async (a: any) => {
+      const { items, ...rest } = a.data;
+      Object.assign(order, rest);
+      if (items?.create) order.items = items.create.map((i: any) => ({ ...i }));
+      return order;
+    },
+  };
+  fake.__handlers.conversation = {
+    update: async (a: any) => Object.assign(conv, a.data),
+    updateMany: async (a: any) => {
+      if (a.where?.status && a.where.status !== conv.status) return { count: 0 };
+      Object.assign(conv, a.data);
+      return { count: 1 };
+    },
+    findUnique: async () => ({ flowMetadata: conv.flowMetadata }),
+  };
+
+  const before = {
+    phase: conv.phase,
+    flowSubState: conv.flowSubState,
+    flowMetadata: conv.flowMetadata,
+    order: order ? JSON.stringify(order) : null,
+  };
+  return {
+    sent,
+    conv,
+    order,
+    before,
+    nluCalls,
+    phaseUpdates,
+    statusChanges,
+    savedAddresses,
+    cashPayments,
+    cardPayments,
+    surveys,
+    comments,
+    optIns,
+    upsellEvents,
+  };
+}
+type Flow = ReturnType<typeof setupFlow>;
+
+let msgSeq = 0;
+function send(text: string, payload: Partial<WhatsAppWebhookPayload> = {}, kind = 'TEXT') {
+  const message = { id: `m${++msgSeq}`, kind, text, direction: 'IN' } as unknown as MessageDto;
+  return conversationFlowService.handleIncomingMessage(
+    't1',
+    'c1',
+    message,
+    payload as WhatsAppWebhookPayload
+  );
+}
+const said = (sent: Sent[], re: RegExp) => sent.some((m) => re.test(m.body));
+const bodies = (sent: Sent[]) => JSON.stringify(sent.map((m) => `${m.method}: ${m.body}`));
+const writes = (model: string, method: string) =>
+  fake.__calls.filter((c) => c.model === model && c.method === method);
+const hasButton = (id: string) => (m: Sent) => !!m.buttons?.some((b) => b.id === id);
+
+const FOOTER = TEMPLATES.menuMediaFooter;
+const BRIDGE = TEMPLATES.menuResumeBridge;
+
+/** Menu images, no general footer, the bridge, then the step's own question; nothing changed or written. */
+function expectMenuThenSameStep(s: Flow, isQuestion: (m: Sent) => boolean) {
+  const iImage = s.sent.findIndex((m) => m.method === 'sendImage');
+  assert.ok(iImage >= 0, `menu not sent: ${bodies(s.sent)}`);
+  assert.equal(s.sent.filter((m) => m.method === 'sendImage').length, MENU_MEDIA.length);
+  assert.ok(!s.sent.some((m) => m.body === FOOTER), `general footer sent while a step is open: ${bodies(s.sent)}`);
+  const iBridge = s.sent.findIndex((m) => m.body === BRIDGE);
+  assert.ok(iBridge > iImage, `bridge must follow the menu: ${bodies(s.sent)}`);
+  assert.ok(
+    s.sent.some((m, i) => i > iBridge && isQuestion(m)),
+    `the step question was not asked again: ${bodies(s.sent)}`
+  );
+  assert.equal(s.conv.phase, s.before.phase, 'phase unchanged');
+  assert.equal(s.conv.flowSubState, s.before.flowSubState, 'sub-state unchanged');
+  assert.equal(s.conv.flowMetadata, s.before.flowMetadata, 'flowMetadata unchanged');
+  assert.equal(s.phaseUpdates.length, 0, 'phase never written');
+  assert.equal(writes('conversation', 'update').length, 0, 'conversation never written');
+  assert.equal(s.nluCalls.length, 0, 'never reaches the NLU');
+  assert.equal(s.order ? JSON.stringify(s.order) : null, s.before.order, 'order untouched');
+  for (const model of ['order', 'orderItem']) {
+    for (const method of ['create', 'update', 'updateMany', 'delete', 'deleteMany']) {
+      assert.equal(writes(model, method).length, 0, `${model}.${method} must not run`);
+    }
+  }
+  assert.equal(s.statusChanges.length + s.cashPayments.length + s.cardPayments.length, 0, 'no order submitted');
+  assert.equal(s.savedAddresses.length, 0, 'no address saved');
+}
+
+/** Free state: menu + the usual footer, never the bridge. */
+function expectMenuWithFooter(s: Flow) {
+  const iImage = s.sent.findIndex((m) => m.method === 'sendImage');
+  assert.ok(iImage >= 0, `menu not sent: ${bodies(s.sent)}`);
+  assert.ok(s.sent.findIndex((m) => m.body === FOOTER) > iImage, `footer missing: ${bodies(s.sent)}`);
+  assert.ok(!s.sent.some((m) => m.body === BRIDGE));
+  assert.equal(s.nluCalls.length, 0, 'never reaches the NLU');
+}
+
+// ---------------------------------------------------------------- free states
+
+test('IDLE: "menüyü görebilir miyim" gets the menu (media + footer), stays IDLE', async () => {
+  const s = setupFlow({ phase: 'IDLE', order: null });
+  await send('menüyü görebilir miyim');
+  expectMenuWithFooter(s);
+  assert.ok(said(s.sent, /^Menumuze goz atin/));
+  assert.equal(s.conv.phase, 'IDLE');
+});
+
+test('IDLE: forms the old ≤3-word check missed ("merhaba menü", "menüyü görmek istiyorum", 4+ words)', async () => {
+  for (const text of ['merhaba menü', 'menüyü görmek istiyorum', 'menüyü görebilir miyim acaba']) {
+    const s = setupFlow({ phase: 'IDLE', order: null });
+    await send(text);
+    expectMenuWithFooter(s);
+    restores.splice(0).reverse().forEach((r) => r());
+    fake.__reset();
+  }
+});
+
+test('IDLE: no menu media uploaded → the existing menuNotAvailable note', async () => {
+  const s = setupFlow({ phase: 'IDLE', order: null, media: [] });
+  await send('menü');
+  assert.ok(said(s.sent, /Menu gorseli henuz yuklenmemis/), bodies(s.sent));
+  assert.equal(s.nluCalls.length, 0);
+});
+
+test('IDLE + REORDER_LIST_SHOWN: the stale favourites sub-state is dropped, menu sent', async () => {
+  const s = setupFlow({ phase: 'IDLE', order: null, conv: { flowSubState: 'REORDER_LIST_SHOWN' } });
+  await send('menü');
+  expectMenuWithFooter(s);
+  assert.equal(s.conv.flowSubState, null);
+});
+
+test('AGENT_HANDOFF: menu sent, phase back to IDLE', async () => {
+  const s = setupFlow({ phase: 'AGENT_HANDOFF', order: null });
+  await send('menünüz var mı');
+  expectMenuWithFooter(s);
+  assert.equal(s.conv.phase, 'IDLE');
+});
+
+test('ORDER_COLLECTING: menu with footer, phase kept, open special-request question asked again', async () => {
+  const s = setupFlow({ phase: 'ORDER_COLLECTING' });
+  const question = 'Hangisini istersiniz: İtaliano Yarım (300.00 TL), İtaliano Tam (500.00 TL)?';
+  stub(nluOrchestratorService, 'getOpenSpecialRequestQuestion', async () => question);
+  await send('menüyü göster');
+  expectMenuWithFooter(s);
+  const iFooter = s.sent.findIndex((m) => m.body === FOOTER);
+  assert.ok(s.sent.findIndex((m) => m.body === question) > iFooter, bodies(s.sent));
+  assert.equal(s.conv.phase, 'ORDER_COLLECTING');
+  assert.equal(s.order.items.length, 1);
+  assert.equal(s.phaseUpdates.length, 0);
+});
+
+test('ORDER_COLLECTING: "2\'li Pizza Menü" is an order — it reaches the NLU/cart, never the menu dump', async () => {
+  const s = setupFlow({ phase: 'ORDER_COLLECTING' });
+  await send("2'li Pizza Menü");
+  assert.equal(s.nluCalls.length, 1, bodies(s.sent));
+  assert.equal(s.order.items.length, 2);
+  assert.ok(!s.sent.some((m) => m.method === 'sendImage'), bodies(s.sent));
+  assert.ok(!said(s.sent, /^Menumuze goz atin/));
+});
+
+test('ORDER_REVIEW: "pizza menü" is an order too — NLU, not the menu dump', async () => {
+  const s = setupFlow({ phase: 'ORDER_REVIEW' });
+  await send('pizza menü');
+  assert.equal(s.nluCalls.length, 1, bodies(s.sent));
+  assert.ok(!s.sent.some((m) => m.method === 'sendImage'), bodies(s.sent));
+});
+
+// ---------------------------------------------------------------- steps waiting for an answer
+
+test('OPTION_SELECTION: menu, then the option list again; no option chosen', async () => {
+  const s = setupFlow({ phase: 'ORDER_COLLECTING', conv: { flowSubState: 'OPTION_SELECTION' } });
+  fake.__handlers.orderItem = {
+    findFirst: async () => ({ id: 'oi1', menuItemId: 'mi-2li', optionsJson: [], unitPrice: 1060 }),
+  };
+  fake.__handlers.menuItem = {
+    findUnique: async () => ({
+      id: 'mi-2li',
+      name: "2'li Pizza Menü",
+      optionGroups: [
+        {
+          group: {
+            name: '1. Pizza',
+            required: true,
+            minSelect: 1,
+            maxSelect: 1,
+            options: [{ name: 'Margarita', priceDelta: 0 }],
+          },
+        },
+      ],
+    }),
+  };
+  await send('menüyü görebilir miyim');
+  expectMenuThenSameStep(s, (m) => m.method === 'sendListMessage' && /1\. Pizza seçiminiz/.test(m.body));
+  assert.ok(!said(s.sent, /Seçiminizi anlayamadım/));
+});
+
+test('SEAMLESS_ADDITION: "tamam menüyü atar mısın" is not "ekleme kaydedildi" — menu, then the open question', async () => {
+  const clarification = 'Hangi boy olsun: Kucuk mu, Buyuk mu?';
+  const s = setupFlow({
+    phase: 'ORDER_COLLECTING',
+    conv: { flowSubState: 'SEAMLESS_ADDITION', flowMetadata: JSON.stringify({ parentOrderId: 'o0' }) },
+    // newest first; menu messages of this turn are skipped
+    messageFindMany: () => [
+      { kind: 'TEXT', text: TEMPLATES.menuResumeBridge, payloadJson: { isSystemMessage: true } },
+      { kind: 'IMAGE', text: 'Menu', payloadJson: { isSystemMessage: true, imageUrl: 'https://cdn.test/menu-1.jpg' } },
+      { kind: 'TEXT', text: TEMPLATES.menuMediaIntro, payloadJson: { isSystemMessage: true } },
+      { kind: 'TEXT', text: clarification, payloadJson: { isSystemMessage: true } },
+    ],
+  });
+  await send('tamam menüyü atar mısın');
+  expectMenuThenSameStep(s, (m) => m.method === 'sendText' && m.body === clarification);
+  assert.ok(!said(s.sent, /ekleme kaydedildi/), bodies(s.sent));
+});
+
+test('ORDER_REVIEW: menu, then the cart summary with Onayla/Iptal again', async () => {
+  const s = setupFlow({ phase: 'ORDER_REVIEW' });
+  await send('menünüz var mı');
+  expectMenuThenSameStep(s, (m) => hasButton('confirm_order')(m) && /2'li Pizza Menü/.test(m.body));
+});
+
+test('UPSELL_OFFERED: "tamam menüyü göster" adds NOTHING — menu, then the offer with its buttons', async () => {
+  const s = setupFlow({
+    phase: 'ORDER_REVIEW',
+    conv: {
+      flowSubState: 'UPSELL_OFFERED',
+      flowMetadata: JSON.stringify({
+        upsellItemId: 'mi-kola',
+        upsellItemName: 'Kola',
+        upsellPrice: 50,
+        upsellSource: 'rule',
+      }),
+    },
+  });
+  await send('tamam menüyü göster');
+  expectMenuThenSameStep(s, (m) => hasButton('upsell_accept')(m) && /Kola/.test(m.body));
+  assert.equal(s.order.items.length, 1, 'no upsell item added');
+  assert.equal(s.upsellEvents.length, 0, 'offer neither accepted nor rejected');
+  assert.ok(!said(s.sent, /sepete eklendi/));
+});
+
+test('DELIVERY_TYPE_SELECTION: menu, then Gel Al / Paket Servis again; no delivery type set', async () => {
+  const s = setupFlow({ phase: 'DELIVERY_TYPE_SELECTION', order: draftOrder({ deliveryType: null }) });
+  await send('menüyü görebilir miyim');
+  expectMenuThenSameStep(s, hasButton('delivery_type_pickup'));
+  assert.equal(s.order.deliveryType, null);
+});
+
+test('LOCATION_REQUEST: "menü" / "menüyü görebilir miyim" are never parked or accepted as the address', async () => {
+  for (const text of ['menü', 'menüyü görebilir miyim']) {
+    const s = setupFlow({ phase: 'LOCATION_REQUEST', conv: { customerLat: 41.08, customerLng: 31.12 } });
+    await send(text);
+    expectMenuThenSameStep(s, (m) => m.method === 'sendLocationRequest' && m.body === TEMPLATES.locationRequest);
+    assert.equal(s.order.deliveryAddress, null, `${text} parked as the address`);
+    assert.equal(s.order.notes, null, `${text}: no written-address flag`);
+    assert.equal(s.conv.customerLat, 41.08, `${text}: the pin is kept`);
+    restores.splice(0).reverse().forEach((r) => r());
+    fake.__reset();
+  }
+});
+
+test('LOCATION_REQUEST with a parked address: menu, then that address + "Bu adresle devam" again', async () => {
+  const s = setupFlow({ phase: 'LOCATION_REQUEST', order: draftOrder({ deliveryAddress: 'Kepez merkez' }) });
+  await send('menü');
+  expectMenuThenSameStep(s, hasButton('use_typed_address'));
+  assert.ok(s.sent.some((m) => m.method === 'sendLocationRequest' && /Kepez merkez/.test(m.body)), bodies(s.sent));
+  assert.equal(s.order.deliveryAddress, 'Kepez merkez');
+});
+
+test('LOCATION_REQUEST after an out-of-area pin: menu, then the three ways forward again', async () => {
+  const OUT_OF_AREA = {
+    isWithinServiceArea: false,
+    nearestStore: { id: 's1', name: 'High Five', phone: '03745550000' },
+    distance: 4.2,
+    deliveryRule: null,
+    alternativeStores: [],
+    message: 'Maalesef bu bölgeye hizmet veremiyoruz.',
+    reason: 'OUT_OF_RADIUS',
+    maxRadiusKm: 3,
+  } as unknown as GeoCheckResult;
+  const s = setupFlow({
+    phase: 'LOCATION_REQUEST',
+    geoCheck: OUT_OF_AREA,
+    messageFindFirst: (a: any) => (a?.where?.kind === 'LOCATION' ? { createdAt: new Date() } : null),
+  });
+  await send('menüyü görebilir miyim');
+  expectMenuThenSameStep(s, hasButton('oos_pickup'));
+});
+
+test('LOCATION_REQUEST with an open "X eklensin mi?": menu, then that question again', async () => {
+  const s = setupFlow({
+    phase: 'LOCATION_REQUEST',
+    candidates: [{ menuItemId: 'mi-marg', name: 'Margarita', score: 0.8 }],
+    conv: {
+      flowMetadata: JSON.stringify({
+        pendingMidFlowAdd: { text: 'o margarita çok güzel görünüyor', phase: 'LOCATION_REQUEST', at: new Date().toISOString() },
+      }),
+    },
+  });
+  await send('menü');
+  expectMenuThenSameStep(s, (m) => hasButton('mid_add_yes')(m) && /Margarita/.test(m.body));
+});
+
+test('ADDRESS_SELECTION: menu, then the saved-address list again; nothing selected', async () => {
+  const s = setupFlow({ phase: 'ADDRESS_SELECTION' });
+  stub(savedAddressService, 'getByCustomerPhone', async () => [
+    { id: 'sa1', name: 'Ev', address: 'Gül sokak no 5', lat: 41.08, lng: 31.12, storeId: 's1' },
+  ]);
+  await send('menüyü görebilir miyim');
+  expectMenuThenSameStep(s, (m) => m.method === 'sendListMessage' && m.body === TEMPLATES.savedAddressListHeader);
+  assert.equal(s.order.deliveryAddress, null);
+});
+
+test('ADDRESS_COLLECTION waiting for the address: "menü" is not stored as the address', async () => {
+  const s = setupFlow({ phase: 'ADDRESS_COLLECTION' });
+  await send('menü');
+  expectMenuThenSameStep(s, (m) => m.body === TEMPLATES.addressRequest);
+  assert.equal(s.order.deliveryAddress, null);
+});
+
+test('ADDRESS_COLLECTION confirming: "menüyü görebilir miyim" is not appended to the address', async () => {
+  const s = setupFlow({ phase: 'ADDRESS_COLLECTION', order: draftOrder({ deliveryAddress: 'Gül sokak no 5' }) });
+  await send('menüyü görebilir miyim');
+  expectMenuThenSameStep(s, hasButton('address_confirm'));
+  assert.ok(said(s.sent, /Teslimat adresiniz:\n\n\*Gül sokak no 5\*/), bodies(s.sent));
+  assert.equal(s.order.deliveryAddress, 'Gül sokak no 5');
+});
+
+test('ADDRESS_SAVE_PROMPT (every sub-state): no SavedAddress, no name, the same question again', async () => {
+  const cases: Array<[string | null, string, (m: Sent) => boolean]> = [
+    [null, 'tamam menüyü göster', hasButton('save_address_yes')],
+    ['WAITING_SAVE_CONFIRM', 'tamam menüyü göster', hasButton('save_address_yes')],
+    ['WAITING_ADDRESS_NAME', 'menü', hasButton('addr_name_ev')],
+    ['WAITING_ADDRESS_NAME_CUSTOM', 'menüyü görebilir miyim', (m) => /adres icin bir isim yazin/.test(m.body)],
+  ];
+  for (const [sub, text, isQuestion] of cases) {
+    const s = setupFlow({
+      phase: 'ADDRESS_SAVE_PROMPT',
+      order: draftOrder({ deliveryAddress: 'Gül sokak no 5' }),
+      conv: { flowSubState: sub, customerLat: 41.08, customerLng: 31.12, nearestStoreId: 's1' },
+    });
+    await send(text);
+    expectMenuThenSameStep(s, isQuestion);
+    assert.equal(s.savedAddresses.length, 0, `${sub}: address saved`);
+    assert.ok(!said(s.sent, /olarak kaydedildi/), `${sub}: ${bodies(s.sent)}`);
+    restores.splice(0).reverse().forEach((r) => r());
+    fake.__reset();
+  }
+});
+
+test('PAYMENT_METHOD_SELECTION: menu, then the payment buttons; no order submitted, no card flow', async () => {
+  const s = setupFlow({ phase: 'PAYMENT_METHOD_SELECTION' });
+  await send('menüyü göster');
+  expectMenuThenSameStep(s, hasButton('pay_cash'));
+  assert.equal(s.order.status, 'DRAFT');
+});
+
+test('PAYMENT_METHOD_SELECTION without menu media: the no-media note, then the payment buttons', async () => {
+  const s = setupFlow({ phase: 'PAYMENT_METHOD_SELECTION', media: [] });
+  await send('menü');
+  const iNote = s.sent.findIndex((m) => m.body === TEMPLATES.menuNotAvailable);
+  const iBridge = s.sent.findIndex((m) => m.body === BRIDGE);
+  assert.ok(iNote >= 0 && iBridge > iNote, bodies(s.sent));
+  assert.ok(s.sent.some((m, i) => i > iBridge && hasButton('pay_cash')(m)), bodies(s.sent));
+  assert.equal(s.conv.phase, 'PAYMENT_METHOD_SELECTION');
+  assert.equal(s.cashPayments.length + s.cardPayments.length + s.statusChanges.length, 0);
+});
+
+test('PAYMENT_PENDING: menu, then the payment-link reminder again', async () => {
+  const s = setupFlow({
+    phase: 'PAYMENT_PENDING',
+    pendingPayment: { checkoutFormUrl: 'https://pay.test/abc', createdAt: new Date().toISOString() },
+  });
+  await send('menüyü görebilir miyim');
+  expectMenuThenSameStep(s, (m) => m.body.includes('https://pay.test/abc'));
+});
+
+test('ORDER_CONFIRMED + PAYMENT_CHANGE_PENDING: menu, then the link reminder; sub-state kept', async () => {
+  const s = setupFlow({
+    phase: 'ORDER_CONFIRMED',
+    order: null,
+    conv: { flowSubState: 'PAYMENT_CHANGE_PENDING', activeOrderId: 'o7' },
+    pendingPayment: { checkoutFormUrl: 'https://pay.test/change', createdAt: new Date().toISOString() },
+  });
+  await send('menü');
+  expectMenuThenSameStep(s, (m) => m.body.includes('https://pay.test/change'));
+});
+
+// ---------------------------------------------------------------- survey / consent: closed, nothing written
+
+test('SURVEY_RATING / SURVEY_COMMENT / BROADCAST_OPT_IN_ASKED: menu, survey closed, nothing recorded', async () => {
+  const cases: Array<[string, string, string | null]> = [
+    ['SURVEY_RATING', 'menüyü görebilir miyim', JSON.stringify({ surveyOrderId: 'o9', surveyOrderNumber: 12 })],
+    ['SURVEY_COMMENT', 'menüyü görebilir miyim', JSON.stringify({ surveyOrderId: 'o9', surveyId: 'sv1' })],
+    ['BROADCAST_OPT_IN_ASKED', 'tamam menüyü göster', null],
+  ];
+  for (const [sub, text, meta] of cases) {
+    const s = setupFlow({ phase: 'ORDER_CONFIRMED', order: null, conv: { flowSubState: sub, flowMetadata: meta } });
+    await send(text);
+    expectMenuWithFooter(s);
+    assert.equal(s.surveys.length, 0, `${sub}: rating written`);
+    assert.equal(s.comments.length, 0, `${sub}: comment written`);
+    assert.equal(s.optIns.length, 0, `${sub}: campaign consent written`);
+    assert.ok(!said(s.sent, /1-5 arasi|butonlardan birini/), `${sub}: ${bodies(s.sent)}`);
+    assert.equal(s.conv.flowSubState, null, `${sub}: sub-state cleared`);
+    assert.equal(s.conv.flowMetadata, null, `${sub}: metadata cleared`);
+    assert.equal(s.conv.phase, 'IDLE', `${sub}: phase`);
+    restores.splice(0).reverse().forEach((r) => r());
+    fake.__reset();
+  }
+});
+
+test('SURVEY_RATING left over in another phase is closed too; that step is then asked again', async () => {
+  const s = setupFlow({
+    phase: 'PAYMENT_METHOD_SELECTION',
+    conv: { flowSubState: 'SURVEY_RATING', flowMetadata: JSON.stringify({ surveyOrderId: 'o9', surveyOrderNumber: 12 }) },
+  });
+  await send('menü');
+  assert.equal(s.surveys.length, 0);
+  assert.equal(s.conv.flowSubState, null);
+  assert.equal(s.conv.phase, 'PAYMENT_METHOD_SELECTION');
+  const iBridge = s.sent.findIndex((m) => m.body === BRIDGE);
+  assert.ok(iBridge >= 0 && s.sent.some((m, i) => i > iBridge && hasButton('pay_cash')(m)), bodies(s.sent));
+});
+
+// ---------------------------------------------------------------- KVKK / buttons
+
+test('KVKK first contact: the notice first, then the menu; consent stays open', async () => {
+  const s = setupFlow({ phase: 'IDLE', order: null, conv: { kvkkConsentAt: null } });
+  await send('menüyü görebilir miyim');
+  assert.match(s.sent[0]?.body ?? '', /kişisel verileriniz işlenmektedir/);
+  expectMenuWithFooter(s);
+  assert.ok(s.sent.findIndex((m) => m.method === 'sendImage') > 0);
+  assert.equal(s.conv.kvkkConsentAt, null, 'consent not recorded by the menu request');
+  assert.ok(!writes('conversation', 'update').some((c) => 'kvkkConsentAt' in (c.args?.data ?? {})));
+});
+
+test('a list reply titled "Menü" is NOT intercepted: it selects the option', async () => {
+  const s = setupFlow({ phase: 'ORDER_COLLECTING', conv: { flowSubState: 'OPTION_SELECTION' } });
+  const updates: any[] = [];
+  fake.__handlers.orderItem = {
+    findFirst: async () => ({ id: 'oi1', menuItemId: 'mi-2li', optionsJson: [], unitPrice: 1060 }),
+    update: async (a: any) => {
+      updates.push(a);
+      return { id: 'oi1' };
+    },
+    findMany: async () => [{ unitPrice: 1060, qty: 1 }],
+  };
+  fake.__handlers.menuItem = {
+    findUnique: async () => ({
+      id: 'mi-2li',
+      name: "2'li Pizza Menü",
+      optionGroups: [
+        {
+          group: {
+            name: 'Boy',
+            required: true,
+            minSelect: 1,
+            maxSelect: 1,
+            options: [
+              { name: 'Menü', priceDelta: 0 },
+              { name: 'Tek', priceDelta: 0 },
+            ],
+          },
+        },
+        {
+          group: {
+            name: '1. Pizza',
+            required: true,
+            minSelect: 1,
+            maxSelect: 1,
+            options: [{ name: 'Margarita', priceDelta: 0 }],
+          },
+        },
+      ],
+    }),
+  };
+  await send('Menü', { type: 'interactive', interactive: { type: 'list_reply', listReply: { id: 'opt_Menü', title: 'Menü' } } } as any);
+  assert.ok(!s.sent.some((m) => m.method === 'sendImage'), bodies(s.sent));
+  assert.ok(!said(s.sent, /^Menumuze goz atin/));
+  assert.equal(updates[0]?.data?.optionsJson?.[0]?.optionName, 'Menü', 'the option was selected');
+  assert.ok(s.sent.some((m) => m.method === 'sendListMessage' && /1\. Pizza/.test(m.body)), bodies(s.sent));
+});
+
+test('a button reply titled "Menü" at a step is handled by that step, not by the menu', async () => {
+  const s = setupFlow({ phase: 'DELIVERY_TYPE_SELECTION', order: draftOrder({ deliveryType: null }) });
+  await send('Menü', { type: 'interactive', interactive: { type: 'button_reply', buttonReply: { id: 'delivery_type_pickup', title: 'Menü' } } } as any);
+  assert.ok(!s.sent.some((m) => m.method === 'sendImage'), bodies(s.sent));
+  assert.equal(s.order.deliveryType, 'PICKUP');
+});
+
+// ---------------------------------------------------------------- panel test console (contract §4)
+
+test('test console: a chatbot-* recipient never reaches the Meta HTTP API', async () => {
+  const origFetch = globalThis.fetch;
+  const fetchCalls: unknown[] = [];
+  globalThis.fetch = (async (...args: unknown[]) => {
+    fetchCalls.push(args);
+    throw new Error('network must not be used');
+  }) as typeof fetch;
+  try {
+    const cfg = { phoneNumberId: 'pn1', accessToken: 'tok' };
+    const results = [
+      await whatsappProviderService.sendTextWithConfig('chatbot-u1', 'Menumuze goz atin:', cfg),
+      await whatsappProviderService.sendImageWithConfig('chatbot-u1', 'https://cdn.test/menu-1.jpg', cfg),
+      await whatsappProviderService.sendInteractiveButtonsWithConfig('chatbot-u1', 'Odeme?', [{ id: 'pay_cash', title: 'Nakit' }], cfg),
+      await whatsappProviderService.sendText('chatbot-u1', 'x'),
+    ];
+    for (const r of results) assert.match(r.messageId, /^chatbot_\d+$/);
+    assert.equal(fetchCalls.length, 0);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('test console: menu images come back as media, not as "Menu" lines in the reply', async () => {
+  stub(inboxService, 'getOrCreateConversation', async () => ({ id: 'c1' }));
+  stub(inboxService, 'createMessage', async () => ({ id: 'in1', createdAt: new Date().toISOString() }));
+  const flow = stub(conversationFlowService, 'handleIncomingMessage', async () => undefined);
+  fake.__handlers.message = {
+    findMany: async () => [
+      { kind: 'TEXT', text: TEMPLATES.menuMediaIntro, payloadJson: { isSystemMessage: true } },
+      { kind: 'IMAGE', text: 'Menu', payloadJson: { isSystemMessage: true, imageUrl: 'https://cdn.test/menu-1.jpg' } },
+      { kind: 'IMAGE', text: 'Pizzalar', payloadJson: { isSystemMessage: true, imageUrl: 'https://cdn.test/menu-2.jpg' } },
+      { kind: 'TEXT', text: TEMPLATES.menuMediaFooter, payloadJson: { isSystemMessage: true } },
+    ],
+  };
+  const r = await chatbotService.processMessage('t1', 'u1', 'Menüyü göster');
+  assert.equal(flow.length, 1);
+  assert.deepEqual(r.media, [
+    { type: 'IMAGE', url: 'https://cdn.test/menu-1.jpg' },
+    { type: 'IMAGE', url: 'https://cdn.test/menu-2.jpg', caption: 'Pizzalar' },
+  ]);
+  assert.equal(r.reply, `${TEMPLATES.menuMediaIntro}\n\n${TEMPLATES.menuMediaFooter}`);
+});
