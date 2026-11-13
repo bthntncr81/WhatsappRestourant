@@ -17,6 +17,41 @@ export const TYPED_ADDRESS_NOTE = 'Konum paylasilmadi - yazili adres - bolge kon
 export const ADDRESS_ASK_MARKER = 'kuryemizin sizi bulabilmesi icin';
 
 /**
+ * Minutes between the inactivity warning and the automatic cancel. The worker
+ * (inactivity-timeout.service) waits exactly this long, and the warning text
+ * quotes it — one number, so the two can never drift apart again.
+ */
+export const INACTIVITY_CANCEL_MINUTES = 2;
+
+/** Inactivity warning wording before 14.11.2026 — old rows still in the history. */
+export const LEGACY_INACTIVITY_WARNING =
+  'Siparisiniz hala devam ediyor mu?\n\nDevam etmek icin herhangi bir mesaj gonderin.\n1 dakika icerisinde yanit alinmazsa siparisiniz *iptal* edilecektir.';
+
+/**
+ * Body of the option-selection list ("2'li Efsane Pizza / 1. Efsane Pizza
+ * Seçimi"). A group whose name already says "seçimi / seçenekleri" is not
+ * followed by another "seçiminiz" (High Five 13.11: "Efsane Pizza Seçimi
+ * seçiminiz:"). The options travel in the list behind the "Seçenekler" button,
+ * which a customer can miss — the second line says where they are and that a
+ * typed name works too.
+ */
+export function optionSelectionPrompt(itemName: string, stepNumber: number, groupName: string): string {
+  const folded = groupName
+    .toLocaleLowerCase('tr')
+    .replace(/ı/g, 'i')
+    .replace(/ç/g, 'c')
+    .replace(/ş/g, 's')
+    .replace(/ğ/g, 'g')
+    .replace(/ö/g, 'o')
+    .replace(/ü/g, 'u')
+    .trim();
+  const label = /\b(secimi|secim|secimleri|secenek|secenegi|secenekleri)$/.test(folded)
+    ? groupName
+    : `${groupName} seçiminiz`;
+  return `${itemName}\n${stepNumber}. ${label}:\n_Seçenekler listesinden seçebilir ya da adını yazabilirsiniz._`;
+}
+
+/**
  * Order.notes without the written-address staff flag. The flag is an
  * instruction for staff; every customer-facing summary must drop it.
  */
@@ -125,11 +160,15 @@ export const TEMPLATES = {
 
   // ==================== INACTIVITY TIMEOUT ====================
 
+  // The minutes come from INACTIVITY_CANCEL_MINUTES — the same number the
+  // worker waits. The text said "1 dakika" while the order was cancelled 2
+  // minutes later (High Five 13.11: warning 15:39, cancel 15:41).
   inactivityWarning:
-    'Siparisiniz hala devam ediyor mu?\n\nDevam etmek icin herhangi bir mesaj gonderin.\n1 dakika icerisinde yanit alinmazsa siparisiniz *iptal* edilecektir.',
+    'Siparişiniz hâlâ devam ediyor mu?\n\nDevam etmek için herhangi bir mesaj gönderin.\n' +
+    `${INACTIVITY_CANCEL_MINUTES} dakika içinde yanıt alınmazsa siparişiniz *iptal* edilecektir.`,
 
   inactivityCancelled:
-    'Uzun suredir yanit alinamadigi icin siparisiniz iptal edildi.\n\nYeni siparis icin istediginiz urunleri yazabilirsiniz.',
+    'Uzun süredir yanıt alınamadığı için siparişiniz iptal edildi.\n\nYeni sipariş için istediğiniz ürünleri yazabilirsiniz.',
 
   inactivityResumed:
     'Siparisiniz devam ediyor. Kaldiginiz yerden devam edebilirsiniz.',

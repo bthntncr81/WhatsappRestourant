@@ -5,12 +5,17 @@ import { MenuCandidateDto, CanonicalMenuExport, CanonicalCategory } from '@whatr
 import { createLogger } from '../../logger';
 import { turkishNlpService } from './turkish-nlp.service';
 import { embeddingService } from './embedding.service';
+import { hasMultiPackCue, isMultiPackName } from './category-request';
 
 const logger = createLogger();
 
 // Configuration
 const TOP_N_CANDIDATES = 10;
 const MIN_SIMILARITY_SCORE = 0.15;
+/** Score factor for a numbered multi-pack the customer did not ask for. */
+const MULTI_PACK_PENALTY = 0.5;
+/** Single products of a named category kept beyond the top N. */
+const MAX_CATEGORY_EXTRA = 12;
 
 /**
  * Interface for future embedding-based search
@@ -164,9 +169,30 @@ export class MenuCandidateService {
       }
     }
 
+    // Numbered multi-packs ("2'li Efsane Pizza") only lead when the customer
+    // asked for one. Their names (and weight-2 synonyms) carry the category
+    // word "Pizza" that the single pizzas lack, so "anadolu pizza" ranked 36
+    // bundles above "Anadolu" (High Five 13.11).
+    if (!hasMultiPackCue(userText)) {
+      for (const c of candidates) {
+        if (isMultiPackName(c.name)) c.score *= MULTI_PACK_PENALTY;
+      }
+    }
+
     // Sort by score and take top N
     candidates.sort((a, b) => b.score - a.score);
     const topCandidates = candidates.slice(0, TOP_N_CANDIDATES);
+
+    // The single products of a category the customer named stay visible to the
+    // extractor even when other matches fill the top N — otherwise it answers
+    // "there is no single pizza" from a list of bundles only.
+    if (matchedCategoryNames.size > 0) {
+      const extra = candidates
+        .slice(TOP_N_CANDIDATES)
+        .filter((c) => matchedCategoryNames.has(c.category) && !isMultiPackName(c.name))
+        .slice(0, MAX_CATEGORY_EXTRA);
+      topCandidates.push(...extra);
+    }
 
     logger.info(
       {

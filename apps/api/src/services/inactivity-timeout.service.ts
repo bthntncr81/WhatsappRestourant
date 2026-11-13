@@ -1,6 +1,6 @@
 import prisma from '../db/prisma';
 import { whatsappService } from './whatsapp.service';
-import { TEMPLATES } from './message-templates';
+import { TEMPLATES, INACTIVITY_CANCEL_MINUTES } from './message-templates';
 import { createLogger } from '../logger';
 import { ConversationPhase } from '@whatres/shared';
 
@@ -27,7 +27,8 @@ const EXCLUDED_SUB_STATES = [
 ];
 
 const INACTIVITY_WARNING_MS = 13 * 60 * 1000; // 13 minutes — warn customer
-const INACTIVITY_CANCEL_MS = 2 * 60 * 1000;   // 2 minutes after warning (15 min total)
+// After the warning; the warning text quotes the same minutes (message-templates).
+export const INACTIVITY_CANCEL_MS = INACTIVITY_CANCEL_MINUTES * 60 * 1000;
 
 export class InactivityTimeoutService {
   /**

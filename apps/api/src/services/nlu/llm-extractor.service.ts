@@ -164,6 +164,8 @@ KURALLAR:
 - Yeni eklenen itemler icin action: "add"
 - Cikarilmak istenen itemler icin action: "remove"
 - Eger musteri menude olmayan bir sey istiyorsa, clarificationQuestion ile en yakin alternatifi oner
+- Numarali paket menuleri ("2'li ...", "3'lu ...", "4'lu ...") SADECE musteri sayi, "ikili/uclu", "menu" ya da kampanya derse sec. "Gurme pizza", "tek pizza", "bir pizza" gibi isteklerde paket menu SECME; tekli urunu sec ya da hangisini istedigini sor
+- Adaylar menunun tamami degildir: adaylarda gormedigin bir urun icin ASLA "menude yok" / "tekli urun yok" deme; hangi urunu istedigini sor
 `;
 
 /**

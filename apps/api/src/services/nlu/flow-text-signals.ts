@@ -989,6 +989,21 @@ const MENU_REQUEST_GOOD_TIMES = new Set(['gunler', 'aksamlar', 'geceler']);
 // Filler only next to a request verb ("bi menu atar misin", "menuyu tekrar atar misin");
 // "bir menu" / "yine menu" are orders. "daha" only in "bir daha".
 const MENU_REQUEST_WITH_VERB = new Set(['bir', 'bi', 'tekrar', 'yine']);
+
+/**
+ * The purpose phrase "sipariş için" / "sipariş vermek için" in front of the head
+ * ("Sipariş için menü alabilir miyim", High Five 13.11 — answered with a category
+ * list instead of the menu). Only before the head and only as the whole phrase:
+ * "menü siparişi" and "siparişim" stay something else.
+ */
+function isOrderPurposeWord(ws: string[], i: number, firstHead: number): boolean {
+  if (i >= firstHead) return false;
+  const w = ws[i];
+  if (w === 'siparis') return ws[i + 1] === 'icin' || (ws[i + 1] === 'vermek' && ws[i + 2] === 'icin');
+  if (w === 'vermek') return ws[i - 1] === 'siparis' && ws[i + 1] === 'icin';
+  if (w === 'icin') return ws[i - 1] === 'siparis' || (ws[i - 1] === 'vermek' && ws[i - 2] === 'siparis');
+  return false;
+}
 // Filler only next to a see/look verb ("menuyu gormek istiyorum"), a price list
 // ("fiyat listesi istiyorum") or "your menu" ("menunuzu istiyorum"): none of those
 // can be ordered. "menu istiyorum" / "menuyu istiyorum" may be an order (a "... Menu").
@@ -1043,6 +1058,7 @@ function parseMenuRequest(raw: string): { heads: string[]; verb: boolean } | nul
       MENU_REQUEST_FILLERS.has(w) ||
       cardWord(w, i) ||
       (MENU_REQUEST_ACK.has(w) && i < firstHead) ||
+      isOrderPurposeWord(ws, i, firstHead) ||
       (w === 'iyi' && MENU_REQUEST_GOOD_TIMES.has(ws[i + 1])) ||
       (MENU_REQUEST_WITH_VERB.has(w) && verbs.length > 0) ||
       (w === 'daha' && (ws[i - 1] === 'bir' || ws[i - 1] === 'bi') && verbs.length > 0) ||

@@ -21,6 +21,15 @@ import {
   hasAddSignal,
   hasItemRemoveSignal,
 } from './flow-text-signals';
+import {
+  CategoryMenu,
+  categoryFamily,
+  detectCategoryRequest,
+  hasMultiPackCue,
+  isMultiPackName,
+  renderCategoryListing,
+} from './category-request';
+import { menuService } from '../menu.service';
 import { modelRouterService, RouteDecision } from '../ai/model-router.service';
 import { claudeClientService } from '../ai/claude-client.service';
 import { trainingCaptureService } from '../ai/training-capture.service';
@@ -129,6 +138,8 @@ export interface OrchestrationResult {
   weakClarification?: boolean;
   /** The special request ("Sadece mozerella, sade") that was written onto the order, if any */
   specialRequestNote?: string;
+  /** A category listing answered the message (no model call); true when a multi-pack was taken out of the cart for it */
+  categoryListing?: { cartChanged: boolean };
   error?: string;
 }
 
@@ -182,11 +193,21 @@ export class NluOrchestratorService {
     tenantId: string,
     conversationId: string,
     messageId: string,
-    userText: string
+    userText: string,
+    /** allowCartChange=false: a category listing may answer but never takes a pack out (past review). */
+    opts: { allowCartChange?: boolean } = {}
   ): Promise<OrchestrationResult> {
     const startTime = Date.now();
 
     try {
+      // A message naming only a category ("Gurme pizza", "tek pizza istiyorum")
+      // is answered with that category's products — before any model call
+      // (High Five 13.11: a 2'li bundle was started instead).
+      const categoryReply = await this.tryCategoryRequest(tenantId, conversationId, messageId, userText, {
+        allowCartChange: opts.allowCartChange !== false,
+      });
+      if (categoryReply) return categoryReply;
+
       // Check if LLM is available
       if (!llmExtractorService.isAvailable()) {
         logger.warn({ tenantId }, 'LLM not available, skipping order extraction');
@@ -426,6 +447,10 @@ export class NluOrchestratorService {
       // Only a request written in THIS message blocks it: a request still open
       // from an earlier turn must not stop "2'li pizza menu" from being added.
       const addressLike = classifyAddressText(userText).kind !== 'none' && !hasAddSignal(userText);
+      // A numbered multi-pack ("2'li Efsane Pizza") only when the customer asked
+      // for one (a number, "ikili", "menü"): bundles are the items with required
+      // options, so this fallback picked them for "Gurme pizza" (High Five 13.11).
+      const multiPackAsked = hasMultiPackCue(userText);
       if (
         !hasExtractedItems &&
         directMatchIds.size > 0 &&
@@ -435,6 +460,7 @@ export class NluOrchestratorService {
       ) {
         for (const c of candidates) {
           if (!directMatchIds.has(c.menuItemId)) continue;
+          if (!multiPackAsked && isMultiPackName(c.name)) continue;
           const groups = optionGroups.get(c.menuItemId);
           if (groups?.some(g => g.required)) {
             extraction.items.push({
@@ -707,6 +733,139 @@ export class NluOrchestratorService {
       logger.error({ error, tenantId, conversationId }, 'Orchestration failed');
       return { success: false, error: String(error) };
     }
+  }
+
+  /**
+   * A message naming only a category ("Gurme pizza", "tatlı var mı", "tek
+   * pizza istiyorum") gets that category's products and prices — no model
+   * call, nothing added. "tek" (single) with a multi-pack in the cart takes the
+   * pack out and lists the single products of its family: the customer said
+   * they do not want the 2'li (High Five 13.11: "Tek istiyorum" got "Menüde
+   * tekli pizza yok" and the same 2'li again).
+   *
+   * `configuringItemId`: the order line whose options are being asked
+   * (OPTION_SELECTION). A single request, or a request in that line's category
+   * family ("gurme pizza" while choosing a 2'li Efsane), abandons the line.
+   *
+   * Returns null when the message is not a category request or the menu is
+   * unavailable — the caller continues as before.
+   */
+  async tryCategoryRequest(
+    tenantId: string,
+    conversationId: string,
+    messageId: string,
+    userText: string,
+    opts: { configuringItemId?: string | null; allowCartChange?: boolean } = {}
+  ): Promise<OrchestrationResult | null> {
+    let catMenu: CategoryMenu[];
+    try {
+      const menu = await menuService.getPublishedMenu(tenantId);
+      if (!menu?.categories?.length) return null;
+      catMenu = menu.categories.map((c) => ({
+        name: c.name,
+        items: c.items.map((i) => ({
+          id: i.id,
+          name: i.name,
+          price: Number(i.effectivePrice ?? i.basePrice),
+          isActive: i.isActive,
+        })),
+      }));
+    } catch (error) {
+      logger.warn({ error, tenantId }, 'Category request: menu load failed');
+      return null;
+    }
+
+    const req = detectCategoryRequest(userText, catMenu);
+    if (!req) return null;
+
+    const draft = await prisma.order.findFirst({
+      where: { tenantId, conversationId, status: 'DRAFT' },
+      include: { items: true },
+    });
+    const lines: Array<{ id: string; menuItemId: string; menuItemName: string; qty: number; unitPrice: unknown }> =
+      (draft?.items as any[]) ?? [];
+    const categoryOf = (line: { menuItemId: string; menuItemName: string }): string | null =>
+      catMenu.find((c) => c.items.some((i) => i.id === line.menuItemId))?.name ??
+      catMenu.find((c) => c.items.some((i) => i.name === line.menuItemName))?.name ??
+      null;
+    const inFamilyOf = (line: { menuItemId: string; menuItemName: string }, cats: string[]): boolean => {
+      const cat = categoryOf(line);
+      return !!cat && categoryFamily(cat, catMenu).some((f) => cats.includes(f));
+    };
+
+    let categories = req.categories;
+    // The line the request is about: the one being configured, else the only
+    // multi-pack in the cart (for "tek").
+    let target: (typeof lines)[number] | null = null;
+    const configuring = opts.configuringItemId ? lines.find((l) => l.id === opts.configuringItemId) ?? null : null;
+    if (configuring) {
+      // Only a multi-pack is abandoned this way; a single product's own options stay open.
+      if (
+        isMultiPackName(configuring.menuItemName) &&
+        (req.single || (categories.length > 0 && inFamilyOf(configuring, categories)))
+      ) {
+        target = configuring;
+      }
+    } else if (req.single) {
+      const packs = lines.filter(
+        (l) => isMultiPackName(l.menuItemName) && (categories.length === 0 || inFamilyOf(l, categories))
+      );
+      if (packs.length === 1) target = packs[0];
+    }
+    if (categories.length === 0) {
+      const cat = target ? categoryOf(target) : null;
+      categories = cat ? categoryFamily(cat, catMenu) : [];
+    }
+    const drop = opts.allowCartChange === false ? null : target;
+    if (categories.length === 0) return null;
+
+    const listing = renderCategoryListing(catMenu, categories, req.single);
+    if (!listing) return null;
+    // One product only ("makarna" → the one pasta): nothing to choose, the NLU
+    // adds it. Not while an option list is open — no NLU runs there.
+    if (listing.itemIds.length === 1 && !drop && !opts.configuringItemId) return null;
+
+    // Set only when the cart changed and still has lines: the flows treat a
+    // draftOrderId as "the cart was updated".
+    let draftOrderId: string | undefined;
+    let prefix = '';
+    if (drop && draft) {
+      const remaining = lines.filter((l) => l !== drop);
+      await prisma.orderItem.delete({ where: { id: drop.id } });
+      if (remaining.length === 0) {
+        await prisma.order.delete({ where: { id: draft.id } });
+      } else {
+        draftOrderId = draft.id;
+        await prisma.order.update({
+          where: { id: draft.id },
+          data: { totalPrice: remaining.reduce((s, l) => s + Number(l.unitPrice) * l.qty, 0) },
+        });
+      }
+      prefix = `Tamam, *${drop.menuItemName}* sepetten çıkarıldı.\n\n`;
+    }
+
+    await this.saveOrderIntent(
+      tenantId,
+      conversationId,
+      messageId,
+      { items: [], missingFields: [], clarificationQuestion: null, confidence: 1, orderNotes: null },
+      listing.itemIds,
+      { _categoryListing: categories }
+    );
+
+    logger.info(
+      { tenantId, conversationId, categories, single: req.single, dropped: drop?.menuItemName ?? null },
+      'Category request answered with a listing'
+    );
+
+    return {
+      success: true,
+      itemsExtracted: false,
+      draftOrderId,
+      clarificationQuestion: `${prefix}${listing.text}`,
+      weakClarification: false,
+      categoryListing: { cartChanged: !!drop },
+    };
   }
 
   /**

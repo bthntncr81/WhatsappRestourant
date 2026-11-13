@@ -57,6 +57,8 @@ import {
   TEMPLATES,
   TYPED_ADDRESS_NOTE,
   ADDRESS_ASK_MARKER,
+  LEGACY_INACTIVITY_WARNING,
+  optionSelectionPrompt,
   stripTypedAddressNote as stripTypedAddressFlag,
 } from './message-templates';
 import { Prisma } from '@prisma/client';
@@ -996,6 +998,38 @@ export class ConversationFlowService {
         }
       }
 
+      // "tek istiyorum" / "gurme pizza" while the 2'li options are open: the
+      // customer does not want this pack. It used to get "Seçiminizi
+      // anlayamadım" and the same list again, round after round (High Five
+      // 13.11). The pack is dropped and the products are listed; a category of
+      // another kind ("tatlı var mı") is listed and the open list comes back.
+      if (message.kind === 'TEXT' && !listReplyTitle && message.text) {
+        const configuring = orderId
+          ? await prisma.orderItem.findFirst({ where: { orderId }, orderBy: { createdAt: 'desc' } })
+          : null;
+        const cat = await nluOrchestratorService.tryCategoryRequest(
+          tenantId,
+          conversationId,
+          message.id,
+          message.text,
+          { configuringItemId: configuring?.id ?? null }
+        );
+        if (cat?.clarificationQuestion) {
+          if (cat.categoryListing?.cartChanged) {
+            await prisma.conversation.update({
+              where: { id: conversationId },
+              data: { flowSubState: null, flowMetadata: null },
+            });
+            ctx.conversation.flowSubState = null;
+            await this.sendText(ctx, cat.clarificationQuestion);
+            return 'ORDER_COLLECTING';
+          }
+          await this.sendText(ctx, cat.clarificationQuestion);
+          await this.resendOptionSelectionList(ctx);
+          return 'ORDER_COLLECTING';
+        }
+      }
+
       // A payment question while the option list is open is answered and the
       // list comes back. It used to get only "Seçiminizi anlayamadım" — the
       // IBAN / amount question of High Five 30.08 was never answered.
@@ -1437,8 +1471,10 @@ export class ConversationFlowService {
       if (order && order.items.length > 0) {
         const summary = this.buildOrderSummary(order);
         await this.sendOrderConfirmButtons(ctx, summary);
+        return 'ORDER_REVIEW';
       }
-      return 'ORDER_REVIEW';
+      // The cart is empty now ("tek istiyorum" took the only 2'li out): nothing to review.
+      return result.categoryListing?.cartChanged ? 'ORDER_COLLECTING' : 'ORDER_REVIEW';
     }
 
     // Not an order action — flow-order guard first, then answer the question.
@@ -3592,6 +3628,7 @@ export class ConversationFlowService {
       TEMPLATES.menuNotAvailable,
       TEMPLATES.menuResumeBridge,
       TEMPLATES.inactivityWarning,
+      LEGACY_INACTIVITY_WARNING,
       TEMPLATES.inactivityResumed,
     ]);
     try {
@@ -3764,7 +3801,7 @@ export class ConversationFlowService {
     await whatsappService.sendListMessage(
       ctx.tenantId,
       ctx.conversationId,
-      `${selection.itemName}\n${selection.stepNumber}. ${selection.groupName} seçiminiz:`,
+      optionSelectionPrompt(selection.itemName, selection.stepNumber, selection.groupName),
       'Seçenekler',
       [{ title: selection.groupName, rows }],
     );
@@ -4086,8 +4123,9 @@ export class ConversationFlowService {
     const beforeTotal = beforeOrder ? Number(beforeOrder.totalPrice) : 0;
     const beforeNotes: string | null = beforeOrder?.notes ?? null;
 
+    // Past review a category listing may answer, but never takes a pack out of the cart.
     const result = await nluOrchestratorService.processMessage(
-      tenantId, conversationId, message.id, normalizeTr(raw),
+      tenantId, conversationId, message.id, normalizeTr(raw), { allowCartChange: false },
     );
     // LLM unavailable: the step re-prompts itself — never go silent here.
     if (result.needsAgentHandoff) return { handled: false };
