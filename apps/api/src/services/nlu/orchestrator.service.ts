@@ -778,6 +778,15 @@ export class NluOrchestratorService {
     const req = detectCategoryRequest(userText, catMenu);
     if (!req) return null;
 
+    // The answer to the model's own open question ("Et mi tavuk mu?" → "tavuk
+    // olsun") belongs to the NLU, which knows the question — not to a listing.
+    if (!opts.configuringItemId && !req.single) {
+      const prev = await this.getLastOrderIntent(tenantId, conversationId);
+      const q = (prev?.extractedJson as any)?.clarificationQuestion ?? prev?.clarificationQuestion;
+      const fresh = prev?.createdAt && Date.now() - new Date(prev.createdAt).getTime() < 30 * 60 * 1000;
+      if (q && fresh) return null;
+    }
+
     const draft = await prisma.order.findFirst({
       where: { tenantId, conversationId, status: 'DRAFT' },
       include: { items: true },
@@ -798,7 +807,9 @@ export class NluOrchestratorService {
     // multi-pack in the cart (for "tek").
     let target: (typeof lines)[number] | null = null;
     const configuring = opts.configuringItemId ? lines.find((l) => l.id === opts.configuringItemId) ?? null : null;
-    if (configuring) {
+    if (opts.configuringItemId && !configuring) {
+      // The line being configured is not in this draft: change nothing.
+    } else if (configuring) {
       // Only a multi-pack is abandoned this way; a single product's own options stay open.
       if (
         isMultiPackName(configuring.menuItemName) &&
@@ -806,11 +817,12 @@ export class NluOrchestratorService {
       ) {
         target = configuring;
       }
-    } else if (req.single) {
+    } else if (req.single && !req.addition) {
+      // "bir de tek pizza" adds one; "tek olsun" on a ×2 line means fewer — neither replaces.
       const packs = lines.filter(
         (l) => isMultiPackName(l.menuItemName) && (categories.length === 0 || inFamilyOf(l, categories))
       );
-      if (packs.length === 1) target = packs[0];
+      if (packs.length === 1 && packs[0].qty === 1) target = packs[0];
     }
     if (categories.length === 0) {
       const cat = target ? categoryOf(target) : null;

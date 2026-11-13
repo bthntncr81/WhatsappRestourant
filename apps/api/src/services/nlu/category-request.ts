@@ -35,7 +35,16 @@ export interface CategoryRequest {
   categories: string[];
   /** "tek" / "tekli": the customer wants single products, not a multi-pack. */
   single: boolean;
+  /** "bir de", "da", "daha": something IN ADDITION — never replaces a cart line. */
+  addition: boolean;
 }
+
+const ADDITION_WORDS = new Set(['de', 'da', 'daha', 'ayrica', 'ekle', 'ilave']);
+
+// Words that fold onto a category word but usually mean something else:
+// "durum" (status) = folded "dürüm", "ürünler", "ana", "yan". A message built on
+// them goes to the NLU as before.
+const AMBIGUOUS_STEMS = new Set(['durum', 'urun', 'ana', 'yan', 'cesit', 'ekstra']);
 
 /** "2'li Efsane Pizza", "3'lü Gurme Pizza + İçecek", "4 lü Menü": a numbered multi-pack. */
 export function isMultiPackName(name: string): boolean {
@@ -116,8 +125,10 @@ export function detectCategoryRequest(raw: string, menu: CategoryMenu[]): Catego
   if (ws.some((w) => /\d/.test(w))) return null;
 
   const single = ws.some((w) => SINGLE_WORDS.has(w));
+  const addition = ws.some((w) => ADDITION_WORDS.has(w));
   const content = ws.filter((w) => !FILLERS.has(w));
-  if (content.length === 0) return single ? { categories: [], single } : null;
+  if (content.length === 0) return single ? { categories: [], single, addition } : null;
+  if (content.some((w) => AMBIGUOUS_STEMS.has(categoryStem(w)))) return null;
 
   // A product named in the text is an order, not a category question.
   const text = ` ${ws.join(' ')} `;
@@ -139,7 +150,7 @@ export function detectCategoryRequest(raw: string, menu: CategoryMenu[]): Catego
     if (picked.size === 0) return null;
   }
   const categories = menu.filter((c, i) => picked.has(i) && c.items.some((it) => it.isActive)).map((c) => c.name);
-  return categories.length ? { categories, single } : null;
+  return categories.length ? { categories, single, addition } : null;
 }
 
 /**

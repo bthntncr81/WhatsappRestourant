@@ -170,9 +170,9 @@ test('multi-pack names and cues', () => {
 });
 
 test('category request: the 13.11 messages', () => {
-  assert.deepEqual(detectCategoryRequest('Gurme  pizza', CAT_MENU), { categories: ['Gurme Pizzalar'], single: false });
-  assert.deepEqual(detectCategoryRequest('Tek  istiyorum', CAT_MENU), { categories: [], single: true });
-  assert.deepEqual(detectCategoryRequest('Tek pizza ıstiyorum', CAT_MENU), { categories: PIZZA_CATS, single: true });
+  assert.deepEqual(detectCategoryRequest('Gurme  pizza', CAT_MENU), { categories: ['Gurme Pizzalar'], single: false, addition: false });
+  assert.deepEqual(detectCategoryRequest('Tek  istiyorum', CAT_MENU), { categories: [], single: true, addition: false });
+  assert.deepEqual(detectCategoryRequest('Tek pizza ıstiyorum', CAT_MENU), { categories: PIZZA_CATS, single: true, addition: false });
   // the bundle option answers and greetings are not category requests
   for (const t of ['Anadolu', 'Kolay gelsin', 'Sipariş için menü alabilir miyim']) {
     assert.equal(detectCategoryRequest(t, CAT_MENU), null, t);
@@ -372,6 +372,51 @@ test('orchestrator: "tek" keeps the other cart lines and the draft', async () =>
   assert.equal(state.deleted, false);
   assert.equal(Number(state.draft.totalPrice), 120);
   assert.equal(r.draftOrderId, 'o1');
+});
+
+test('review: "bir de tek pizza istiyorum" / "tek pizza da olsun" add, never take the configured 2\'li out', async () => {
+  for (const text of ['bir de tek pizza istiyorum', 'tek pizza da olsun', 'bir tek pizza daha istiyorum']) {
+    setupNlu();
+    const state = backDraft(draftWith(EFSANE_2LI_LINE));
+    const r = await nluOrchestratorService.processMessage('t1', 'c1', 'm1', text);
+    assert.equal(state.draft.items.length, 1, text);
+    assert.notEqual(r.categoryListing?.cartChanged, true, text);
+    while (restores.length) restores.pop()!();
+    fake.__reset();
+  }
+});
+
+test('review: "tek olsun" on a ×2 pack line is left to the NLU (fewer, not single)', async () => {
+  const { extractCalls } = setupNlu({ candidates: [{ menuItemId: 'b-ef-2', name: "2'li Efsane Pizza", score: 0.2 }] });
+  const state = backDraft(draftWith({ ...EFSANE_2LI_LINE, qty: 2 }));
+  const r = await nluOrchestratorService.processMessage('t1', 'c1', 'm1', 'tek olsun');
+  assert.equal(state.draft.items.length, 1);
+  assert.equal(r.categoryListing, undefined);
+  assert.equal(extractCalls.length, 1);
+});
+
+test('review: generic words that fold onto a category stay with the NLU', () => {
+  const menu: CategoryMenu[] = [
+    ...CAT_MENU,
+    { name: 'Dürümler', items: [{ id: 'd1', name: 'Tavuk Dürüm', price: 200, isActive: true }, { id: 'd2', name: 'Et Dürüm', price: 250, isActive: true }] },
+    { name: 'Yan Ürünler', items: [{ id: 'y1', name: 'Patates', price: 80, isActive: true }, { id: 'y2', name: 'Soğan Halkası', price: 90, isActive: true }] },
+    { name: 'Ana Yemekler', items: [{ id: 'a1', name: 'Köfte', price: 300, isActive: true }, { id: 'a2', name: 'Tavuk Şiş', price: 280, isActive: true }] },
+  ];
+  for (const t of ['durum ne', 'durum nedir', 'dürüm', 'hangi ürünler var', 'ürünler', 'ana']) {
+    assert.equal(detectCategoryRequest(t, menu), null, t);
+  }
+});
+
+test('review: the answer to the model\'s own question ("tavuk olsun") goes to the NLU', async () => {
+  const { extractCalls } = setupNlu({ candidates: [{ menuItemId: 'i-mantarli', name: 'Mantarlı', score: 0.3 }] });
+  backDraft(null);
+  fake.__handlers.orderIntent.findFirst = async () => ({
+    createdAt: new Date(),
+    extractedJson: { clarificationQuestion: 'Gurme mi Efsane mi?' },
+  });
+  const r = await nluOrchestratorService.processMessage('t1', 'c1', 'm1', 'gurme pizza olsun');
+  assert.equal(r.categoryListing, undefined);
+  assert.equal(extractCalls.length, 1);
 });
 
 test('orchestrator: past review (allowCartChange=false) a "tek" request lists but never empties the cart', async () => {
