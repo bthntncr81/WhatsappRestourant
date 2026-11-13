@@ -23,9 +23,14 @@ export const ADDRESS_ASK_MARKER = 'kuryemizin sizi bulabilmesi icin';
  */
 export const INACTIVITY_CANCEL_MINUTES = 2;
 
-/** Inactivity warning wording before 14.11.2026 — old rows still in the history. */
-export const LEGACY_INACTIVITY_WARNING =
+/**
+ * Inactivity warning wordings before 14.11.2026 — old rows still in the history.
+ * The live worker (built 26.08) still sends the "⏳ " form until it is rebuilt;
+ * the API's last-question filter never recognised it.
+ */
+const LEGACY_INACTIVITY_WARNING_TEXT =
   'Siparisiniz hala devam ediyor mu?\n\nDevam etmek icin herhangi bir mesaj gonderin.\n1 dakika icerisinde yanit alinmazsa siparisiniz *iptal* edilecektir.';
+export const LEGACY_INACTIVITY_WARNINGS = [LEGACY_INACTIVITY_WARNING_TEXT, `⏳ ${LEGACY_INACTIVITY_WARNING_TEXT}`];
 
 /**
  * Body of the option-selection list ("2'li Efsane Pizza / 1. Efsane Pizza

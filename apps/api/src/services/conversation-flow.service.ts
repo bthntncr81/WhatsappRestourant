@@ -57,7 +57,7 @@ import {
   TEMPLATES,
   TYPED_ADDRESS_NOTE,
   ADDRESS_ASK_MARKER,
-  LEGACY_INACTIVITY_WARNING,
+  LEGACY_INACTIVITY_WARNINGS,
   optionSelectionPrompt,
   stripTypedAddressNote as stripTypedAddressFlag,
 } from './message-templates';
@@ -3628,7 +3628,7 @@ export class ConversationFlowService {
       TEMPLATES.menuNotAvailable,
       TEMPLATES.menuResumeBridge,
       TEMPLATES.inactivityWarning,
-      LEGACY_INACTIVITY_WARNING,
+      ...LEGACY_INACTIVITY_WARNINGS,
       TEMPLATES.inactivityResumed,
     ]);
     try {
