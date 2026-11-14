@@ -16,6 +16,8 @@ export const envSchema = z.object({
   // Redis
   REDIS_HOST: z.string().default('localhost'),
   REDIS_PORT: z.string().transform(Number).default('6379'),
+  // İsteğe bağlı; tanımsız / boşsa AUTH gönderilmez (eski davranış).
+  REDIS_PASSWORD: z.string().optional(),
 
   // API
   API_PREFIX: z.string().default('/api'),

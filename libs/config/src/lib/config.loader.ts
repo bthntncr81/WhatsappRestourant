@@ -43,6 +43,7 @@ export function getConfig(): AppConfig {
     redis: {
       host: env.REDIS_HOST,
       port: env.REDIS_PORT,
+      password: env.REDIS_PASSWORD || undefined,
     },
     log: {
       level: env.LOG_LEVEL,
