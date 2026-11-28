@@ -17,13 +17,17 @@ import assert from 'node:assert/strict';
 import prismaClient from '../../db/prisma';
 import type { FakePrisma } from './fakes/prisma';
 import {
+  betterMultiPack,
   categoryFamily,
+  clampUncuedQuantities,
   detectCategoryRequest,
   hasMultiPackCue,
+  hasQuantityCue,
   isMultiPackName,
   renderCategoryListing,
   CategoryMenu,
 } from '../nlu/category-request';
+import { chatbotService } from '../chatbot.service';
 import { isMenuRequest } from '../nlu/flow-text-signals';
 import {
   TEMPLATES,
@@ -659,4 +663,173 @@ test('flow OPTION_SELECTION: "tatlı var mı" lists desserts and keeps the open 
   assert.equal(f.state.draft.items.length, 1);
   assert.equal(f.conv.flowSubState, 'OPTION_SELECTION');
   assert.ok(!/Seçiminizi anlayamadım/.test(text), text);
+});
+
+// ---------------------------------------------------------------- 28.11 panel test findings
+
+test('quantity cue: digits, number words, birer / ikişer / ikisinden, tane, adet — not the article "bir"', () => {
+  for (const t of ['2 karışık', "2'li eko", '3x kola', 'iki ayran', 'ikişer tane', 'ikisinden de', 'birer tane', 'üç adet', 'yarım porsiyon', 'on tane', 'duble']) {
+    assert.equal(hasQuantityCue(t), true, t);
+  }
+  for (const t of ['Karışık', 'bir karışık', 'bir de kola', 'karışık olsun', 'Gurme pizza', 'tek istiyorum']) {
+    assert.equal(hasQuantityCue(t), false, t);
+  }
+});
+
+test('clamp: "Karışık" with no number anywhere → one Karışık, a repeated add is dropped', () => {
+  const items = [
+    { menuItemId: 'i-k', qty: 2, action: 'add', optionSelections: [] },
+    { menuItemId: 'i-k', qty: 1, action: 'add', optionSelections: [] },
+    { menuItemId: 'i-p', qty: 3, action: 'keep', optionSelections: [] },
+    { menuItemId: 'i-x', qty: 2, action: 'remove', optionSelections: [] },
+  ];
+  assert.equal(clampUncuedQuantities(items, 'Karışık', 'iptal'), 2);
+  assert.deepEqual(items.map((i) => [i.menuItemId, i.qty, i.action]), [['i-k', 1, 'add'], ['i-p', 3, 'keep'], ['i-x', 2, 'remove']]);
+});
+
+test('clamp: a number in this message or in the previous one is kept ("2 döner" → "tavuk olsun")', () => {
+  const a = [{ menuItemId: 'i-k', qty: 2, action: 'add' }];
+  assert.equal(clampUncuedQuantities(a, '2 karışık', null), 0);
+  assert.equal(a[0].qty, 2);
+  const b = [{ menuItemId: 'i-td', qty: 2, action: 'add' }];
+  assert.equal(clampUncuedQuantities(b, 'tavuk olsun', '2 döner istiyorum'), 0);
+  assert.equal(b[0].qty, 2);
+  // different options are different lines, not a repeat
+  const c = [
+    { menuItemId: 'i-k', qty: 1, action: 'add', optionSelections: [{ o: 'büyük' }] },
+    { menuItemId: 'i-k', qty: 1, action: 'add', optionSelections: [{ o: 'küçük' }] },
+  ];
+  assert.equal(clampUncuedQuantities(c, 'karışık büyük ve küçük', null), 0);
+  assert.equal(c.length, 2);
+});
+
+const PACKS = [
+  { menuItemId: 'b-ef-2', name: "2'li Efsane Pizza" },
+  { menuItemId: 'b-ef-2i', name: "2'li Efsane Pizza + İçecek" },
+  { menuItemId: 'b-ef-3', name: "3'lü Efsane Pizza" },
+  { menuItemId: 'b-eko-2', name: "2'li Eko Pizza" },
+  { menuItemId: 'b-eko-2i', name: "2'li Eko Pizza + İçecek" },
+  { menuItemId: 'b-eko-3', name: "3'lü Eko Pizza" },
+  { menuItemId: 'i-margherita', name: 'Margherita' },
+];
+const pack = (id: string) => PACKS.find((p) => p.menuItemId === id)!;
+
+test('pack: "bir de 2li eko pizza" with 2\'li Efsane chosen → 2\'li Eko (same number, plain)', () => {
+  assert.equal(betterMultiPack(pack('b-ef-2'), PACKS, 'bir de 2li eko pizza')?.menuItemId, 'b-eko-2');
+  assert.equal(betterMultiPack(pack('b-ef-2i'), PACKS, "2'li eko pizza içecekli")?.menuItemId, 'b-eko-2i');
+});
+
+test('pack: the model\'s choice stays when the text does not name another kind, or on a tie', () => {
+  assert.equal(betterMultiPack(pack('b-ef-2'), PACKS, "2'li efsane pizza"), null);
+  assert.equal(betterMultiPack(pack('b-ef-2'), PACKS, '2li pizza'), null);
+  assert.equal(betterMultiPack(pack('b-eko-2i'), PACKS, '2li eko pizza'), null);
+  // never another number, never a single product
+  assert.equal(betterMultiPack(pack('b-ef-3'), PACKS.filter((p) => p.menuItemId !== 'b-eko-3'), '3lü eko pizza'), null);
+  assert.equal(betterMultiPack(pack('i-margherita'), PACKS, 'eko margherita'), null);
+});
+
+const EKO2_GROUPS = new Map([
+  ...EF2_GROUPS,
+  [
+    'b-eko-2',
+    [
+      {
+        id: 'g-eko',
+        name: 'Eko Pizza Seçimi (2x)',
+        type: 'MULTI',
+        required: true,
+        minSelect: 2,
+        options: [{ id: 'o-ma', name: 'Margherita', priceDelta: 0, isDefault: false }],
+      },
+    ],
+  ],
+]);
+
+test('orchestrator: the model picks 2\'li Efsane for "bir de 2li eko pizza" → 2\'li Eko starts', async () => {
+  setupNlu({
+    candidates: [
+      { menuItemId: 'b-ef-2', name: "2'li Efsane Pizza", score: 0.8 },
+      { menuItemId: 'b-eko-2', name: "2'li Eko Pizza", score: 0.8 },
+    ],
+    optionGroups: EKO2_GROUPS,
+  });
+  stub(llmExtractorService, 'extractOrder', async () => ({
+    items: [{ menuItemId: 'b-ef-2', qty: 1, action: 'add', optionSelections: [], extras: [], notes: '', itemConfidence: 0.9 }],
+    missingFields: [],
+    confidence: 0.9,
+    clarificationQuestion: null,
+    orderNotes: null,
+  }));
+  backDraft(null);
+  const r = await nluOrchestratorService.processMessage('t1', 'c1', 'm1', 'bir de 2li eko pizza');
+  assert.equal(r.pendingOptionSelection?.itemName, "2'li Eko Pizza", JSON.stringify(r));
+  assert.equal(r.pendingOptionSelection?.groupName, 'Eko Pizza Seçimi');
+});
+
+test('orchestrator: "Margherita" after "iptal" with qty 2 from the model → 1 in the cart', async () => {
+  setupNlu({ candidates: [{ menuItemId: 'i-margherita', name: 'Margherita', score: 0.9 }] });
+  stub(llmExtractorService, 'extractOrder', async () => ({
+    items: [{ menuItemId: 'i-margherita', qty: 2, action: 'add', optionSelections: [], extras: [], notes: '', itemConfidence: 0.9 }],
+    missingFields: [],
+    confidence: 0.9,
+    clarificationQuestion: null,
+    orderNotes: null,
+  }));
+  backDraft(null);
+  fake.__handlers.message = {
+    findMany: async () => [
+      { direction: 'IN', text: 'Margherita' },
+      { direction: 'OUT', text: 'Sipariş iptal edildi.' },
+      { direction: 'IN', text: 'iptal' },
+      { direction: 'OUT', text: "2'li Eko Pizza\n1. Eko Pizza Seçimi:" },
+      { direction: 'IN', text: '2li eko pizza' },
+    ],
+  };
+  await nluOrchestratorService.processMessage('t1', 'c1', 'm1', 'Margherita');
+  const created = writes('order', 'create')[0]?.args.data.items.create;
+  assert.deepEqual(created?.map((i: any) => [i.menuItemName, i.qty]), [['Margherita', 1]]);
+});
+
+test('orchestrator: "2 margherita" keeps the 2', async () => {
+  setupNlu({ candidates: [{ menuItemId: 'i-margherita', name: 'Margherita', score: 0.9 }] });
+  stub(llmExtractorService, 'extractOrder', async () => ({
+    items: [{ menuItemId: 'i-margherita', qty: 2, action: 'add', optionSelections: [], extras: [], notes: '', itemConfidence: 0.9 }],
+    missingFields: [],
+    confidence: 0.9,
+    clarificationQuestion: null,
+    orderNotes: null,
+  }));
+  backDraft(null);
+  await nluOrchestratorService.processMessage('t1', 'c1', 'm1', '2 margherita');
+  const created = writes('order', 'create')[0]?.args.data.items.create;
+  assert.deepEqual(created?.map((i: any) => [i.menuItemName, i.qty]), [['Margherita', 2]]);
+});
+
+for (const text of ['baştan', 'iptal']) {
+  test(`flow: "${text}" while a 2'li option step is open leaves no option step behind`, async () => {
+    setupNlu();
+    const open = { ...EFSANE_2LI_LINE, optionsJson: [] };
+    const f = setupFlow('ORDER_COLLECTING', draftWith(open), { flowSubState: 'OPTION_SELECTION', flowMetadata: { x: 1 } });
+    await send(text);
+    assert.equal(f.conv.phase, 'IDLE');
+    assert.equal(f.conv.flowSubState, null);
+    assert.equal(f.conv.flowMetadata, null);
+  });
+}
+
+test('flow: "iptal" in review keeps an open survey question (not about the order)', async () => {
+  setupNlu();
+  const f = setupFlow('ORDER_REVIEW', draftWith(EFSANE_2LI_LINE), { flowSubState: 'SURVEY_RATING' });
+  await send('iptal');
+  assert.equal(f.conv.phase, 'IDLE');
+  assert.equal(f.conv.flowSubState, 'SURVEY_RATING');
+});
+
+test('panel Chatbot Test reset clears the option step', async () => {
+  fake.__handlers.conversation = { findFirst: async () => ({ id: 'c-bot' }) };
+  await chatbotService.clearChatHistory('t1', 'u1');
+  const data = writes('conversation', 'update')[0].args.data;
+  assert.equal(data.phase, 'IDLE');
+  assert.equal(data.flowSubState, null);
+  assert.equal(data.flowMetadata, null);
 });

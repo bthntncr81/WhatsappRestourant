@@ -23,7 +23,9 @@ import {
 } from './flow-text-signals';
 import {
   CategoryMenu,
+  betterMultiPack,
   categoryFamily,
+  clampUncuedQuantities,
   detectCategoryRequest,
   hasMultiPackCue,
   isMultiPackName,
@@ -373,6 +375,24 @@ export class NluOrchestratorService {
       } catch (error) {
         logger.error({ error, tenantId, conversationId }, 'LLM extraction failed');
         return { success: false, needsAgentHandoff: true, error: 'LLM extraction failed' };
+      }
+
+      // 5b. Model slips the text contradicts (category-request.ts): a pack of
+      // another kind than the one named, a quantity nobody wrote.
+      for (const it of extraction.items) {
+        if ((it.action || 'add') !== 'add') continue;
+        const chosen = candidates.find((c) => c.menuItemId === it.menuItemId);
+        const better = chosen ? betterMultiPack(chosen, candidates, userText) : null;
+        if (better) {
+          logger.info({ tenantId, conversationId, from: chosen!.name, to: better.name }, 'Multi-pack corrected to the one named');
+          it.menuItemId = better.menuItemId;
+          it.optionSelections = [];
+        }
+      }
+      const previousUserText = this.previousUserText(history, userText);
+      const clamped = clampUncuedQuantities(extraction.items, userText, previousUserText);
+      if (clamped > 0) {
+        logger.info({ tenantId, conversationId, clamped }, 'Quantity with no quantity in the text set to 1');
       }
 
       // 6. Special request ("sadece mozerella", "sogan olmasin"): derive a note
@@ -1273,6 +1293,19 @@ KURALLAR:
       where: { tenantId, conversationId },
       orderBy: { createdAt: 'desc' },
     });
+  }
+
+  /**
+   * The customer's message before this one. The incoming message is usually
+   * already the last history entry; it is skipped when it is.
+   */
+  private previousUserText(
+    history: Array<{ role: 'user' | 'assistant'; content: string }>,
+    userText: string
+  ): string | null {
+    const users = history.filter((h) => h.role === 'user').map((h) => h.content);
+    if (users.length && users[users.length - 1].trim() === userText.trim()) users.pop();
+    return users.length ? users[users.length - 1] : null;
   }
 
   /**

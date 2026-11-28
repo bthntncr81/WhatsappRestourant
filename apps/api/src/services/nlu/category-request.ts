@@ -166,6 +166,111 @@ export function categoryFamily(categoryName: string, menu: CategoryMenu[]): stri
   return all.filter((c) => c.words.some((w) => shared.includes(w))).map((c) => c.name);
 }
 
+// ---------------------------------------------------------------- extraction guards
+//
+// WHY (panel Chatbot Test, High Five, 28.11.2026): a bare "Karışık" put
+// "2x Karışık" in the cart (the model carried a "2" from an earlier "2li eko
+// pizza" in the history), and "bir de 2li eko pizza" once started a
+// "2'li Efsane Pizza" although "2'li Eko Pizza" was a candidate. Both are model
+// slips the text itself contradicts, so they are corrected without the model.
+
+/**
+ * A quantity the customer wrote: a digit ("2", "2'li", "3x"), a number word,
+ * "birer / ikişer", "ikisinden", "tane", "adet", "yarım", "çift", "duble".
+ * "bir" alone is not one — it is the Turkish article. Number words match as a
+ * prefix on purpose: a false cue only skips the clamp (= the old behaviour).
+ */
+export function hasQuantityCue(raw: string): boolean {
+  return words(raw).some(
+    (w) =>
+      /\d/.test(w) ||
+      /^(iki|uc|dort|bes|alti|yedi|sekiz|dokuz|birer|tane|adet|yarim|cift|duble)/.test(w) ||
+      /^on(ar|lu|u)?$/.test(w)
+  );
+}
+
+export interface ExtractedLine {
+  menuItemId: string;
+  qty: number;
+  action?: string;
+  optionSelections?: unknown;
+}
+
+/**
+ * No quantity in this message nor in the customer's previous one → one of each
+ * product: an "add" with qty > 1 becomes 1 and a repeated "add" of the same
+ * product (same options) is dropped. The previous message counts because the
+ * answer to "Et döner mi tavuk mu?" after "2 döner" legitimately carries its 2.
+ * Returns how many lines were changed.
+ */
+export function clampUncuedQuantities(
+  items: ExtractedLine[],
+  userText: string,
+  previousUserText: string | null
+): number {
+  if (hasQuantityCue(userText) || (previousUserText && hasQuantityCue(previousUserText))) return 0;
+  let changed = 0;
+  const seen = new Set<string>();
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    if ((it.action || 'add') !== 'add') continue;
+    const key = `${it.menuItemId}|${JSON.stringify(it.optionSelections ?? [])}`;
+    if (seen.has(key)) {
+      items.splice(i--, 1);
+      changed++;
+      continue;
+    }
+    seen.add(key);
+    if (it.qty > 1) {
+      it.qty = 1;
+      changed++;
+    }
+  }
+  return changed;
+}
+
+function packNumber(name: string): string | null {
+  return /^\s*(\d+)/.exec(foldTr(name))?.[1] ?? null;
+}
+
+function contentStems(text: string): string[] {
+  return words(text)
+    .filter((w) => w.length >= 3 && !/\d/.test(w))
+    .map(categoryStem);
+}
+
+/**
+ * The model picked numbered pack `chosen`, but another candidate pack with the
+ * same number shares more words with the text ("bir de 2li eko pizza": 2'li Eko
+ * Pizza, not 2'li Efsane Pizza). Returns that pack — the shortest name among
+ * the best, so a swap never adds "+ İçecek" unasked — or null to keep the
+ * model's choice (also on a tie). A word matches by prefix either way:
+ * "içecekli" ↔ "İçecek", "pizzalı" ↔ "Pizza".
+ */
+export function betterMultiPack<T extends { menuItemId: string; name: string }>(
+  chosen: T,
+  candidates: T[],
+  userText: string
+): T | null {
+  if (!isMultiPackName(chosen.name)) return null;
+  const num = packNumber(chosen.name);
+  const said = contentStems(userText);
+  const score = (name: string) =>
+    contentStems(name).filter((w) => said.some((s) => s.startsWith(w) || w.startsWith(s))).length;
+  const own = score(chosen.name);
+  let best: T | null = null;
+  let bestScore = own;
+  for (const c of candidates) {
+    if (c.menuItemId === chosen.menuItemId || !isMultiPackName(c.name) || packNumber(c.name) !== num) continue;
+    const s = score(c.name);
+    if (s > bestScore || (best && s === bestScore && contentStems(c.name).length < contentStems(best.name).length)) {
+      best = c;
+      bestScore = s;
+    }
+  }
+  return best;
+}
+
 function price(p: number): string {
   return `${Number.isInteger(p) ? p : p.toFixed(2)} TL`;
 }

@@ -402,12 +402,16 @@ export class ChatbotService {
       where: { conversationId: conversation.id },
     });
 
-    // Reset conversation to IDLE
+    // Reset conversation to IDLE. The sub-state goes too: an option step left
+    // open used to answer the next test order with "Seçiminizi anlayamadım"
+    // (28.11.2026).
     await prisma.conversation.update({
       where: { id: conversation.id },
       data: {
         phase: 'IDLE',
         activeOrderId: null,
+        flowSubState: null,
+        flowMetadata: null,
         nearestStoreId: null,
         customerLat: null,
         customerLng: null,

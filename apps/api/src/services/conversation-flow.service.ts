@@ -120,6 +120,8 @@ const REMOVE_KEYWORDS = ['cikar', 'kaldir'];
 // rating of 2. Honoured in any phase (the survey overwrites the sub-state
 // whatever the phase is).
 const MENU_CLOSES_SUB_STATES = ['SURVEY_RATING', 'SURVEY_COMMENT', 'BROADCAST_OPT_IN_ASKED'];
+// Sub-states that are not about the current order: a cancel / reset keeps them.
+const NON_ORDER_SUB_STATES = new Set(MENU_CLOSES_SUB_STATES);
 // Order-status notices the restaurant side sends while a question may still be
 // open (a SEAMLESS_ADDITION clarification). Never the question itself, so a
 // menu request does not re-send one in its place.
@@ -338,7 +340,7 @@ export class ConversationFlowService {
       const normalizedText = normalizeTr(ctx.message.text || '');
       if (currentPhase !== 'IDLE' && RESET_KEYWORDS.some(k => normalizedText.includes(k))) {
         logger.info({ tenantId, conversationId, phase: currentPhase }, 'User requested conversation reset');
-        await this.cancelActiveOrder(ctx);
+        await this.cancelActiveOrder(ctx); // also clears an open option step
         // Always force phase to IDLE (cancelActiveOrder may skip if no active order)
         await inboxService.updateConversationPhase(tenantId, conversationId, 'IDLE', null);
         await this.sendText(ctx, 'Konuşma sıfırlandı. Yeni sipariş vermek için menüden seçim yapabilirsiniz.\n\n*Menü* görmek için "menü" yazın.');
@@ -5349,6 +5351,7 @@ export class ConversationFlowService {
   }
 
   private async cancelActiveOrder(ctx: FlowContext): Promise<void> {
+    await this.clearOrderSubState(ctx);
     const orderId = ctx.conversation.activeOrderId;
     if (!orderId) return;
 
@@ -5358,6 +5361,22 @@ export class ConversationFlowService {
     });
 
     await inboxService.updateConversationPhase(ctx.tenantId, ctx.conversationId, 'IDLE', null);
+  }
+
+  /**
+   * A cancelled / reset order leaves no order sub-state behind. WHY (panel
+   * Chatbot Test, 28.11.2026): after a reset the 2'li option step was still
+   * open, and the next order's "2li eko pizza" got "Seçiminizi anlayamadım".
+   * Survey and campaign questions are not about the order and stay.
+   */
+  private async clearOrderSubState(ctx: FlowContext): Promise<void> {
+    const sub = ctx.conversation.flowSubState;
+    if (!sub || NON_ORDER_SUB_STATES.has(sub)) return;
+    await prisma.conversation.update({
+      where: { id: ctx.conversationId },
+      data: { flowSubState: null, flowMetadata: null },
+    });
+    Object.assign(ctx.conversation, { flowSubState: null, flowMetadata: null });
   }
 
   private buildOrderSummary(order: any): string {
