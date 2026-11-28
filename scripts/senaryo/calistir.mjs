@@ -24,7 +24,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const [cmd, ...args] = process.argv.slice(2);
-const entries = { 'kopya-kur': 'scripts/senaryo/kopya-kur.ts', kos: 'scripts/senaryo/kosucu.ts' };
+const entries = { 'kopya-kur': 'scripts/senaryo/kopya-kur.ts', kos: 'scripts/senaryo/kosucu.ts', aday: 'scripts/senaryo/aday.ts' };
 if (!entries[cmd]) {
   console.error('Kullanım: calistir.mjs kopya-kur <menu.json> | kos <senaryo.json[,..]> [secenekler]');
   process.exit(1);
@@ -38,6 +38,8 @@ if (!/@(127\.0\.0\.1|localhost):/.test(DB)) {
 }
 
 function anthropicKey() {
+  // Çağıranın ortamında verilmişse (dosyaya yazılmadan) onu kullan.
+  if (process.env.HAIKU_ANTHROPIC_API_KEY) return process.env.HAIKU_ANTHROPIC_API_KEY.trim();
   const file = process.env.HAIKU_ANAHTAR_DOSYASI || path.join(homedir(), 'Desktop/horecas/.env');
   if (!existsSync(file)) return null;
   for (const line of readFileSync(file, 'utf8').split('\n')) {
@@ -64,7 +66,7 @@ const env = {
   NLU_ANTHROPIC_DAILY_USD: process.env.NLU_ANTHROPIC_DAILY_USD || '25',
   AI_ROUTER_ENABLED: process.env.AI_ROUTER_ENABLED || 'true',
 };
-if (cmd === 'kos') {
+if (cmd === 'kos' || cmd === 'aday') {
   const key = anthropicKey();
   if (!key) {
     console.error('DUR: Anthropic anahtarı bulunamadı (HAIKU_ANAHTAR_DOSYASI).');

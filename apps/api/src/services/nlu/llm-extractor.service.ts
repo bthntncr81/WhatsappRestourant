@@ -256,7 +256,7 @@ export function buildExistingOrderContext(existingOrderContext?: string): string
 const HAIKU_EXTRACTION_RULES = `
 
 CIKTI (record_order_extraction araci):
-- menuItemId alanina SADECE MENU ADAYLARI listesindeki koseli parantez icindeki kimligi yaz ([...] icindeki deger). Isim yazma, kimlik uydurma.
+- menuItemId alanina SADECE MENU ADAYLARI listesindeki koseli parantez icindeki kisa kodu yaz (orn. u3). Kodu, musterinin istedigi urunun ADININ yazdigi satirdan al; isim yazma, kod uydurma. MEVCUT SIPARIS satirlarindaki kodlar da ayni kodlardir.
 - optionSelections: groupName ve optionName menude yazildigi gibi (ayni harflerle) olmali. Paket menulerde her secim ayri bir satirdir; ayni secenek iki kez secilebilir (orn: 2'li menude iki Margherita → iki ayri {groupName, optionName}).
 - Musteri bir secimi bu mesajda soylemediyse optionSelections bos kalsin; secim UYDURMA, varsayilan secme.
 - notes ve orderNotes: yoksa null. qty en az 1. itemConfidence ve confidence 0 ile 1 arasi.
@@ -354,12 +354,27 @@ export class LlmOrderExtractorService {
   ): Promise<LlmExtractionResponse> {
     if (haikuGatewayService.isEnabled()) {
       try {
+        // Short per-request codes (u1, u2 …) instead of 25-char cuids: the small
+        // model copied the wrong long id ("1 ayran" → High Five Özel, 28.11
+        // copy-env probe). Codes are mapped back to real ids below.
+        const alias = new Map<string, string>();
+        const back = new Map<string, string>();
+        candidates.forEach((c, i) => {
+          alias.set(c.menuItemId, `u${i + 1}`);
+          back.set(`u${i + 1}`, c.menuItemId);
+        });
+        const aliasedCandidates = candidates.map((c) => ({ ...c, menuItemId: alias.get(c.menuItemId)! }));
+        const aliasedGroups = new Map([...optionGroups].map(([id, g]) => [alias.get(id) ?? id, g] as const));
+        let aliasedOrder = existingOrderContext;
+        if (aliasedOrder) {
+          for (const [id, a] of alias) aliasedOrder = aliasedOrder.split(`[${id}]`).join(`[${a}]`);
+        }
         const res = await haikuGatewayService.structured<unknown>({
           feature: 'extract',
           stableSystem: SYSTEM_PROMPT_PREFIX + HAIKU_EXTRACTION_RULES,
           dynamicSystem:
-            buildCandidatesPrompt(candidates, optionGroups) +
-            buildExistingOrderContext(existingOrderContext) +
+            buildCandidatesPrompt(aliasedCandidates, aliasedGroups) +
+            buildExistingOrderContext(aliasedOrder) +
             (customerPreferencesContext || ''),
           messages: [...(conversationHistory || []).slice(-8), { role: 'user', content: userText }],
           tool: {
@@ -370,6 +385,10 @@ export class LlmOrderExtractorService {
           maxTokens: 1024,
         });
         const result = normalizeExtraction(res.data);
+        // Codes → real ids; an unknown code is dropped (never guess a product).
+        result.items = result.items
+          .map((i) => ({ ...i, menuItemId: back.get(i.menuItemId.toLowerCase()) ?? '' }))
+          .filter((i) => i.menuItemId);
         logger.info(
           {
             userText: userText.substring(0, 50),

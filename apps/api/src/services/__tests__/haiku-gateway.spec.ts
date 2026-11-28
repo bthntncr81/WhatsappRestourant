@@ -208,7 +208,10 @@ test('extractor on Haiku: prefix cached, candidates in the dynamic block, output
   enable();
   const bodies = fakeClient(() =>
     toolMessage('record_order_extraction', {
-      items: [{ menuItemId: '[mi-marg]', qty: 0, optionSelections: [{ groupName: 'x' }], action: 'weird', itemConfidence: 4 }],
+      items: [
+        { menuItemId: '[U1]', qty: 0, optionSelections: [{ groupName: 'x' }], action: 'weird', itemConfidence: 4 },
+        { menuItemId: 'u9', qty: 1, action: 'add' }, // unknown code → dropped, never guessed
+      ],
       confidence: '0.9',
     }),
   );
@@ -223,8 +226,19 @@ test('extractor on Haiku: prefix cached, candidates in the dynamic block, output
   const b = bodies[0];
   assert.ok(b.system[0].text.startsWith('Sen bir restoran siparis asistanisin.'));
   assert.ok(b.system[0].cache_control);
-  assert.ok(!b.system[0].text.includes('mi-marg'), 'candidates must stay out of the cached prefix');
-  assert.ok(b.system[1].text.includes('[mi-marg] Margherita'));
+  assert.ok(!b.system[0].text.includes('Margherita ('), 'candidates must stay out of the cached prefix');
+  // short codes instead of long ids (Haiku copied the wrong cuid: "1 ayran" → High Five Özel)
+  assert.ok(b.system[1].text.includes('[u1] Margherita'));
+  assert.ok(!b.system[1].text.includes('mi-marg'));
+});
+
+test('extractor: cart lines in MEVCUT SIPARIS use the same short codes', async () => {
+  enable();
+  const bodies = fakeClient(() => toolMessage('record_order_extraction', { items: [{ menuItemId: 'u2', qty: 1, action: 'add' }], confidence: 0.9 }));
+  const cands = [...CANDIDATES, { menuItemId: 'mi-ayran', name: 'Ayran', category: 'İçecek', basePrice: 45, synonymsMatched: [], score: 1 }];
+  const r = await llmExtractorService.extractOrder('bir de 1 ayran', cands, new Map(), [], '- 1x Margherita [mi-marg]');
+  assert.equal(r.items[0].menuItemId, 'mi-ayran');
+  assert.ok(bodies[0].system[1].text.includes('- 1x Margherita [u1]'));
 });
 
 test('extractor: Haiku failure without an OpenAI client rethrows (orchestrator hands off as today)', async () => {

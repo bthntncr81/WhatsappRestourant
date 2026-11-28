@@ -62,6 +62,8 @@ interface Tur {
   bot: string;
   butonlar?: string[];
   atlandi?: boolean;
+  /** Koşucunun standart adres sorusuna kendi verdiği cevap (senaryoda yoktu) */
+  otomatik?: boolean;
   sure_ms?: number;
 }
 interface GercekKalem {
@@ -137,6 +139,24 @@ async function geriAl(conversationId: string, dakika: number): Promise<void> {
   await prisma.$executeRawUnsafe(`update order_intents set "createdAt" = "createdAt" - ($1 || ' milliseconds')::interval where "conversationId" = $2`, String(ms), conversationId);
   await prisma.$executeRawUnsafe(`update orders set "updatedAt" = "updatedAt" - ($1 || ' milliseconds')::interval, "createdAt" = "createdAt" - ($1 || ' milliseconds')::interval where "conversationId" = $2`, String(ms), conversationId);
   await prisma.$executeRawUnsafe(`update conversations set "lastMessageAt" = "lastMessageAt" - ($1 || ' milliseconds')::interval, "updatedAt" = "updatedAt" - ($1 || ' milliseconds')::interval where id = $2`, String(ms), conversationId);
+}
+
+// ---------------------------------------------------------------- standart sorular
+// Konumdan sonra bot açık adres, "Bu adres dogru mu?" ve "kaydetmek ister misiniz?" sorar.
+// Senaryonun sıradaki mesajı bu soruya cevap değilse koşucu standart cevabı kendisi verir
+// (kayıtta otomatik: true). Sipariş içeriğini değiştiren hiçbir şey otomatik gönderilmez.
+const ADRES_RE = /\d|\b(mah|mahalle|sok|sokak|cad|cadde|bulvar|street|st|road|rd|avenue|ave|apt|daire|kat|no|blok|site|otel|hotel)\b/;
+const EVET_HAYIR_RE = /^(evet|hayir|yes|no|yep|nope|tamam|ok|okay|dogru|degistir|kaydet|kaydetme|sure|correct|yanlis|wrong)\b/;
+function standartCevap(botMetni: string, siradaki: string | null, dil: string): string | null {
+  const b = norm(botMetni);
+  const m = norm(siradaki || '');
+  const en = dil === 'en';
+  if (/teslimat adresinizi (tekrar )?yazin/.test(b) && !b.includes('adres dogru mu')) {
+    return siradaki && ADRES_RE.test(m) ? null : en ? 'Gul Street No 5 Apt 3, Akcakoca' : 'Gül Sokak No 5 Daire 3 Akçakoca';
+  }
+  if (b.includes('adres dogru mu')) return siradaki && EVET_HAYIR_RE.test(m) ? null : en ? 'yes' : 'evet';
+  if (b.includes('kaydetmek ister')) return siradaki && EVET_HAYIR_RE.test(m) ? null : en ? 'no' : 'hayır';
+  return null;
 }
 
 function kiraci(s: Senaryo): string {
@@ -264,6 +284,15 @@ async function kos(s: Senaryo, runTag: string): Promise<Sonuc> {
       if (typeof m !== 'string' && !kosulTutar(m.kosul, sonBot)) {
         turlar.push({ musteri: metin, bot: '', atlandi: true });
         continue;
+      }
+      // Standart adres sorularını (senaryoda karşılığı yoksa) koşucu yanıtlar — en çok 3 adım
+      for (let g = 0; g < 3; g++) {
+        const oto = standartCevap(sonBot, metin, s.dil);
+        if (!oto || metin.startsWith('[')) break;
+        const t1 = Date.now();
+        const ro = await chatbotService.processMessage(tenant, uid, oto);
+        sonBot = ro.reply || '';
+        turlar.push({ musteri: oto, bot: sonBot, butonlar: ro.buttons?.map((x) => x.title), otomatik: true, sure_ms: Date.now() - t1 });
       }
       const t0 = Date.now();
       let r: { reply: string; buttons?: Array<{ id: string; title: string }> };
