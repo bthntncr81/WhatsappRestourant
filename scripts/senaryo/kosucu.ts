@@ -82,7 +82,7 @@ interface Sonuc {
   kusurlar: string[];
   uyarilar: string[];
   beklenen: Senaryo['beklenen'];
-  gercek: { sonDurum: string; teslimat: string | null; kalemler: GercekKalem[]; siparisNotu: string | null; faz: string; toplam: number | null };
+  gercek: { sonDurum: string; devir?: boolean; teslimat: string | null; kalemler: GercekKalem[]; siparisNotu: string | null; faz: string; toplam: number | null };
   turlar: Tur[];
   sure_ms: number;
   maliyet_mikroUsd: number;
@@ -120,6 +120,17 @@ function kosulTutar(kosul: string, botMetni: string): boolean {
     const n = norm(p);
     return n.length > 0 && t.includes(n);
   });
+}
+
+/**
+ * Koşulun arandığı bot metni: seçim listesinde başlık satırı (paketin adı,
+ * ör. "2'li Gurme Pizza + İçecek") atlanır — yoksa "İçecek" koşulu pizza
+ * adımında tutuyordu.
+ */
+function kosulMetni(bot: string): string {
+  const lines = bot.split('\n');
+  const i = lines.findIndex((l) => /^\s*\d+\.\s.*Seçimi/.test(l));
+  return i > 0 ? lines.slice(i).join('\n') : bot;
 }
 
 const STORE_ID = (tenant: string) => `${tenant}--cmobg3aih0008a9lt2q82j0mt`;
@@ -180,7 +191,8 @@ async function sonDurumOku(tenantId: string, conversationId: string, taslakGorul
   else if (aktif) sonDurum = 'ONAY_BEKLIYOR';
   else if (orders.some((o) => o.status === 'CANCELLED') || taslakGoruldu) sonDurum = 'IPTAL';
   else sonDurum = 'SIPARIS_YOK';
-  // Devir + onaylı sipariş: sipariş yine de ONAYLANDI sayılır (mutfağa gitti)
+  // Devir + onaylı sipariş: sipariş yine de ONAYLANDI sayılır (mutfağa gitti); devir ayrıca işaretlenir
+  const devir = conv?.status === 'PENDING_AGENT' || conv?.phase === 'AGENT_HANDOFF';
   if (sonDurum === 'INSANA_DEVIR' && aktif && aktif.status !== 'DRAFT') sonDurum = 'ONAYLANDI';
 
   const kalemler: GercekKalem[] = (aktif?.items ?? []).map((i) => ({
@@ -192,6 +204,7 @@ async function sonDurumOku(tenantId: string, conversationId: string, taslakGorul
   }));
   return {
     sonDurum,
+    devir,
     teslimat: aktif?.deliveryType ?? null,
     kalemler,
     siparisNotu: aktif?.notes ?? null,
@@ -202,12 +215,25 @@ async function sonDurumOku(tenantId: string, conversationId: string, taslakGorul
 
 // ---------------------------------------------------------------- compare
 
-/** Bir sözcüğün kök eşleşmesi: ilk 4 harf (Türkçe ekler: sogansiz / sogan olmasin). */
+/** İngilizce malzeme → Türkçe kök (bot notu Türkçe yazabilir: "onion" → "Soğan olmasın"). */
+const MALZEME: Record<string, string[]> = {
+  onion: ['sogan'], onions: ['sogan'], corn: ['misir'], basil: ['feslegen'], mushroom: ['mantar'], mushrooms: ['mantar'],
+  pepper: ['biber'], peppers: ['biber'], chili: ['biber', 'aci'], olive: ['zeytin'], olives: ['zeytin'], cheese: ['peynir'],
+  tomato: ['domates'], tomatoes: ['domates'], garlic: ['sarimsak'], sausage: ['sosis'], salami: ['salam'], sauce: ['sos'],
+  ketchup: ['ketcap'], mayo: ['mayonez'], mayonnaise: ['mayonez'], pickle: ['tursu'], pickles: ['tursu'], spicy: ['aci'],
+  smoked: ['fume'], meat: ['et'], cream: ['krema'], egg: ['yumurta'], nuts: ['ceviz', 'fistik'], peanut: ['fistik'],
+  sugar: ['seker'], salt: ['tuz'], parsley: ['maydanoz'], lettuce: ['marul'], pepperoni: ['pepperoni'], sucuk: ['sucuk'],
+};
+
+/** Bir sözcüğün kök eşleşmesi: ilk 4 harf (Türkçe ekler: sogansiz / sogan olmasin), İngilizce malzemenin Türkçesi de olur. */
 function kokVar(metin: string, sozcuk: string): boolean {
   const t = norm(metin);
   const words = norm(sozcuk).split(' ').filter((w) => w.length >= 3);
   if (words.length === 0) return true;
-  return words.every((w) => t.includes(w.slice(0, Math.min(4, w.length))));
+  return words.every((w) => {
+    const kokler = [w, ...(MALZEME[w] ?? [])];
+    return kokler.some((k) => t.includes(k.slice(0, Math.min(4, k.length))));
+  });
 }
 
 const TESLIMAT: Record<string, string> = { PAKET: 'DELIVERY', 'PAKET SERVIS': 'DELIVERY', DELIVERY: 'DELIVERY', GEL_AL: 'PICKUP', 'GEL AL': 'PICKUP', PICKUP: 'PICKUP' };
@@ -216,7 +242,8 @@ function karsilastir(s: Senaryo, g: Sonuc['gercek']): { kusurlar: string[]; uyar
   const kusurlar: string[] = [];
   const uyarilar: string[] = [];
   const b = s.beklenen;
-  if (b.sonDurum !== g.sonDurum) kusurlar.push(`durum: beklenen ${b.sonDurum}, gerçek ${g.sonDurum}`);
+  const devirTuttu = b.sonDurum === 'INSANA_DEVIR' && g.devir;
+  if (b.sonDurum !== g.sonDurum && !devirTuttu) kusurlar.push(`durum: beklenen ${b.sonDurum}, gerçek ${g.sonDurum}`);
 
   // Kalem karşılaştırması yalnız sepetin anlamlı olduğu durumlarda
   if (['ONAY_BEKLIYOR', 'ONAYLANDI'].includes(b.sonDurum)) {
@@ -281,7 +308,7 @@ async function kos(s: Senaryo, runTag: string): Promise<Sonuc> {
     let sonBot = '';
     for (const m of s.mesajlar) {
       const metin = typeof m === 'string' ? m : m.mesaj;
-      if (typeof m !== 'string' && !kosulTutar(m.kosul, sonBot)) {
+      if (typeof m !== 'string' && !kosulTutar(m.kosul, kosulMetni(sonBot))) {
         turlar.push({ musteri: metin, bot: '', atlandi: true });
         continue;
       }

@@ -341,3 +341,19 @@ test('createDraftOrder: an option named with its price ("ekstra cheddar +60TL") 
   assert.equal(created.items.create[0].optionsJson[0].optionName, 'ekstra cheddar');
   assert.equal(Number(created.items.create[0].unitPrice), 510);
 });
+
+test('EN run fixes: English pack names match, questions/complaints are not orders, change X to Y takes X back', async () => {
+  const { menuCandidateService } = await import('../nlu/menu-candidate.service');
+  const { isInformationalQuestion } = await import('../nlu/orchestrator.service');
+  const { parseOptionEdit } = await import('../nlu/option-answer');
+  const f = (n: string, t: string) => menuCandidateService.nameFullyInText(n, t);
+  assert.ok(f("4'lü Gurme Pizza + İçecek + Tatlı", '4 gurme pizzas package with drinks and dessert') > 0);
+  assert.ok(f("4'lü Tam Sandviç + İçecek", '4 FULL SANDWICH DEAL WITH DRINKS') > 0);
+  assert.equal(f("4'lü Yarım Sandviç + İçecek", '4 FULL SANDWICH DEAL WITH DRINKS'), 0);
+  assert.equal(f("2'li Efsane Pizza", '3 eko pizza + dessert deal'), 0);
+  assert.ok(isInformationalQuestion("how much is the 4'lü Efsane Pizza + İçecek?"));
+  assert.ok(isInformationalQuestion('my pizza arrived cold and 1 hour late'));
+  assert.ok(!isInformationalQuestion('can i get 2 pepperoni?'));
+  assert.ok(!isInformationalQuestion('one chocolate dessert please, i want choco five'));
+  assert.deepEqual(parseOptionEdit('change the kori to arabiatta', MAKARNA), { add: ['Arabiatta'], remove: ['Köri'] });
+});

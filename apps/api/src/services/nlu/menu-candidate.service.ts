@@ -400,10 +400,24 @@ export class MenuCandidateService {
   nameFullyInText(name: string, text: string): number {
     const glue = (t: string) => this.normalizeText(t).replace(/\b(\d) (li|lu)\b/g, '$1$2');
     const nw = glue(name).split(' ').filter(Boolean);
-    const tw = glue(text).split(' ').filter(Boolean);
     if (nw.length === 0) return 0;
-    const ok = nw.every((w) => tw.some((t) => t === w || (w.length >= 4 && t.startsWith(w) && t.length - w.length <= 3)));
-    return ok ? nw.length : 0;
+    // The text as written plus its English → Turkish expansions ("4 gourmet
+    // pizzas with drinks and dessert" → "4 gurme pizzas icecek tatli").
+    const variants = [text, ...turkishNlpService.expandSlang(text)];
+    for (const v of variants) {
+      const tw = glue(v).split(' ').filter(Boolean);
+      const ok = nw.every((w) =>
+        tw.some(
+          (t) =>
+            t === w ||
+            (w.length >= 4 && t.startsWith(w) && t.length - w.length <= 3) ||
+            // "4" (or "4x") for "4lu" / "2li"
+            (/^\d(li|lu)$/.test(w) && (t === w[0] || t === `${w[0]}x`)),
+        ),
+      );
+      if (ok) return nw.length;
+    }
+    return 0;
   }
 
   private normalizeText(text: string): string {

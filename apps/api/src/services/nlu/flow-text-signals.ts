@@ -750,6 +750,7 @@ const CONFIRM_REPLY_FILLER = new Set([
   // English fillers
   'please', 'pls', 'plz', 'thanks', 'thank', 'you', 'it', 'go', 'ahead', 'that', 'is', 's', 'all', 'looks', 'good',
   'the', 'order', 'my', 'right', 'now', 'just', 'do', 'fine', 'i', 'we', 'its', 'thats', 'this', 'one',
+  'cool', 'k', 'kk', 'okie', 'great', 'perfect', 'awesome', 'nice',
 ]);
 
 /**

@@ -30,6 +30,7 @@ import {
   renderCategoryListing,
 } from './category-request';
 import { menuService } from '../menu.service';
+import { parseOptionPicks } from './option-answer';
 import { modelRouterService, RouteDecision } from '../ai/model-router.service';
 import { claudeClientService } from '../ai/claude-client.service';
 import { trainingCaptureService } from '../ai/training-capture.service';
@@ -166,6 +167,9 @@ export function isInformationalQuestion(text: string): boolean {
   const orderIntentPhrases = [
     'ekle', 'istiyorum', 'olsun', 'alayim', 'alalim', 'siparis ver',
     'getir', 'gonder', 'yollayin', 'lutfen bir', 'bir tane',
+    // English order wording ("can I get …?" is an order, not a question)
+    'i want', 'i would like', "i'd like", 'id like', "i'll take", 'ill take', 'can i get', 'can i have',
+    'could i get', 'give me', 'add ', 'i will take', 'we want', "we'll take", 'order ',
   ];
   if (orderIntentPhrases.some((p) => t.includes(p))) return false;
 
@@ -180,6 +184,9 @@ export function isInformationalQuestion(text: string): boolean {
     // complaints / confusion are not orders either ("Size cok yakin nasil yani",
     // "Yanlis oldu" each force-added a bundle in production)
     'nasil', 'neden', 'niye', 'yanlis', 'anlamadim',
+    // English questions / complaints ("how much is the 4'lü Efsane?", "my pizza arrived cold")
+    'how much', 'what is', "what's", 'whats', 'is it', 'is there', 'do you have', 'does it', 'how long',
+    'which one', 'what do you', 'arrived cold', 'was cold', 'arrived late', 'was late', 'too late', 'complain', 'refund', 'wrong order',
   ];
   return questionPhrases.some((p) => t.includes(p));
 }
@@ -373,6 +380,30 @@ export class NluOrchestratorService {
       } catch (error) {
         logger.error({ error, tenantId, conversationId }, 'LLM extraction failed');
         return { success: false, needsAgentHandoff: true, error: 'LLM extraction failed' };
+      }
+
+      // 5b. A question / complaint is not an order: an item the model ADDED for
+      // "how much is the 4'lü Efsane?" or "my pizza arrived cold" opened a pack
+      // and its steps (28.11 copy-env run). Removals and notes still apply.
+      if (isInformationalQuestion(userText) && !hasAddSignal(userText)) {
+        extraction.items = extraction.items.filter((i) => i.action !== 'add');
+      }
+      // 5c. Picks of a NEW pack only when named in this message: the model filled
+      // "3 pasta combo with drinks" with Napolitan ×3, Su ×3 (or "<UNKNOWN>").
+      for (const item of extraction.items) {
+        if (item.action !== 'add' || item.optionSelections.length === 0) continue;
+        const groups = optionGroups.get(item.menuItemId);
+        if (!groups?.some((g) => g.required)) continue;
+        const named = parseOptionPicks(userText, groups.flatMap((g) => g.options.map((o) => ({ name: o.name }))));
+        const left = new Map<string, number>();
+        for (const n of named) left.set(foldTr(n), (left.get(foldTr(n)) ?? 0) + 1);
+        item.optionSelections = item.optionSelections.filter((sel) => {
+          const k = foldTr(sel.optionName).replace(/\s*\+\s*\d+.*$/, '').trim();
+          const n = left.get(k) ?? 0;
+          if (n <= 0) return false;
+          left.set(k, n - 1);
+          return true;
+        });
       }
 
       // 6. Special request ("sadece mozerella", "sogan olmasin"): derive a note

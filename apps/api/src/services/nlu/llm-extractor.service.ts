@@ -267,6 +267,8 @@ ADET DEGISTIRME (action "set", COK ONEMLI):
   o urun icin action:"set" ve qty = YENI TOPLAM adet. ASLA "add" kullanma (add mevcut adede EKLER: 2 + 3 = 5 olur).
   Ornek: sepette 2x Pepperoni, musteri "pepperoniyi 3 yapin" → {action:"set", qty:3}. "bir tane azaltin" → {action:"set", qty:1}.
 - "bir tane daha", "one more", "bir de X" → action:"add", qty = eklenen adet.
+- Adet belirtilmemisse ya da "a / an / one / bir / tek" denmisse qty = 1. Sepetteki ayni urunu TEKRAR "add" etme; musteri yeni bir sey eklemiyorsa "keep".
+- Satirin TAMAMI degil bir KISMI cikariliyorsa ("cancel one meat five", "take 1 hifaii off", "birini iptal et"): action:"set", qty = KALAN adet. Tamami cikariliyorsa "remove".
 URUN DEGISTIRME:
 - "X yerine Y", "yok X olmasin Y olsun", "aslinda Y", "make it Y instead": X icin action:"remove", Y icin action:"add". Ikisini birden sepette birakma.
 - Sorulan ama istenmeyen urun ("Y nasil, acili mi?") EKLENMEZ.

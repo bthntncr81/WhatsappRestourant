@@ -346,7 +346,13 @@ export class ConversationFlowService {
       // Global reset command - works in any phase
       const RESET_KEYWORDS = ['sifirla', 'sıfırla', 'reset', 'bastan', 'baştan', 'start over', 'start again', 'from scratch'];
       const normalizedText = normalizeTr(ctx.message.text || '');
-      if (currentPhase !== 'IDLE' && RESET_KEYWORDS.some(k => normalizedText.includes(k))) {
+      // A reset is a short command ("sıfırla", "baştan başlayalım", "start over please"),
+      // not a sentence that mentions it ("good that the reset worked").
+      const resetWords = normalizedText.split(/\s+/).filter(Boolean);
+      const resetCmd =
+        RESET_KEYWORDS.some((k) => normalizedText.includes(k)) &&
+        (resetWords.length <= 5 || RESET_KEYWORDS.some((k) => normalizedText.startsWith(k)));
+      if (currentPhase !== 'IDLE' && resetCmd) {
         logger.info({ tenantId, conversationId, phase: currentPhase }, 'User requested conversation reset');
         await this.cancelActiveOrder(ctx); // also clears an open option step
         // Always force phase to IDLE (cancelActiveOrder may skip if no active order)
@@ -2087,6 +2093,12 @@ export class ConversationFlowService {
       await whatsappService.sendLocationRequest(tenantId, conversationId, TEMPLATES.locationRequest);
       return 'LOCATION_REQUEST';
     }
+    // "aslında gel al yapalım" / "I'll just come and pick it up": a switch to
+    // Gel Al, never an address (it was saved as the address, 28.11 run).
+    if (!buttonId && message.kind === 'TEXT' && raw && (await this.typedPickupSwitch(ctx, raw))) {
+      const order = await this.getActiveOrder(ctx);
+      if (order && order.items.length > 0) return this.switchToPickup(ctx, order);
+    }
     if (buttonId === 'oos_type_address' || buttonId === 'use_typed_address') {
       const order = await this.getActiveOrder(ctx);
       if (order?.deliveryAddress) {
@@ -2754,6 +2766,10 @@ export class ConversationFlowService {
     if (!order) {
       await this.sendText(ctx, TEMPLATES.orderEmpty);
       return 'IDLE';
+    }
+
+    if (!buttonId && message.kind === 'TEXT' && raw && (await this.typedPickupSwitch(ctx, raw))) {
+      return this.switchToPickup(ctx, order);
     }
 
     // Must run before the address capture below, or the question becomes the address.
@@ -5174,14 +5190,24 @@ export class ConversationFlowService {
    * A word starting iptal/vazgec counts in a short text, unless it is an address
    * ("Vazgecmez Sok. 4"), a refusal or names a menu item ("kolayi iptal" is a removal).
    */
+  /** A typed switch to Gel Al at the address steps: pickup words, no full address, no product, no refusal of pickup. */
+  private async typedPickupSwitch(ctx: FlowContext, raw: string): Promise<boolean> {
+    const choice = textAfterNegation(raw) ?? normalizeTr(raw);
+    if (!this.isPickupIntent(choice)) return false;
+    if (classifyAddressText(raw).kind === 'full') return false;
+    return !(await this.menuMatchInCurrentText(ctx, raw));
+  }
+
   private async isStepCancelIntent(ctx: FlowContext, rawText: string): Promise<boolean> {
     const raw = (rawText || '').trim();
     if (!raw || ctx.message.kind !== 'TEXT') return false;
     if (ctx.payload.interactive?.buttonReply?.id || ctx.payload.interactive?.listReply?.id) return false;
     if (this.isFullCancelIntent(raw)) return true;
     const ws = foldedWords(raw);
-    if (ws.length === 0 || ws.length > 5) return false;
-    if (!ws.some((w) => w.startsWith('iptal') || w.startsWith('vazgec'))) return false;
+    // A long whole-order cancel ("Cancel the order. The event was cancelled.")
+    if (ws.length > 5) return classifyAddressText(raw).kind === 'none' && (await this.isWholeOrderCancel(ctx, raw));
+    if (ws.length === 0) return false;
+    if (!ws.some((w) => w.startsWith('iptal') || w.startsWith('vazgec') || w.startsWith('cancel'))) return false;
     if (classifyAddressText(raw).kind !== 'none') return false;
     if (isLocationRefusal(raw) || isPaymentQuestion(raw).asked) return false;
     return !(await this.menuMatchInCurrentText(ctx, raw));
@@ -5743,8 +5769,9 @@ export class ConversationFlowService {
       return true;
     }
 
-    // 4+ words → never a simple confirmation (too long)
-    if (words.length >= 4) return false;
+    // 4+ words → only a plain yes with politeness ("ok cool confirm it",
+    // "yes please confirm the order"), never a sentence with other content.
+    if (words.length >= 4) return isPlainConfirmReply(text);
 
     // Single word → any confirm keyword is valid
     if (words.length === 1) {
@@ -5821,8 +5848,8 @@ export class ConversationFlowService {
     const ws = t.split(' ');
     const orderLevel =
       ws.some((w) => /^(siparis|hepsi|tumu|tum|komple|order|everything|whole)/.test(w)) || t.includes('her sey');
-    const endsWithCancel = /(^| )(iptal|iptal et|iptal edin|iptal ediyorum|iptal edelim|vazgectim|vazgectik|cancel|cancel it|cancel that)$/.test(
-      ws.slice(-3).join(' '),
+    const endsWithCancel = /(^| )(iptal|iptal et|iptal edin|iptal ediyorum|iptal edelim|vazgectim|vazgectik|cancel|cancel it|cancel that|cancel all|cancel everything|cancel the order|cancel my order|whole order)$/.test(
+      ws.slice(-4).join(' '),
     );
     if (!orderLevel && !endsWithCancel) return false;
     return !(await this.confirmTextNamesItem(ctx, raw));

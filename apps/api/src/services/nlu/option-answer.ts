@@ -100,7 +100,7 @@ export function isSameAgainAnswer(text: string): boolean {
 }
 
 const NEG_AFTER = new Set(['olmasin', 'olmayacak', 'istemiyorum', 'istemiyoruz', 'degil', 'iptal', 'cikar', 'cikarin', 'cikarir', 'kaldir', 'kaldirin', 'yerine', 'vazgectim', 'sil', 'silin']);
-const NEG_BEFORE = new Set(['no', 'not', 'without', 'instead', 'remove', 'cancel', 'drop']);
+const NEG_BEFORE = new Set(['no', 'not', 'without', 'instead', 'remove', 'cancel', 'drop', 'change', 'swap', 'replace', 'degistir']);
 
 /**
  * Picks AND take-backs in one answer: "o zaman pesto olmasın napolitan yazın"
@@ -131,6 +131,7 @@ export function parseOptionEdit(text: string, options: OpenOption[]): { add: str
   const negated = (f: { at: number; end: number }) =>
     ts.slice(f.end, f.end + 2).some((w) => NEG_AFTER.has(w) || w.startsWith('istemi') || w.startsWith('olmasi')) ||
     NEG_BEFORE.has(ts[f.at - 1] ?? '') ||
+    (['the', 'my', 'that'].includes(ts[f.at - 1] ?? '') && NEG_BEFORE.has(ts[f.at - 2] ?? '')) ||
     (ts[f.at - 2] === 'instead' && ts[f.at - 1] === 'of');
   for (const f of found) (negated(f) ? remove : add).push(f.name);
   // repeats ("2 pesto") come from parseOptionPicks; keep its multiplicity for added names
