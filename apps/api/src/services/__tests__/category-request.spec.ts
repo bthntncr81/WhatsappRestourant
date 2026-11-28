@@ -751,7 +751,7 @@ test('orchestrator: the model picks 2\'li Efsane for "bir de 2li eko pizza" → 
   assert.equal(r.pendingOptionSelection?.groupName, 'Eko Pizza Seçimi');
 });
 
-test('review: two pack lines are never swapped (no merging "2li efsane ve 2li eko" into one)', async () => {
+test('review: with two pack lines the model\'s choice stays (no swap, no merge)', async () => {
   setupNlu({
     candidates: [
       { menuItemId: 'b-ef-2', name: "2'li Efsane Pizza", score: 0.8 },
@@ -761,17 +761,18 @@ test('review: two pack lines are never swapped (no merging "2li efsane ve 2li ek
   });
   const line = (id: string) => ({ menuItemId: id, qty: 1, action: 'add', optionSelections: [], extras: [], notes: '', itemConfidence: 0.9 });
   const calls = stub(llmExtractorService, 'extractOrder', async () => ({
-    items: [line('b-ef-2'), line('b-ef-2')],
+    items: [line('b-ef-2'), line('b-eko-2')],
     missingFields: [],
     confidence: 0.9,
     clarificationQuestion: null,
     orderNotes: null,
   }));
   backDraft(null);
-  await nluOrchestratorService.processMessage('t1', 'c1', 'm1', '2li eko pizza ve 2li efsane pizza');
+  await nluOrchestratorService.processMessage('t1', 'c1', 'm1', '2li eko pizza ve bir 2li daha');
   assert.equal(calls.length, 1);
   const created = writes('order', 'create')[0]?.args.data.items.create ?? [];
-  assert.ok(!created.some((i: any) => i.menuItemId === 'b-eko-2'), JSON.stringify(created));
+  // the model's second pack stays as it is — no swap, no merge into 2x Eko
+  assert.deepEqual(created.map((i: any) => i.menuItemId).sort(), ['b-ef-2', 'b-eko-2'], JSON.stringify(created));
 });
 
 test('orchestrator: "2 margherita" keeps the 2', async () => {
