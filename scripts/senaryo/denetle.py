@@ -62,7 +62,7 @@ def main():
     for s in senaryolar:
         sid = s.get("id", "?")
         h = lambda m: hatalar.append(f"{sid}: {m}")
-        if not re.fullmatch(r"OT-(TR|EN)-\d{3}", str(sid)):
+        if not re.fullmatch(r"OT-H?(TR|EN)-\d{3}", str(sid)):
             h("id deseni OT-TR-001 / OT-EN-001 değil")
         for alan in ("urun", "dil", "kategori", "zorluk", "baslik", "mesajlar", "beklenen", "testerNotu"):
             if alan not in s:

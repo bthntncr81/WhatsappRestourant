@@ -199,6 +199,9 @@ function standartCevap(botMetni: string, siradaki: string | null, dil: string): 
 }
 
 function kiraci(s: Senaryo): string {
+  // A scenario may say explicitly that the restaurant is open ("asks the hours
+  // while open", holdout set); otherwise the closed-hours category runs closed.
+  if ((s as any).kapali === false) return 'hf-kopya';
   return /calisma.?saati|kapali/.test(norm(s.kategori)) ? 'hf-kopya-kapali' : 'hf-kopya';
 }
 
