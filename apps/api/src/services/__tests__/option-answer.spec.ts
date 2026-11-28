@@ -194,3 +194,12 @@ test('nameFullyInText: the whole product name in the text (suffixes, 3lü / 3\'l
   assert.equal(f('Pepperoni', '2 pepperoni bir ayran'), 1);
   assert.equal(f('Büyük Ayran', '2 pepperoni bir ayran'), 0);
 });
+
+test('English food words expand to the Turkish menu words (water → su, pasta → makarna, half → yarım)', async () => {
+  const { turkishNlpService } = await import('../nlu/turkish-nlp.service');
+  const has = (t: string, w: string) => turkishNlpService.expandSlang(t).some((x) => x.split(' ').includes(w));
+  assert.ok(has('add a water', 'su'));
+  assert.ok(has('two pasta', 'makarna'));
+  assert.ok(has('half sandwich', 'yarim') && has('half sandwich', 'sandvic'));
+  assert.ok(turkishNlpService.expandSlang('add a water').includes('add a water'), 'original text kept');
+});

@@ -11,6 +11,31 @@
  * These are food-related abbreviations commonly used in WhatsApp messages
  */
 const SLANG_MAP: Record<string, string[]> = {
+  // English food words → Turkish menu words (28.11 copy-env run: "add a water"
+  // found no candidate and the bot said there is no water; "half sandwich",
+  // "pasta", "spicy" likewise). Word level only; the original text is kept too.
+  water: ['su'],
+  pasta: ['makarna'],
+  pastas: ['makarna'],
+  sandwich: ['sandvic'],
+  sandwiches: ['sandvic'],
+  dessert: ['tatli'],
+  desserts: ['tatli'],
+  drink: ['icecek'],
+  drinks: ['icecek'],
+  beverage: ['icecek'],
+  half: ['yarim'],
+  whole: ['tam'],
+  full: ['tam'],
+  spicy: ['acili'],
+  mixed: ['karisik'],
+  mushroom: ['mantarli'],
+  mushrooms: ['mantarli'],
+  chocolate: ['choco'],
+  margarita: ['margherita'],
+  buttermilk: ['ayran'],
+  yogurt: ['ayran'],
+
   // Lahmacun variants
   lmc: ['lahmacun'],
   lahmcun: ['lahmacun'],
