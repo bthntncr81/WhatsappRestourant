@@ -75,6 +75,7 @@ type MenuItemWithGroups = Prisma.MenuItemGetPayload<{
 import { WHATSAPP_KVKK_MESSAGE, WHATSAPP_KVKK_ACCEPTED, WHATSAPP_MARKETING_ASK, WHATSAPP_MARKETING_ACCEPTED, WHATSAPP_MARKETING_DECLINED } from './legal-texts';
 import { createLogger } from '../logger';
 import { customerLanguageService } from './customer-language.service';
+import redis from '../db/redis';
 import { humanHandoffService, isClosedByWorkingHours, HUMAN_CLOSED_REPLY } from './human-handoff.service';
 import { parseConfiguredOptionSwap, parseOptionalToggle, type SwapLine, type ToggleLine } from './nlu/option-swap';
 import { findPackSwitch, parsePackName } from './nlu/pack-switch';
@@ -4381,7 +4382,17 @@ export class ConversationFlowService {
           options: (og.group.options ?? []).map((o: any) => ({ name: o.name, priceDelta: Number(o.priceDelta) || 0 })),
         })),
       }));
-      const swaps = parseConfiguredOptionSwap(raw, lines);
+      // The slot changed / chosen last ("hayır köri olsun" right after a change
+      // means that slot — TR-060, EN-360)
+      let hint: { lineIdx: number; optionIdx: number } | null = null;
+      try {
+        const last = JSON.parse((await redis.get(`conv:lastslot:${ctx.conversationId}`)) || 'null');
+        const li = last ? items.findIndex((i) => i.id === last.itemId) : -1;
+        if (li >= 0) hint = { lineIdx: li, optionIdx: Number(last.optionIdx) };
+      } catch {
+        hint = null;
+      }
+      const swaps = parseConfiguredOptionSwap(raw, lines, hint);
       if (!swaps) return false;
 
       const byLine = new Map<number, typeof swaps>();
@@ -4402,6 +4413,10 @@ export class ConversationFlowService {
       const total = items.reduce((sum, it) => sum + Number(it.unitPrice) * it.qty, 0);
       await prisma.order.update({ where: { id: order.id }, data: { totalPrice: total } });
       (order as any).totalPrice = total;
+      const lastSwap = swaps[swaps.length - 1];
+      await redis
+        .set(`conv:lastslot:${ctx.conversationId}`, JSON.stringify({ itemId: items[lastSwap.lineIdx].id, optionIdx: lastSwap.optionIdx }), 'EX', 1800)
+        .catch(() => undefined);
       logger.info(
         { tenantId: ctx.tenantId, conversationId: ctx.conversationId, swaps: swaps.map((x) => `${x.from}>${x.to.name}`) },
         'Pack choice changed after summary',
@@ -4450,9 +4465,36 @@ export class ConversationFlowService {
           })),
       }));
       if (!lines.some((l) => l.optionalGroups.length > 0)) return false;
-      const tg = parseOptionalToggle(raw, lines);
+      const tg = parseOptionalToggle(raw, lines, { allowSplit: true });
       if (!tg) return false;
       const it = items[tg.lineIdx];
+      // "meat fivelardan birine ekstra cheddar": one unit of a 2x line gets the
+      // extra — the line goes down by 1, a new 1x line carries the extra
+      // (TR-370, EN-282, TR-412)
+      if (tg.split && tg.mode === 'add' && it.qty > 1) {
+        const base = Array.isArray(it.optionsJson) ? [...(it.optionsJson as any[])] : [];
+        await prisma.orderItem.update({ where: { id: it.id }, data: { qty: it.qty - 1 } });
+        const created = await prisma.orderItem.create({
+          data: {
+            orderId: order.id,
+            menuItemId: it.menuItemId,
+            menuItemName: it.menuItemName,
+            qty: 1,
+            unitPrice: Number(it.unitPrice) + tg.option.priceDelta,
+            optionsJson: [...base, { groupName: tg.groupName, optionName: tg.option.name, priceDelta: tg.option.priceDelta }],
+            extrasJson: it.extrasJson ?? Prisma.JsonNull,
+            notes: it.notes ?? null,
+          },
+        });
+        it.qty -= 1;
+        items.push(created);
+        const total = items.reduce((sum, x) => sum + Number(x.unitPrice) * x.qty, 0);
+        await prisma.order.update({ where: { id: order.id }, data: { totalPrice: total } });
+        (order as any).items = items;
+        (order as any).totalPrice = total;
+        await this.sendOrderConfirmButtons(ctx, `Guncellendi! Guncel siparisiniz:\n\n${this.buildOrderSummary(order)}`);
+        return true;
+      }
       let opts = Array.isArray(it.optionsJson) ? [...(it.optionsJson as any[])] : [];
       let unit = Number(it.unitPrice);
       if (tg.mode === 'add') {

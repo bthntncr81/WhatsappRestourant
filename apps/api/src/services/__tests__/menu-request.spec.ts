@@ -1896,3 +1896,20 @@ test('sınıflama 28.11 C: an option step whose packs are all complete is over �
   assert.ok(!said(s.sent, /Önce paketteki seçimi tamamlayalım/), bodies(s.sent));
   assert.equal(s.conv.flowSubState, null);
 });
+
+test('sınıflama 28.11 E: "ekstra cheddar koyun meat fivelardan birine" splits the 2x line — one unit gets the extra', async () => {
+  const line = { id: 'oi-m', menuItemId: 'mi-meat', menuItemName: 'Meat Five', qty: 2, unitPrice: 600, optionsJson: null, extrasJson: null, notes: null };
+  const s = setupFlow({ phase: 'ORDER_REVIEW', order: draftOrder({ items: [{ ...line }], totalPrice: 1200 }) });
+  fake.__handlers.menuItem = {
+    findUnique: async () => ({ id: 'mi-meat', optionGroups: [{ group: { name: 'Meat Five Seçenekleri', required: false, minSelect: 0, maxSelect: 1, options: [{ name: 'ekstra cheddar', priceDelta: 60 }] } }] }),
+  };
+  const ups: any[] = [];
+  const created: any[] = [];
+  fake.__handlers.orderItem = { update: async (a: any) => (ups.push(a), a.data), create: async (a: any) => (created.push(a), { id: 'oi-new', ...a.data }) };
+  await send('ekstra cheddar koyun meat fivelardan birine');
+  assert.equal(ups[0]?.data.qty, 1, bodies(s.sent));
+  assert.equal(created[0]?.data.qty, 1);
+  assert.equal(created[0]?.data.unitPrice, 660);
+  assert.equal(created[0]?.data.optionsJson[0].optionName, 'ekstra cheddar');
+  assert.equal(s.nluCalls.length, 0);
+});
