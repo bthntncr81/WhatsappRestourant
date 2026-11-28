@@ -61,6 +61,15 @@ async function processInactivityTimeouts() {
       return 0;
     });
     if (busy > 0) console.log(`Human busy notice: ${busy} sent`);
+    // A confirmed order that did not reach the POS → retried 1, 5, 15 min later
+    // (state on the order; a restart loses nothing)
+    const pos = await posIntegrationService.retryPosPushes().catch((err) => {
+      console.error('POS push retry error:', err);
+      return null;
+    });
+    if (pos && (pos.sent > 0 || pos.rescheduled > 0 || pos.failed > 0)) {
+      console.log(`POS push retry: ${pos.sent} sent, ${pos.rescheduled} rescheduled, ${pos.failed} gave up`);
+    }
     const warnings = await inactivityTimeoutService.sendInactivityWarnings();
     const cancellations = await inactivityTimeoutService.cancelInactiveOrders();
     if (warnings.warned > 0 || cancellations.cancelled > 0) {

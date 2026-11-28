@@ -59,6 +59,8 @@ export interface OrderDto {
   createdAt: string;
   updatedAt: string;
   confirmedAt: string | null;
+  /** Did it reach the POS? 'failed' = enter it by hand, 'retrying' = the worker retries. */
+  posPushState?: 'ok' | 'retrying' | 'failed' | 'none';
 }
 
 export interface PrintJobPayload {

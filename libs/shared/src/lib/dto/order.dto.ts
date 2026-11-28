@@ -9,6 +9,14 @@ export type OrderStatus =
   | 'DELIVERED'
   | 'CANCELLED';
 
+/**
+ * Did the order reach the POS? 'ok' = it did; 'retrying' = the first push
+ * failed and the worker retries (1, 5, 15 min); 'failed' = every retry
+ * failed, staff must enter it by hand; 'none' = no POS, never tried, or the
+ * order is over (cancelled / delivered).
+ */
+export type PosPushState = 'ok' | 'retrying' | 'failed' | 'none';
+
 export interface OrderDto {
   id: string;
   tenantId: string;
@@ -29,6 +37,7 @@ export interface OrderDto {
   createdAt: string;
   updatedAt: string;
   confirmedAt: string | null;
+  posPushState: PosPushState;
 }
 
 export interface OrderItemDto {
