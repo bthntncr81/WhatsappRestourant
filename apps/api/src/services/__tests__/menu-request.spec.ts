@@ -478,7 +478,7 @@ test('UPSELL_OFFERED: "tamam menüyü göster" adds NOTHING — menu, then the o
 });
 
 test('ORDER_REVIEW: "Onaylıyorum." (punctuation) and "onay" confirm the order', async () => {
-  for (const t of ['Onaylıyorum.', 'onay', 'onaylıyoruz abi']) {
+  for (const t of ['Onaylıyorum.', 'onay', 'onaylıyoruz abi', 'yes', 'yes ✅', 'confirm']) {
     const s = setupFlow({ phase: 'ORDER_REVIEW' });
     stub(upsellService, 'getSuggestion', async () => null);
     await send(t);
@@ -490,7 +490,7 @@ test('ORDER_REVIEW: "Onaylıyorum." (punctuation) and "onay" confirm the order',
 });
 
 test('ORDER_REVIEW: "evet iptal" / "yok iptal et" / "siparişi iptal edin" cancel the order, never confirm it', async () => {
-  for (const t of ['evet iptal', 'yok iptal et', 'tamam siparişi iptal edin lütfen']) {
+  for (const t of ['evet iptal', 'yok iptal et', 'tamam siparişi iptal edin lütfen', 'ugh my call got moved, forget the order, cancel it', 'yes cancel it all, sorry']) {
     const s = setupFlow({ phase: 'ORDER_REVIEW' });
     await send(t);
     assert.ok(said(s.sent, /iptal edildi/), `${t}: ${bodies(s.sent)}`);

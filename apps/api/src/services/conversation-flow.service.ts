@@ -5807,9 +5807,9 @@ export class ConversationFlowService {
     // "yes please confirm the order"), never a sentence with other content.
     if (words.length >= 4) return isPlainConfirmReply(text);
 
-    // Single word → any confirm keyword is valid
+    // Single word → any confirm keyword is valid (Turkish list or an English yes word)
     if (words.length === 1) {
-      return CONFIRM_KEYWORDS.includes(words[0]);
+      return CONFIRM_KEYWORDS.includes(words[0]) || CONFIRM_WORDS_EN.includes(words[0]);
     }
 
     // 2-3 words → only match "strong" (unambiguous) confirm keywords
@@ -5883,7 +5883,10 @@ export class ConversationFlowService {
     // else ("soğanı iptal edin", "siparişte soğan istemiyorum") is NOT the order.
     const wholePhrase =
       /(^| )(siparis\w*|hepsini|hepsi|tumunu|tum siparisi|her seyi|komple) (iptal|vazgec)/.test(t) ||
-      /(^| )cancel (the |my |this |our )?(whole |entire )?(order|everything|all)( |$)/.test(t);
+      /(^| )cancel (the |my |this |our )?(whole |entire )?(order|everything|all)( |$)/.test(t) ||
+      /(^| )(forget|scrap|drop) (the |my |this |our )?(whole |entire )?order( |$)/.test(t) ||
+      /(^| )(cancel|forget|scrap) (it|that|this) (all|everything)( |$)/.test(t) ||
+      /(^| )cancel all of it( |$)/.test(t);
     // Or a bare cancel with only interjections around it ("yok iptal et", "of ya iptal", "wait cancel it pls").
     const FILL = new Set(['yok', 'abi', 'abla', 'tamam', 'ya', 'lan', 'of', 'off', 'hayir', 'evet', 'hocam', 'kardesim', 'ok',
       'please', 'pls', 'plz', 'wait', 'no', 'just', 'actually', 'aslinda', 'neyse', 'o', 'zaman', 'it', 'that', 'lutfen', 'artik']);
