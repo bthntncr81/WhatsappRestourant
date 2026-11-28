@@ -596,3 +596,15 @@ test('review 28.11 (handoff): withdrawals and requests are not confused with ord
   for (const t of ['operatöre bağlayın', 'yetkiliyle görüşmek istiyorum', 'temsilciye bağlar mısınız', 'sorumluyla konuşmak istiyorum'])
     assert.ok(isHumanRequest(t), `request: ${t}`);
 });
+
+test('sınıflama 28.11 C: a removal wish written with a pick is kept for the line note', async () => {
+  const { removalWish } = await import('../nlu/flow-text-signals');
+  const opts = ['Cazip Pizza', 'Margherita', 'High Five Özel', 'Anadolu', 'Mantarsız Pizza'];
+  assert.equal(removalWish('cazip pizza sucuksuz ve mısırsız olsun', opts), 'sucuksuz, mısırsız');
+  assert.equal(removalWish('high five özel biber olmasın', opts), 'biber olmasın');
+  assert.equal(removalWish('anadolu yoğurtsuz olsun', opts), 'yoğurtsuz');
+  assert.equal(removalWish('margherita without basil', opts), 'without basil');
+  for (const t of ['cazip pizza', 'no? ok. high five ozel', 'mantarsız pizza olsun', 'margherita lütfen', 'no problem, anadolu', 'pesto yazar mısınız']) {
+    assert.equal(removalWish(t, opts), null, t);
+  }
+});

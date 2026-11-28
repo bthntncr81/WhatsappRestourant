@@ -1245,3 +1245,32 @@ export function isHumanRequest(raw: string): boolean {
   const onlyStaffWord = /\bpersonel\w*\b/.test(t) && !/\b(destek|insan|yetkili|temsilci|mudur\w*|sorumlu)\b/.test(t);
   return talkVerb || (ws.length <= 3 && !onlyStaffWord);
 }
+
+/**
+ * A removal wish written together with an option pick ("cazip pizza sucuksuz
+ * ve mısırsız olsun", "high five özel biber olmasın", "anadolu yoğurtsuz",
+ * "no onions on the pepperoni"): the wish as written (for the line note), or
+ * null. Words that are part of an option name never count ("Mantarsız" option).
+ */
+export function removalWish(raw: string, optionNames: string[]): string | null {
+  const optWords = new Set(optionNames.flatMap((n) => words(n)));
+  const parts: string[] = [];
+  const src = raw.replace(/\s+/g, ' ').trim();
+  const tokens = src.split(' ');
+  const folded = tokens.map((t) => words(t)[0] || '');
+  for (let i = 0; i < folded.length; i++) {
+    const w = folded[i];
+    if (!w || optWords.has(w)) continue;
+    if (w.length > 4 && /(siz|suz)$/.test(w) && !/^(misiniz|musunuz|misin|musun|siz)$/.test(w)) parts.push(tokens[i]);
+    else if (['olmasin', 'olmasn', 'istemiyorum', 'koymayin', 'koyma'].includes(w) && i > 0 && !optWords.has(folded[i - 1])) {
+      parts.push(`${tokens[i - 1]} ${tokens[i]}`);
+    } else if (
+      ['no', 'without'].includes(w) && folded[i + 1] && folded[i + 1].length >= 3 && !optWords.has(folded[i + 1]) &&
+      !/^\d/.test(folded[i + 1]) &&
+      !['the', 'that', 'this', 'one', 'its', 'okay', 'wait', 'sorry', 'thanks', 'yes', 'not', 'need', 'problem', 'more', 'worries', 'way'].includes(folded[i + 1])
+    ) {
+      parts.push(`${tokens[i]} ${tokens[i + 1]}`);
+    }
+  }
+  return parts.length ? parts.join(', ').replace(/[.!?]+$/, '') : null;
+}

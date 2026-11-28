@@ -14,6 +14,7 @@ import {
   misspeltPaymentChoice,
   isCancelQuestionOrRefusal,
   isHumanRequestWithdrawn,
+  removalWish,
   hasPersonalQuestionSignal,
   isAddressConfirmReply,
   isAddressRejectReply,
@@ -76,9 +77,9 @@ import { createLogger } from '../logger';
 import { customerLanguageService } from './customer-language.service';
 import { humanHandoffService, isClosedByWorkingHours, HUMAN_CLOSED_REPLY } from './human-handoff.service';
 import { parseConfiguredOptionSwap, parseOptionalToggle, type SwapLine, type ToggleLine } from './nlu/option-swap';
-import { findPackSwitch } from './nlu/pack-switch';
+import { findPackSwitch, parsePackName } from './nlu/pack-switch';
 import { computeEffectivePrice } from './nlu/orchestrator.service';
-import { parseOptionPicks, parseOptionEdit, isSameAgainAnswer, isQuestionNotPick, isYouChooseAnswer } from './nlu/option-answer';
+import { parseOptionPicks, parseOptionEdit, isSameAgainAnswer, isQuestionNotPick, isYouChooseAnswer, sameAgainOrdinal } from './nlu/option-answer';
 import { haikuGatewayService } from './ai/haiku-gateway.service';
 import {
   WhatsAppWebhookPayload,
@@ -983,6 +984,22 @@ export class ConversationFlowService {
 
       // Add selected option directly to draft order item's optionsJson
       const orderId = conversation.activeOrderId;
+      // Every pack already has its choices: the step is over. It stayed open
+      // and every message got "Önce paketteki seçimi tamamlayalım" (TR-006,
+      // TR-296) — the message is handled as in ORDER_COLLECTING.
+      if (orderId && !listReplyTitle) {
+        const open = await this.findLineNeedingOptions(orderId);
+        if (!open?.missing) {
+          // the same lines findLineNeedingOptions read: closed only when they
+          // exist and none misses a required pick
+          const lines = await prisma.orderItem.findMany({ where: { orderId } });
+          if (Array.isArray(lines) && lines.length > 0) {
+            await prisma.conversation.update({ where: { id: conversationId }, data: { flowSubState: null, flowMetadata: null } });
+            ctx.conversation.flowSubState = null;
+            return this.handleOrderCollecting(ctx);
+          }
+        }
+      }
       if (orderId) {
         // The line being configured: the first one with a required step still
         // open (two "3'lü Makarna + İçecek" are two lines, filled in turn),
@@ -1045,11 +1062,25 @@ export class ConversationFlowService {
                   og.group.required &&
                   currentOptions.filter((co: any) => co.groupName === og.group.name).length < (og.group.minSelect || 1),
               );
-              const last = [...currentOptions].reverse().find((co: any) => co.groupName === openGroup?.group.name);
-              if (last) picks = [last.optionName];
+              const inGroup = currentOptions.filter((co: any) => co.groupName === openGroup?.group.name);
+              // "third, same as the first one" → the first pick (EN-454), else the last
+              const ord = sameAgainOrdinal(selectedOption);
+              const chosen = ord && inGroup[ord - 1] ? inGroup[ord - 1] : inGroup[inGroup.length - 1];
+              if (chosen) picks = [chosen.optionName];
             }
+            // The model guesses a pick only when the text could name one: never
+            // for a next-step word ("yes confirm") or gibberish ("asdfgh
+            // pizzaaa kolaaa" became Pepperoni — TR-259, EN-333).
+            const nextStepText =
+              this.isConfirmIntent(deaccentTr(text)) || isOrderDonePhrase(text) || this.isPickupIntent(text) ||
+              this.isDeliveryIntent(text) || this.matchesKeyword(text, CASH_KEYWORDS) || this.matchesKeyword(text, CARD_KEYWORDS);
+            const mayNameOption = (() => {
+              const ws = foldedWords(selectedOption).filter((w) => w.length >= 3);
+              const os = allOptions.flatMap(({ o }) => foldedWords(o.name)).filter((w) => w.length >= 3);
+              return ws.some((w) => os.some((o) => o.startsWith(w.slice(0, 3)) || w.startsWith(o.slice(0, 3))));
+            })();
             if (picks.length === 0 && takeBacks.length === 0 && !typedQuestion && !listReplyTitle && message.kind === 'TEXT' &&
-                !isYouChooseAnswer(selectedOption) && haikuGatewayService.isEnabled()) {
+                !isYouChooseAnswer(selectedOption) && !nextStepText && mayNameOption && haikuGatewayService.isEnabled()) {
               picks = await this.haikuOptionPicks(menuItem, currentOptions, selectedOption);
             }
             let deltaSum = 0;
@@ -1081,6 +1112,17 @@ export class ConversationFlowService {
                 data: {
                   optionsJson: currentOptions,
                   unitPrice: Number(orderItem.unitPrice) + deltaSum,
+                  // "cazip pizza sucuksuz ve mısırsız olsun", "high five özel biber
+                  // olmasın": the kitchen wish rides on the pick (TR-067, TR-324)
+                  ...(() => {
+                    const wish = message.kind === 'TEXT' && !listReplyTitle
+                      ? removalWish(selectedOption, allOptions.map(({ o }) => o.name))
+                      : null;
+                    if (!wish) return {};
+                    const prev = (orderItem as any).notes as string | null;
+                    const add = `Ozel istek: ${wish}`;
+                    return { notes: prev ? (prev.includes(add) ? prev : `${prev}, ${add}`) : add };
+                  })(),
                 },
               });
 
@@ -1473,7 +1515,7 @@ export class ConversationFlowService {
     // "dogru degil" confirmed the order) or a product ("Süper Karışık" is an
     // order line, not 'super'). Same rule as SuperPersonel.
     const typedYes =
-      this.isConfirmIntent(deaccentTr(text)) &&
+      (this.isConfirmIntent(deaccentTr(text)) || this.clauseConfirms(message.text || '')) &&
       !hasNegation(message.text || '') &&
       !this.matchesCancelKeyword(text) &&
       !(await this.confirmTextNamesItem(ctx, message.text || ''));
@@ -1549,6 +1591,18 @@ export class ConversationFlowService {
     if (await this.tryConfiguredOptionSwap(ctx, message.text || '')) return 'ORDER_REVIEW';
     // An optional extra for a line ("add extra cheddar on the acili")
     if (await this.tryOptionalExtraToggle(ctx, message.text || '')) return 'ORDER_REVIEW';
+    // "wait make it 3 pizzas instead", "tam sandviçe çevirin" at the summary:
+    // the only pack line becomes the asked pack (picks kept) — EN-333, TR-286
+    {
+      const draft = await this.getDraftOrder(ctx);
+      const packLines = ((draft?.items ?? []) as any[]).filter((i) => parsePackName(i.menuItemName));
+      // only with a pack word: "bir de içecek ekle" at the summary is a drink, not "+ İçecek"
+      const packWord = /\b(\d\s*(li|lu)|ikili|uclu|dortlu|paket\w*|menu\w*|deal|combo|package|pizzas|sandvic\w*|sandwich\w*)\b/.test(foldTr(message.text || ''));
+      if (draft && packLines.length === 1 && packWord) {
+        const switched = await this.tryPackSwitchDuringOptions(ctx, draft.id, message.text || '', { line: packLines[0], fromSummary: true });
+        if (switched) return switched;
+      }
+    }
 
     // "X iptal" / "kolayi cikar" / "ayrani kaldir" — item-level removal goes to
     // the NLU. REMOVE_KEYWORDS is included because 'cikar' and 'kaldir' used to
@@ -3312,6 +3366,17 @@ export class ConversationFlowService {
           !this.matchesCancelKeyword(text) &&
           (saveVerb === 'yes' || this.saysConfirmWord(text)))
       ) {
+        // The name in the same message ("yes save it as home", "evet ev olarak
+        // kaydet"): saved at once — asking again made the next "cash" the
+        // address name (EN-344).
+        const inline = /\b(?:save it as|save as|call it|name it|as)\s+(?:my\s+|the\s+)?([a-z\u00c0-\u024f]{2,20})\b/i.exec(raw) ||
+          /\b([a-zçğıöşüA-ZÇĞİÖŞÜ]{2,20})\s+olarak\s+kaydet/i.exec(raw);
+        const inlineName = inline?.[1]?.trim();
+        const NAME_MAP: Record<string, string> = { home: 'Ev', house: 'Ev', work: 'İş', office: 'Ofis', ev: 'Ev', is: 'İş', iş: 'İş', ofis: 'Ofis' };
+        if (inlineName && !['it', 'is', 'the', 'my', 'a'].includes(inlineName.toLowerCase())) {
+          const name = NAME_MAP[inlineName.toLocaleLowerCase('tr')] ?? inlineName.charAt(0).toLocaleUpperCase('tr') + inlineName.slice(1);
+          return this.saveAddressAndProceed(ctx, name);
+        }
         // User wants to save — ask for name with buttons
         await prisma.conversation.update({
           where: { id: conversationId },
@@ -4880,13 +4945,18 @@ export class ConversationFlowService {
    * Pack change while its choices are asked (see nlu/pack-switch). Returns the
    * next phase when the line was switched, else null.
    */
-  private async tryPackSwitchDuringOptions(ctx: FlowContext, orderId: string, raw: string): Promise<ConversationPhase | null> {
+  private async tryPackSwitchDuringOptions(
+    ctx: FlowContext,
+    orderId: string,
+    raw: string,
+    opts: { line?: any; fromSummary?: boolean } = {},
+  ): Promise<ConversationPhase | null> {
     try {
       const folded = foldTr(raw);
       if (textHasQuestionSignal(raw) && !/\b(change|switch|degistir\w*|gecelim|gecebilir\w*|make it|cevir\w*)\b/.test(folded)) return null;
-      const target = await this.findLineNeedingOptions(orderId);
+      const target = opts.line ? null : await this.findLineNeedingOptions(orderId);
       const line =
-        target?.orderItem ?? (await prisma.orderItem.findFirst({ where: { orderId }, orderBy: { createdAt: 'desc' } }));
+        opts.line ?? target?.orderItem ?? (await prisma.orderItem.findFirst({ where: { orderId }, orderBy: { createdAt: 'desc' } }));
       if (!line) return null;
       const current = await prisma.menuItem.findUnique({ where: { id: line.menuItemId } });
       if (!current) return null;
@@ -4902,14 +4972,24 @@ export class ConversationFlowService {
       });
       if (!nextItem) return null;
 
-      // Keep the picks the new pack has room for (same group, same option)
+      // Keep the picks the new pack has room for: the same group by its base
+      // name ("Efsane Pizza Seçimi (2x)" = "(3x)"), the same option, or the
+      // same product in the other size ("İtaliano Yarım" → "İtaliano Tam") —
+      // picks were all dropped before (TR-408, TR-413, TR-122, TR-007).
+      const groupBase = (n: string) => foldTr(n).replace(/\s*\(\d+x\)\s*$/, '').trim();
+      const sizeBase = (n: string) => foldTr(n).replace(/\s+(yarim|tam)$/, '').trim();
       const kept: Array<{ groupName: string; optionName: string; priceDelta: number }> = [];
       for (const co of ((line.optionsJson as any[]) || [])) {
-        const og = nextItem.optionGroups.find((g) => g.group.name === co.groupName);
-        const opt = og?.group.options.find((o) => o.name === co.optionName);
+        const og =
+          nextItem.optionGroups.find((g) => g.group.name === co.groupName) ??
+          nextItem.optionGroups.find((g) => groupBase(g.group.name) === groupBase(co.groupName)) ??
+          nextItem.optionGroups.find((g) => g.group.options.some((o) => sizeBase(o.name) === sizeBase(co.optionName)));
+        const opt =
+          og?.group.options.find((o) => o.name === co.optionName) ??
+          og?.group.options.find((o) => sizeBase(o.name) === sizeBase(co.optionName));
         if (!og || !opt) continue;
         const cap = og.group.maxSelect || og.group.minSelect || 1;
-        if (kept.filter((k) => k.groupName === co.groupName).length >= cap) continue;
+        if (kept.filter((k) => k.groupName === og.group.name).length >= cap) continue;
         kept.push({ groupName: og.group.name, optionName: opt.name, priceDelta: Number(opt.priceDelta) });
       }
       // The pack's current (discounted) price, as when the NLU adds it
@@ -4932,13 +5012,28 @@ export class ConversationFlowService {
       logger.info({ conversationId: ctx.conversationId, from: line.menuItemName, to: nextItem.name, kept: kept.length }, 'Pack switched during option step');
       await this.sendText(ctx, `Tamam, paketi *${nextItem.name}* olarak degistirdim.`);
 
-      if (await this.resendOptionSelectionList(ctx)) return 'ORDER_COLLECTING';
+      if (opts.fromSummary) {
+        // From the summary: the steps the new pack still needs are asked
+        const still = await this.findLineNeedingOptions(orderId);
+        if (still?.missing) {
+          await prisma.conversation.update({ where: { id: ctx.conversationId }, data: { flowSubState: 'OPTION_SELECTION' } });
+          ctx.conversation.flowSubState = 'OPTION_SELECTION';
+          ctx.conversation.activeOrderId = orderId;
+          await inboxService.updateConversationPhase(ctx.tenantId, ctx.conversationId, 'ORDER_COLLECTING', orderId);
+          await this.resendOptionSelectionList(ctx);
+          return 'ORDER_COLLECTING';
+        }
+      } else if (await this.resendOptionSelectionList(ctx)) return 'ORDER_COLLECTING';
       await prisma.conversation.update({ where: { id: ctx.conversationId }, data: { flowSubState: null, flowMetadata: null } });
       ctx.conversation.flowSubState = null;
-      const order = await orderService.getOrder(ctx.tenantId, orderId);
-      if (!order) return 'ORDER_COLLECTING';
-      await inboxService.updateConversationPhase(ctx.tenantId, ctx.conversationId, 'ORDER_REVIEW', orderId);
-      await this.sendOrderConfirmButtons(ctx, this.buildOrderSummary(order));
+      // The line is already changed: from here on never fall back to the NLU
+      try {
+        const order = await prisma.order.findFirst({ where: { id: orderId, tenantId: ctx.tenantId }, include: { items: true } });
+        await inboxService.updateConversationPhase(ctx.tenantId, ctx.conversationId, 'ORDER_REVIEW', orderId);
+        if (order) await this.sendOrderConfirmButtons(ctx, this.buildOrderSummary(order));
+      } catch (err) {
+        logger.warn({ err, conversationId: ctx.conversationId }, 'Pack switched; summary could not be sent');
+      }
       return 'ORDER_REVIEW';
     } catch (err) {
       logger.warn({ err, conversationId: ctx.conversationId }, 'Pack switch failed');
@@ -6276,6 +6371,28 @@ export class ConversationFlowService {
    * "iyi" (good), "guzel" (nice) that appear in food notes/instructions
    * like "tuzu az olsun" (let the salt be low).
    */
+  /**
+   * A yes in one clause of a longer message ("We are back, sorry, so slow.
+   * Please confirm the order dear.", "wonderful, please confirm it", "mum
+   * says yes confirm", "ok. they confirm the order" — sınıflama 28.11 F).
+   * Never with a condition / delay / -sız wish anywhere in the message (same
+   * guard words as isConfirmIntent) or a question; the caller rules out a no
+   * word, a cancel word and a product name.
+   */
+  private clauseConfirms(raw: string): boolean {
+    if (!raw || raw.includes('?')) return false;
+    const all = foldedWords(raw);
+    if (all.some((w) => ['without', 'except', 'haric', 'never', 'first', 'after', 'later', 'minute', 'dakika', 'sonra', 'once', 'bekle', 'wait', 'dont', 'ama', 'but', 'if', 'eger', 'not'].includes(w))) {
+      return false;
+    }
+    const SAYERS = new Set(['mum', 'mom', 'dad', 'says', 'said', 'they', 'he', 'she', 'wife', 'husband', 'friend', 'agree', 'agrees', 'annem', 'babam', 'esim', 'diyor', 'dedi']);
+    return raw
+      .split(/[.,!;:]+/)
+      .map((c) => foldedWords(c).filter((w) => !SAYERS.has(w)).join(' '))
+      .filter(Boolean)
+      .some((c) => this.isConfirmIntent(c));
+  }
+
   private isConfirmIntent(text: string): boolean {
     // Punctuation / emoji are not words: "Onaylıyorum." and "onaylıyorum ✅" are a yes.
     const words = text.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
@@ -6290,7 +6407,7 @@ export class ConversationFlowService {
     if (
       words.some((w) => ['without', 'except', 'haric', 'never', 'first', 'after', 'later', 'minute', 'dakika', 'sonra', 'once', 'önce', 'bekle', 'wait', 'dont', 'ama', 'but'].includes(w)) ||
       // "soğansız olsun onaylıyorum": a kitchen wish rides on the yes
-      words.some((w) => w.length > 4 && /(siz|suz|sız|süz)$/.test(w) && !/^(mis|mus|mıs|müs)/.test(w))
+      words.some((w) => w.length > 4 && /(siz|suz|sız|süz)$/.test(w) && !/^(misiniz|musunuz|mısınız|müsünüz|misin|musun)$/.test(w))
     ) {
       return false;
     }

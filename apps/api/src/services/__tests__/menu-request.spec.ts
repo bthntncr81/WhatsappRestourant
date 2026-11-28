@@ -1810,3 +1810,89 @@ test('review 28.11 reset: "reset the address …", "start over with the drinks? 
     resetAll();
   }
 });
+
+test('sınıflama 28.11 B: a pack switch keeps the picks across "(2x)/(3x)" groups and Yarım → Tam; also from the summary', async () => {
+  const s = setupFlow({ phase: 'ORDER_REVIEW', order: draftOrder({ items: [] }) });
+  const g = (n: number, names: string[]) => ({ group: { name: `Sandviç Seçimi (${n}x)`, required: true, minSelect: n, maxSelect: n, options: names.map((name) => ({ name, priceDelta: 0 })) } });
+  const items: Record<string, any> = {
+    'mi-y2': { id: 'mi-y2', versionId: 'v1', name: "2'li Yarım Sandviç", basePrice: 500, optionGroups: [g(2, ['İtaliano Yarım', 'Salamanca Yarım'])] },
+    'mi-t2': { id: 'mi-t2', versionId: 'v1', name: "2'li Tam Sandviç", basePrice: 800, optionGroups: [g(2, ['İtaliano Tam', 'Salamanca Tam'])] },
+  };
+  let line: any = { id: 'oi1', menuItemId: 'mi-y2', menuItemName: "2'li Yarım Sandviç", qty: 1, unitPrice: 500, notes: null,
+    optionsJson: [{ groupName: 'Sandviç Seçimi (2x)', optionName: 'İtaliano Yarım', priceDelta: 0 }, { groupName: 'Sandviç Seçimi (2x)', optionName: 'Salamanca Yarım', priceDelta: 0 }] };
+  s.order.items = [line];
+  const updates: any[] = [];
+  fake.__handlers.orderItem = {
+    findMany: async () => [line],
+    findFirst: async () => line,
+    update: async (a: any) => (updates.push(a), (line = { ...line, ...a.data })),
+  };
+  fake.__handlers.menuItem = {
+    findUnique: async (a: any) => items[a.where.id] ?? null,
+    findMany: async () => Object.values(items).map((i) => ({ id: i.id, name: i.name, basePrice: i.basePrice })),
+  };
+  await send('yok yarım küçük kalır tam sandviçe çevirin');
+  const sw = updates.find((u) => u.data.menuItemId === 'mi-t2');
+  assert.ok(sw, bodies(s.sent));
+  assert.deepEqual(sw.data.optionsJson.map((o: any) => o.optionName), ['İtaliano Tam', 'Salamanca Tam']);
+  assert.equal(s.nluCalls.length, 0, bodies(s.sent));
+});
+
+test('sınıflama 28.11 F: a yes in one clause confirms; conditions anywhere do not', async () => {
+  for (const text of ['We are back, sorry, so slow. Please confirm the order dear.', 'wonderful, please confirm it', 'mum says yes confirm', 'ok. they confirm the order']) {
+    const s = setupFlow({ phase: 'ORDER_REVIEW' });
+    stub(upsellService, 'getSuggestion', async () => null);
+    await send(text);
+    assert.ok(s.sent.some(hasButton('delivery_type_pickup')), `${text}: ${bodies(s.sent)}`);
+    resetAll();
+  }
+  for (const text of ['sorry, please confirm it after I check the address', 'ok. confirm it but without drinks']) {
+    const s = setupFlow({ phase: 'ORDER_REVIEW' });
+    await send(text);
+    assert.ok(!s.sent.some(hasButton('delivery_type_pickup')), `${text}: ${bodies(s.sent)}`);
+    resetAll();
+  }
+});
+
+test('sınıflama 28.11 F: the delivery type said while ordering is applied, never asked again; a question is no statement', async () => {
+  const s = setupFlow({
+    phase: 'ORDER_REVIEW',
+    messageFindMany: (a: any) => (a?.where?.direction === 'IN' ? [{ text: '2 pesto. deliver.', payloadJson: null }] : []),
+  });
+  stub(upsellService, 'getSuggestion', async () => null);
+  await send('yes confirm');
+  assert.ok(!s.sent.some(hasButton('delivery_type_pickup')), bodies(s.sent));
+  assert.equal(s.order.deliveryType, 'DELIVERY');
+  resetAll();
+  const s2 = setupFlow({
+    phase: 'ORDER_REVIEW',
+    messageFindMany: (a: any) => (a?.where?.direction === 'IN' ? [{ text: 'paket servis var mı?', payloadJson: null }] : []),
+  });
+  stub(upsellService, 'getSuggestion', async () => null);
+  await send('evet onaylıyorum');
+  assert.ok(s2.sent.some(hasButton('delivery_type_pickup')), bodies(s2.sent));
+});
+
+test('sınıflama 28.11 F: payment-step switch to pickup writes the payment phase (then "nakit" works)', async () => {
+  const s = setupFlow({ phase: 'PAYMENT_METHOD_SELECTION', order: draftOrder({ deliveryType: 'DELIVERY' }) });
+  await send('yok ya gel al yapalım teslimatı değiştirin');
+  assert.equal(s.order.deliveryType, 'PICKUP', bodies(s.sent));
+  assert.equal(s.conv.phase, 'PAYMENT_METHOD_SELECTION', bodies(s.sent));
+});
+
+test('sınıflama 28.11 F: an upsell answered with "PAKET OLSUN" / a pin goes to the delivery step', async () => {
+  const s = setupFlow({ phase: 'ORDER_REVIEW', conv: { ...UPSELL_CONV } });
+  await send('PAKET OLSUN');
+  assert.ok(!said(s.sent, /sepete eklendi/), bodies(s.sent));
+  assert.equal(s.order.deliveryType, 'DELIVERY', bodies(s.sent));
+});
+
+test('sınıflama 28.11 C: an option step whose packs are all complete is over — no "Önce paketteki seçimi tamamlayalım" loop', async () => {
+  const s = setupFlow({ phase: 'ORDER_COLLECTING', conv: { flowSubState: 'OPTION_SELECTION' } });
+  const done = { id: 'oi1', menuItemId: 'mi-burger', qty: 1, unitPrice: 380, optionsJson: [{ groupName: 'Servis', optionName: 'Menü', priceDelta: 80 }, { groupName: 'İçecek', optionName: 'Kola', priceDelta: 0 }] };
+  burgerOptionStep();
+  fake.__handlers.orderItem = { ...fake.__handlers.orderItem, findMany: async () => [done], findFirst: async () => done };
+  await send('tamam');
+  assert.ok(!said(s.sent, /Önce paketteki seçimi tamamlayalım/), bodies(s.sent));
+  assert.equal(s.conv.flowSubState, null);
+});
