@@ -504,6 +504,13 @@ test('UPSELL_OFFERED: English "yes add it" accepts', async () => {
   assert.ok(said(s.sent, /Kola sepete eklendi/), bodies(s.sent));
 });
 
+test('UPSELL_OFFERED: "YES CONFIRM" confirms the order, it does not add the offered item', async () => {
+  const s = setupFlow({ phase: 'ORDER_REVIEW', conv: { ...UPSELL_CONV } });
+  await send('YES CONFIRM');
+  assert.ok(!said(s.sent, /sepete eklendi/), bodies(s.sent));
+  assert.ok(s.sent.some(hasButton('delivery_type_pickup')), bodies(s.sent));
+});
+
 test('UPSELL_OFFERED: an answer that is neither yes nor no never locks the order — "pick up" goes on to Gel Al', async () => {
   const s = setupFlow({ phase: 'ORDER_REVIEW', conv: { ...UPSELL_CONV } });
   await send('pick up');

@@ -92,3 +92,9 @@ export function parseOptionPicks(text: string, options: OpenOption[]): string[] 
     .sort((a, b) => a.at - b.at)
     .flatMap((h) => new Array(h.count).fill(h.name));
 }
+
+/** "aynısı", "aynısından olsun", "o da aynı", "the same", "same again": repeat the previous pick. */
+export function isSameAgainAnswer(text: string): boolean {
+  const ws = tokens(text);
+  return ws.some((w) => w.startsWith('ayni')) || /\bsame\b/.test(foldTr(text));
+}

@@ -68,7 +68,7 @@ type MenuItemWithGroups = Prisma.MenuItemGetPayload<{
 }>;
 import { WHATSAPP_KVKK_MESSAGE, WHATSAPP_KVKK_ACCEPTED, WHATSAPP_MARKETING_ASK, WHATSAPP_MARKETING_ACCEPTED, WHATSAPP_MARKETING_DECLINED } from './legal-texts';
 import { createLogger } from '../logger';
-import { parseOptionPicks } from './nlu/option-answer';
+import { parseOptionPicks, isSameAgainAnswer } from './nlu/option-answer';
 import { haikuGatewayService } from './ai/haiku-gateway.service';
 import {
   WhatsAppWebhookPayload,
@@ -930,6 +930,16 @@ export class ConversationFlowService {
             if (picks.length === 0 && !listReplyTitle && message.kind === 'TEXT') {
               picks = parseOptionPicks(selectedOption, allOptions.map(({ o }) => ({ name: o.name })));
             }
+            // "aynısından olsun" / "the same": the last pick of the open group again
+            if (picks.length === 0 && !listReplyTitle && message.kind === 'TEXT' && isSameAgainAnswer(selectedOption)) {
+              const openGroup = menuItem.optionGroups.find(
+                (og) =>
+                  og.group.required &&
+                  currentOptions.filter((co: any) => co.groupName === og.group.name).length < (og.group.minSelect || 1),
+              );
+              const last = [...currentOptions].reverse().find((co: any) => co.groupName === openGroup?.group.name);
+              if (last) picks = [last.optionName];
+            }
             if (picks.length === 0 && !listReplyTitle && message.kind === 'TEXT' && haikuGatewayService.isEnabled()) {
               picks = await this.haikuOptionPicks(menuItem, currentOptions, selectedOption);
             }
@@ -1625,9 +1635,14 @@ export class ConversationFlowService {
       : this.matchesKeyword(text, ['hayir', 'istemiyorum', 'yok', 'gecen', 'kalsin', 'skip', 'no thanks', 'not now', 'pass']) ||
         hasNegation(raw) ||
         hasNegatedAddVerb(raw);
+    // "yes confirm" / "evet onaylıyorum" answers the ORDER, not the offer:
+    // it added the offered item (28.11 copy-env run). Only a plain yes / add.
+    const confirmsOrder = this.matchesKeyword(text, ['confirm', 'onay']);
     const accepted = buttonId
       ? buttonId === 'upsell_accept'
-      : !rejected && this.matchesKeyword(text, ['ekle', 'evet', 'tamam', 'olsun', 'yes', 'add', 'sure', 'okay', 'ok', 'yep', 'yeah']);
+      : !rejected &&
+        (this.matchesKeyword(text, ['ekle', 'add']) ||
+          (!confirmsOrder && this.matchesKeyword(text, ['evet', 'tamam', 'olsun', 'yes', 'sure', 'okay', 'ok', 'yep', 'yeah'])));
 
     if (accepted && upsellMeta.upsellItemId) {
       // Add upsell item to order
@@ -1862,6 +1877,13 @@ export class ConversationFlowService {
       }
     }
 
+    // A pin sent at this step can only mean Paket Servis (28.11: the pin got
+    // "Gel Al veya Paket Servis seçin" and was lost).
+    if (message.kind === 'LOCATION' && payload.location?.latitude && payload.location?.longitude) {
+      await prisma.order.update({ where: { id: order.id }, data: { deliveryType: 'DELIVERY' } });
+      return this.processLocationPin(ctx);
+    }
+
     const isDelivery = buttonId === 'delivery_type_delivery' || this.isDeliveryIntent(choiceText);
     if (isDelivery) {
       // Paket Servis selected
@@ -1911,7 +1933,7 @@ export class ConversationFlowService {
   private isDeliveryIntent(text: string): boolean {
     const deliveryKeywords = ['paket', 'adrese', 'eve', 'teslimat', 'getirin', 'gonderin', 'kurye',
       // English
-      'deliver', 'bring', 'send it', 'to my'];
+      'deliver', 'dlvry', 'dlv', 'bring', 'send it', 'to my'];
     return deliveryKeywords.some((kw) => text.includes(kw));
   }
 
@@ -2993,7 +3015,8 @@ export class ConversationFlowService {
         buttonId === 'save_address_no' ||
         this.matchesCancelKeyword(text) ||
         this.matchesKeyword(text, EDIT_KEYWORDS) ||
-        saveVerb === 'no'
+        saveVerb === 'no' ||
+        hasNegation(raw)
       ) {
         // "hayir" or cancel — skip saving, go to payment
         await prisma.conversation.update({

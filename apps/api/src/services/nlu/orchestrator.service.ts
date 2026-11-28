@@ -1394,11 +1394,18 @@ KURALLAR:
       return { totalDelta, resolvedOptions };
     }
 
+    const perGroup = new Map<string, number>();
     for (const selection of item.optionSelections) {
       const group = groups.find(
         (g) => g.name.toLowerCase() === selection.groupName.toLowerCase()
       );
       if (group) {
+        // Never more picks than the group allows (a 2'li got 4 pizzas: the
+        // model repeated choices already on the line, 28.11 copy-env run).
+        const cap = (group as any).maxSelect || (group as any).minSelect || (group.type === 'SINGLE' ? 1 : 0);
+        const used = perGroup.get(group.name) ?? 0;
+        if (cap > 0 && used >= cap) continue;
+        perGroup.set(group.name, used + 1);
         const option = group.options.find(
           (o) => o.name.toLowerCase() === selection.optionName.toLowerCase()
         );

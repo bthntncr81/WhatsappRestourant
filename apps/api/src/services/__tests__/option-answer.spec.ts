@@ -248,3 +248,26 @@ test('English "that\'s it / thats all / nothing else" end the ordering like "bu 
   for (const t of ['THATS IT', "that's all thanks", 'nothing else', 'ok thats it', 'bu kadar']) assert.ok(isOrderDonePhrase(t), t);
   assert.ok(!isOrderDonePhrase('thats it for the pizza, now drinks'));
 });
+
+test('flow OPTION_SELECTION: "eşim aynısından olsun diyor" repeats the previous pick of the open step', async () => {
+  const f = setupOptionFlow();
+  await send('kremalı mantarlı');
+  await send('eşim aynısından olsun diyor');
+  assert.deepEqual(f.line.optionsJson.map((o: any) => o.optionName), ['Kremalı Mantarlı', 'Kremalı Mantarlı']);
+});
+
+test('createDraftOrder: never more picks than the group allows (2\'li got 4 pizzas)', async () => {
+  const { nluOrchestratorService } = await import('../nlu/orchestrator.service');
+  let created: any = null;
+  fake.__handlers.order = { create: async (a: any) => (created = a.data, { id: 'o9', ...a.data, items: a.data.items.create }) };
+  const groups = new Map<string, any>([['b2', [{ id: 'g', name: 'Gurme Pizza Seçimi (2x)', type: 'MULTI', required: true, minSelect: 2, maxSelect: 2, options: [
+    { id: 'p', name: 'Pepperoni', priceDelta: 0, isDefault: false }, { id: 'a', name: 'Akdeniz', priceDelta: 0, isDefault: false }] }]]]);
+  const sel = ['Pepperoni', 'Akdeniz', 'Pepperoni', 'Akdeniz'].map((optionName) => ({ groupName: 'Gurme Pizza Seçimi (2x)', optionName }));
+  await nluOrchestratorService.createDraftOrder(
+    't1', 'c1',
+    { items: [{ menuItemId: 'b2', qty: 1, action: 'add', optionSelections: sel, extras: [], notes: null, itemConfidence: 0.9 }], missingFields: [], clarificationQuestion: null, confidence: 0.9, orderNotes: null },
+    [{ menuItemId: 'b2', name: "2'li Gurme Pizza", basePrice: 949 }],
+    groups as any,
+  );
+  assert.deepEqual(created.items.create[0].optionsJson.map((o: any) => o.optionName), ['Pepperoni', 'Akdeniz']);
+});
