@@ -14,7 +14,7 @@ Paket satırının POS'ta kabul edilip edilmediği (paket kimliği ürün uçund
 import json, re, sys
 
 menu = {m['ad']: m for m in json.load(open(sys.argv[1], encoding='utf-8'))}
-OZET = re.compile(r'(?:Ara Toplam|Genel Toplam|Toplam|Yeni toplam|Subtotal|Grand total|Grand Total|Total|New total)\s*:\s*\*?\s*([\d.,]+)\s*TL')
+OZET = re.compile(r'(?:Ara Toplam|Genel Toplam|Toplam|Yeni toplam|Güncel toplam|Sipariş tutarı|Subtotal|Grand total|Grand Total|Total|New total|Current total|Order amount)\s*:\s*\*?\s*([\d.,]+)\s*TL')
 
 
 def sayi(s):

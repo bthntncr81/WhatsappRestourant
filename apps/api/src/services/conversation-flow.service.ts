@@ -1983,7 +1983,8 @@ export class ConversationFlowService {
           data: { totalPrice: newTotal },
         });
 
-        await this.sendText(ctx, `${upsellMeta.upsellItemName} sepete eklendi!`);
+        // The new total is said (28.11: a confirmed order must never carry a total the customer did not hear)
+        await this.sendText(ctx, `${upsellMeta.upsellItemName} sepete eklendi!\nGüncel toplam: ${newTotal.toFixed(2)} TL`);
 
         // Log upsell event
         await upsellService.logEvent(
@@ -2968,6 +2969,7 @@ export class ConversationFlowService {
       ctx,
       `*Siparişiniz alındı!*\n\n` +
       `Sipariş No: #${pendingOrder.orderNumber || 0}\n` +
+      `Sipariş tutarı: ${Number(pendingOrder.totalPrice).toFixed(2)} TL\n` +
       `Ödeme: ${locationText}\n` +
       `Restoran onayınız bekleniyor...`,
     );
@@ -3000,6 +3002,7 @@ export class ConversationFlowService {
       ctx,
       `*Siparişiniz alındı!*\n\n` +
       `Sipariş No: #${pendingOrder.orderNumber || 0}\n` +
+      `Sipariş tutarı: ${Number(pendingOrder.totalPrice).toFixed(2)} TL\n` +
       `Ödeme: ${locationText}\n` +
       `Restoran onayınız bekleniyor...`,
     );

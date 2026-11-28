@@ -448,3 +448,11 @@ test('order status notices: the old rows still match the "not a question" filter
     });
   }
 });
+
+test('totals said after an upsell and on the placed order read in English', () => {
+  assert.equal(toEnglish('Kola sepete eklendi!\nGüncel toplam: 1140.00 TL'), 'Kola added to your cart!\nCurrent total: 1140.00 TL');
+  assert.equal(
+    toEnglish('*Siparişiniz alındı!*\n\nSipariş No: #12\nSipariş tutarı: 640.00 TL\nÖdeme: Kapıda nakit\nRestoran onayınız bekleniyor...').split('\n').slice(2, 4).join('|'),
+    'Order no: #12|Order amount: 640.00 TL',
+  );
+});

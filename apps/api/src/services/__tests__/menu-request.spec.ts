@@ -1668,6 +1668,12 @@ test('G5 UPSELL_OFFERED: "PAKET OLSUN" / "Paket servis olsun lütfen" answer the
   assert.ok(said(s.sent, /Kola sepete eklendi/), bodies(s.sent));
 });
 
+test('UPSELL accepted: the new total is said with the item (28.11: confirmed total must have been heard)', async () => {
+  const s = setupFlow({ phase: 'ORDER_REVIEW', conv: { ...UPSELL_CONV } });
+  await send('evet ekle');
+  assert.ok(said(s.sent, /Kola sepete eklendi!\nGüncel toplam: \d+\.\d{2} TL/), bodies(s.sent));
+});
+
 test('G6 ORDER_REVIEW: "add extra cheddar on the acili" adds the optional extra (+60) to that line, no NLU', async () => {
   const lines = [
     { id: 'oi-a', menuItemId: 'mi-acili', menuItemName: 'Acılı', qty: 1, unitPrice: 500, optionsJson: null, extrasJson: null, notes: null },
