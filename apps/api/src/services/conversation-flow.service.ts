@@ -19,6 +19,7 @@ import {
   isExplicitConsentReply,
   isExplicitMidFlowEdit,
   isExplicitRefusalReply,
+  isHumanRequest,
   hasNegatedAddVerb,
   isLocationRefusal,
   hasAddressEvidence,
@@ -68,6 +69,8 @@ type MenuItemWithGroups = Prisma.MenuItemGetPayload<{
 }>;
 import { WHATSAPP_KVKK_MESSAGE, WHATSAPP_KVKK_ACCEPTED, WHATSAPP_MARKETING_ASK, WHATSAPP_MARKETING_ACCEPTED, WHATSAPP_MARKETING_DECLINED } from './legal-texts';
 import { createLogger } from '../logger';
+import { whatsappConfigService } from './whatsapp-config.service';
+import { whatsappProviderService } from './whatsapp-provider.service';
 import { parseOptionPicks, parseOptionEdit, isSameAgainAnswer, isQuestionNotPick, isYouChooseAnswer } from './nlu/option-answer';
 import { haikuGatewayService } from './ai/haiku-gateway.service';
 import {
@@ -403,6 +406,13 @@ export class ConversationFlowService {
           // after the notice. Consent stays open: the next reply accepts it.
           if (this.isBareGreetingOrEmpty(ctx.message.text || '')) return;
         }
+      }
+
+      // A request for a person (owner decision 28.11: hand over AND keep
+      // taking the order — the bot is not silenced, staff are told).
+      if (message.kind === 'TEXT' && message.text && isHumanRequest(message.text)) {
+        await this.handleHumanRequest(ctx, message.text);
+        return;
       }
 
       // Menu request — answered in EVERY phase, before a phase handler can take
@@ -2407,53 +2417,36 @@ export class ConversationFlowService {
     const text = normalizeTr(message.text || '');
 
     // If customer tries to cancel — check order status first
-    // If customer tries to cancel — check order status first
-    // (Unchanged live behaviour while activeOrderId is set. NOTE, independent
-    // review 28.11: this cancel has no refund / POS / restaurant notice.)
-    if (text && this.isFullCancelIntent(text)) {
+    // Customer cancels a placed order from the chat (owner decision 28.11):
+    // still waiting for the restaurant AND not yet sent to the POS → the
+    // panel's reject path (refund for a card payment + customer notice);
+    // already at the POS or being prepared → never from here, call the
+    // restaurant. It used to set CANCELLED directly (no refund, no POS).
+    // The payment step clears activeOrderId, so the order is also found by
+    // conversation.
+    if (text && (this.isFullCancelIntent(text) || (await this.isWholeOrderCancel(ctx, message.text || '')))) {
       const order = conversation.activeOrderId
-        ? await prisma.order.findFirst({
-            where: { id: conversation.activeOrderId, tenantId },
-          })
-        : null;
-
-      if (order) {
-        const cancelableStatuses = ['PENDING_CONFIRMATION'];
-        if (cancelableStatuses.includes(order.status)) {
-          // Order is still waiting for restaurant — allow cancel
-          await prisma.order.update({
-            where: { id: order.id },
-            data: { status: 'CANCELLED' },
+        ? await prisma.order.findFirst({ where: { id: conversation.activeOrderId, tenantId } })
+        : await prisma.order.findFirst({
+            where: { tenantId, conversationId, status: { notIn: ['DRAFT', 'CANCELLED'] } },
+            orderBy: { createdAt: 'desc' },
           });
-          await inboxService.updateConversationPhase(tenantId, conversationId, 'IDLE', null);
-          await this.sendText(ctx, 'Siparisiniz iptal edildi.\nYeni siparis icin istediginiz urunleri yazabilirsiniz.');
-          return 'IDLE';
-        } else {
-          // Order already confirmed/preparing — block cancel
-          await this.sendText(
-            ctx,
-            'Siparisiniz hazirlaniyor. Bu asamada iptal yapilamaz.\nYardim icin *"destek"* yazabilirsiniz.',
-          );
-          return 'ORDER_CONFIRMED';
+      if (order && order.status !== 'DRAFT' && order.status !== 'CANCELLED') {
+        if (order.status === 'PENDING_CONFIRMATION' && !order.externalOrderId) {
+          try {
+            await orderService.rejectOrder(tenantId, order.id, 'Musteri sohbetten iptal etti', { byCustomer: true });
+            await inboxService.updateConversationPhase(tenantId, conversationId, 'IDLE', null);
+            return 'IDLE';
+          } catch (error) {
+            logger.warn({ error, tenantId, orderId: order.id }, 'Customer cancel via reject path failed');
+          }
         }
-      }
-    }
-
-    // The payment step clears activeOrderId, so the branch above never sees a
-    // just-placed order. That order is NOT cancelled from here (no refund /
-    // POS / restaurant notice) — the customer is told the truth instead of
-    // the free-text layer pretending to cancel it (28.11 run, review).
-    if (
-      text &&
-      !conversation.activeOrderId &&
-      (this.isFullCancelIntent(text) || (await this.isWholeOrderCancel(ctx, message.text || '')))
-    ) {
-      const placed = await prisma.order.findFirst({
-        where: { tenantId, conversationId, status: { notIn: ['DRAFT', 'CANCELLED'] } },
-        orderBy: { createdAt: 'desc' },
-      });
-      if (placed) {
-        await this.sendText(ctx, 'Siparisiniz restorana iletildi; buradan iptal edemiyorum. Iptal icin lutfen restoranimizi arayin.');
+        await this.sendText(
+          ctx,
+          order.status === 'PENDING_CONFIRMATION'
+            ? 'Siparisiniz restorana iletildi; buradan iptal edemiyorum. Iptal icin lutfen restoranimizi arayin.'
+            : 'Siparisiniz hazirlaniyor; bu asamada buradan iptal edilemiyor. Iptal icin lutfen restoranimizi arayin.',
+        );
         return 'ORDER_CONFIRMED';
       }
     }
@@ -5763,6 +5756,50 @@ export class ConversationFlowService {
     if (this.matchesKeyword(text, CONFIRM_KEYWORDS)) return true;
     const ws = deaccentTr(text).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
     return ws.some((w) => CONFIRM_WORDS_EN.includes(w));
+  }
+
+  /** Marker of a customer's request for a person (staff-visible SYSTEM message, never sent to WhatsApp). */
+  static readonly HUMAN_REQUEST_MARKER = '[insan-istegi]';
+
+  /**
+   * The customer asked for a person: a staff-visible SYSTEM note in the
+   * conversation (the panel inbox shows it), a WhatsApp notice to the
+   * tenant's order-notify phones when configured, and a truthful reply.
+   * The bot stays on — the order can go on (owner decision 28.11). At most
+   * one staff notice per 30 minutes per conversation.
+   */
+  private async handleHumanRequest(ctx: FlowContext, raw: string): Promise<void> {
+    const { tenantId, conversationId, conversation } = ctx;
+    const since = new Date(Date.now() - 30 * 60 * 1000);
+    const recent = await prisma.message.findFirst({
+      where: { tenantId, conversationId, kind: 'SYSTEM', text: { startsWith: ConversationFlowService.HUMAN_REQUEST_MARKER }, createdAt: { gt: since } },
+      select: { id: true },
+    });
+    if (!recent) {
+      const note = `${ConversationFlowService.HUMAN_REQUEST_MARKER} Musteri yetkiliyle gorusmek istiyor: «${raw.slice(0, 300)}»`;
+      await prisma.message.create({ data: { tenantId, conversationId, direction: 'OUT', kind: 'SYSTEM', text: note } });
+      try {
+        const tenant = await prisma.tenant.findUnique({ where: { id: tenantId }, select: { orderNotifyPhones: true } });
+        const phones = tenant?.orderNotifyPhones ?? [];
+        const waConfig = phones.length ? await whatsappConfigService.getDecryptedConfig(tenantId) : null;
+        if (waConfig) {
+          const who = conversation.customerName || conversation.customerPhone;
+          const text = `*MUSTERI YETKILI ISTIYOR*\n\nMusteri: ${who}\nTelefon: ${conversation.customerPhone}\nMesaj: ${raw.slice(0, 300)}`;
+          for (const phone of phones) {
+            await whatsappProviderService
+              .sendTextWithConfig(phone, text, { phoneNumberId: waConfig.phoneNumberId, accessToken: waConfig.accessToken })
+              .catch((error: unknown) => logger.warn({ error, tenantId }, 'Human request staff notice failed'));
+          }
+        }
+      } catch (error) {
+        logger.warn({ error, tenantId, conversationId }, 'Human request staff notice failed');
+      }
+      logger.info({ tenantId, conversationId }, 'Customer asked for a person — staff notified, bot continues');
+    }
+    await this.sendText(
+      ctx,
+      'Talebinizi restoran ekibimize ilettim. Bu arada siparisinizle ilgilenmeye devam edebilirim; ne yapmak istersiniz?',
+    );
   }
 
   private matchesKeyword(text: string, keywords: string[]): boolean {

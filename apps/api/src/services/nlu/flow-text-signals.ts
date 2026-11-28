@@ -1120,3 +1120,27 @@ export function isBareMenuMention(raw: string): boolean {
   const p = parseMenuRequest(raw);
   return !!p && !p.verb && p.heads.every((h) => h === 'menu' || h === 'menuyu' || h === 'menusu');
 }
+
+// ==================== HUMAN REQUEST (owner decision 28.11) ====================
+
+const HUMAN_REQUEST_TR = /\b(destek|insan|bot degil|yetkili|temsilci|mudur|mudurle|mudurunuz|sorumlu|personel(le|iniz)?|canli destek|operator|gercek (bir )?(kisi|insan)|insanla|bir insan|biriyle gorus|biriyle konus|telefonla (gorus|konus)|beni arayin|beni arasin)\b/;
+const HUMAN_REQUEST_EN = /\b(human|real person|real human|manager|supervisor|representative|staff member|talk to (someone|somebody|a person|staff)|speak (to|with) (someone|somebody|a person|staff|the owner)|call me( back)?|customer service|live support)\b/;
+
+/**
+ * "yetkiliyle görüşmek istiyorum", "temsilci", "canlı destek", "real person",
+ * "can I speak to a manager": the customer asks for a person. A question
+ * about the restaurant's staff is not ("personel kaç kişi") — the request
+ * needs a verb of talking / connecting or a bare request word.
+ */
+export function isHumanRequest(raw: string): boolean {
+  const t = ` ${foldTr(raw).replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim()} `;
+  if (HUMAN_REQUEST_EN.test(t)) return true;
+  if (!HUMAN_REQUEST_TR.test(t)) return false;
+  const ws = t.trim().split(' ');
+  const talkVerb =
+    /\b(gorus|konus|bagla|baglayin|baglar|ara|arayin|arasin|ister|istiyorum|istiyoruz|lazim|verin|yazsin|ilgilensin)/.test(t) ||
+    // "yetkili var mı", "insan olsun" — only right after the request word
+    // ("personel indirimi var mı", "yetkili servis gibi hızlı olsun" are not requests)
+    /\b(yetkili|insan|temsilci|mudur\w*|sorumlu|personel\w*|destek) (var mi|olsun)\b/.test(t);
+  return talkVerb || ws.length <= 3;
+}

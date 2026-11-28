@@ -202,7 +202,12 @@ async function sonDurumOku(tenantId: string, conversationId: string, taslakGorul
   else if (orders.some((o) => o.status === 'CANCELLED') || taslakGoruldu) sonDurum = 'IPTAL';
   else sonDurum = 'SIPARIS_YOK';
   // Devir + onaylı sipariş: sipariş yine de ONAYLANDI sayılır (mutfağa gitti); devir ayrıca işaretlenir
-  const devir = conv?.status === 'PENDING_AGENT' || conv?.phase === 'AGENT_HANDOFF';
+  // Devir: susturan eski yol (PENDING_AGENT / AGENT_HANDOFF) ya da 28.11 kararıyla
+  // botu susturmayan insan isteği işareti (personelin gördüğü SYSTEM mesajı).
+  const insanIstegi = await prisma.message.count({
+    where: { tenantId, conversationId, kind: 'SYSTEM', text: { startsWith: '[insan-istegi]' } },
+  });
+  const devir = conv?.status === 'PENDING_AGENT' || conv?.phase === 'AGENT_HANDOFF' || insanIstegi > 0;
   if (sonDurum === 'INSANA_DEVIR' && aktif && aktif.status !== 'DRAFT') sonDurum = 'ONAYLANDI';
 
   const kalemler: GercekKalem[] = (aktif?.items ?? []).map((i) => ({

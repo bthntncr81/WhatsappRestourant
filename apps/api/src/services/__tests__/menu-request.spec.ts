@@ -507,15 +507,30 @@ test('ORDER_REVIEW: "gel al" at the summary confirms and chooses Gel Al at once'
   assert.equal(s.order.deliveryType, 'PICKUP', bodies(s.sent));
 });
 
-test('ORDER_CONFIRMED: a placed order (activeOrderId cleared) is NOT cancelled from chat — the customer is told to call', async () => {
+test('ORDER_CONFIRMED (owner decision 28.11): a placed order not yet at the POS is cancelled through the reject path (refund + notice), even with activeOrderId cleared', async () => {
   const s = setupFlow({ phase: 'ORDER_CONFIRMED', order: null, conv: { activeOrderId: null } });
-  const placed: any = { id: 'o7', status: 'PENDING_CONFIRMATION', items: [] };
+  const placed: any = { id: 'o7', tenantId: 't1', conversationId: 'c1', orderNumber: 7, status: 'PENDING_CONFIRMATION', externalOrderId: null,
+    items: [], orderPayments: [{ id: 'p1', method: 'CREDIT_CARD', status: 'SUCCESS' }], conversation: {} };
   fake.__handlers.order = {
-    findFirst: async (a: any) => (a?.where?.status?.notIn ? placed : null),
+    findFirst: async () => placed,
     update: async (a: any) => Object.assign(placed, a.data),
   };
+  const refunds = stub(orderPaymentService, 'initiateRefund', async () => undefined);
   await send('abi maç ertelendi siparişi iptal et');
-  assert.equal(placed.status, 'PENDING_CONFIRMATION', bodies(s.sent));
+  assert.equal(placed.status, 'CANCELLED', bodies(s.sent));
+  assert.equal(refunds.length, 1, 'card payment refunded');
+  assert.ok(said(s.sent, /Siparisiniz iptal edildi/), bodies(s.sent));
+});
+
+test('ORDER_CONFIRMED: an order already sent to the POS is NOT cancelled from chat — call the restaurant', async () => {
+  const s = setupFlow({ phase: 'ORDER_CONFIRMED', order: null, conv: { activeOrderId: null } });
+  const placed: any = { id: 'o8', status: 'PENDING_CONFIRMATION', externalOrderId: 'pos-123', items: [] };
+  fake.__handlers.order = {
+    findFirst: async () => placed,
+    update: async (a: any) => Object.assign(placed, a.data),
+  };
+  await send('siparişi iptal et');
+  assert.equal(placed.status, 'PENDING_CONFIRMATION');
   assert.ok(said(s.sent, /restoranimizi arayin/), bodies(s.sent));
 });
 
@@ -539,6 +554,25 @@ test('ORDER_REVIEW (review 28.11): a question or a typo is never an implicit con
     while (restores.length) restores.pop()!();
     fake.__reset();
   }
+});
+
+test('human request (owner decision 28.11): staff-visible note, the bot answers and keeps the order going (never silenced)', async () => {
+  const s = setupFlow({ phase: 'ORDER_REVIEW' });
+  const created: any[] = [];
+  fake.__handlers.message = { ...(fake.__handlers.message || {}), findFirst: async () => null, create: async (a: any) => (created.push(a.data), { id: 'm-sys' }) };
+  await send('yetkili biriyle görüşmek istiyorum');
+  assert.ok(created.some((d) => d.kind === 'SYSTEM' && String(d.text).startsWith('[insan-istegi]')), JSON.stringify(created));
+  assert.ok(said(s.sent, /Talebinizi restoran ekibimize ilettim/), bodies(s.sent));
+  assert.equal(s.conv.status, 'OPEN', 'the bot is not silenced');
+  assert.equal(s.conv.phase, 'ORDER_REVIEW', 'the order step stays');
+});
+
+test('isHumanRequest: requests for a person, not other uses of the words', async () => {
+  const { isHumanRequest } = await import('../nlu/flow-text-signals');
+  for (const t of ['yetkili biriyle görüşmek istiyorum', 'bot değil insan olsun lütfen', 'canlı destek', 'destek', 'müdürle görüşebilir miyim', 'can I speak to a manager?', 'I want a real person', 'please call me back'])
+    assert.ok(isHumanRequest(t), t);
+  for (const t of ['2 pepperoni', 'personel indirimi var mı arkadaşlar için büyük sipariş vereceğiz', 'yetkili servis gibi hızlı olsun'])
+    assert.ok(!isHumanRequest(t), t);
 });
 
 const UPSELL_CONV = {

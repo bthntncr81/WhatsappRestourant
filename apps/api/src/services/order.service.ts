@@ -587,6 +587,8 @@ export class OrderService {
     tenantId: string,
     orderId: string,
     reason: string,
+    /** byCustomer: the customer cancelled from the chat — same refund path, "iptal edildi" wording */
+    opts: { byCustomer?: boolean } = {},
   ): Promise<OrderDto> {
     const order = await prisma.order.findFirst({
       where: { id: orderId, tenantId },
@@ -614,9 +616,11 @@ export class OrderService {
     try {
       const orderNumber = updated.orderNumber || 0;
       const isAddition = !!updated.parentOrderId;
-      const message = isAddition
-        ? TEMPLATES.additionRejected(orderNumber, reason)
-        : TEMPLATES.orderRejected(orderNumber, reason);
+      const message = opts.byCustomer
+        ? `*Siparisiniz iptal edildi.*\n\nSiparis No: #${orderNumber}\n\nYeni siparis icin istediginiz urunleri yazabilirsiniz.`
+        : isAddition
+          ? TEMPLATES.additionRejected(orderNumber, reason)
+          : TEMPLATES.orderRejected(orderNumber, reason);
       await whatsappService.sendText(tenantId, order.conversationId, message);
     } catch (error) {
       logger.error({ error, tenantId, orderId }, 'Failed to send rejection notification');
