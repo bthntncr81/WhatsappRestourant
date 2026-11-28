@@ -17,7 +17,6 @@ import assert from 'node:assert/strict';
 import prismaClient from '../../db/prisma';
 import type { FakePrisma } from './fakes/prisma';
 import {
-  betterMultiPack,
   categoryFamily,
   detectCategoryRequest,
   hasMultiPackCue,
@@ -664,131 +663,6 @@ test('flow OPTION_SELECTION: "tatlı var mı" lists desserts and keeps the open 
 });
 
 // ---------------------------------------------------------------- 28.11 panel test findings
-
-const PACKS = [
-  { menuItemId: 'b-ef-2', name: "2'li Efsane Pizza" },
-  { menuItemId: 'b-ef-2i', name: "2'li Efsane Pizza + İçecek" },
-  { menuItemId: 'b-ef-3', name: "3'lü Efsane Pizza" },
-  { menuItemId: 'b-eko-2', name: "2'li Eko Pizza" },
-  { menuItemId: 'b-eko-2i', name: "2'li Eko Pizza + İçecek" },
-  { menuItemId: 'b-eko-3', name: "3'lü Eko Pizza" },
-  { menuItemId: 'i-margherita', name: 'Margherita' },
-];
-const pack = (id: string) => PACKS.find((p) => p.menuItemId === id)!;
-
-test('pack: "bir de 2li eko pizza" with 2\'li Efsane chosen → 2\'li Eko; "içecekli" → the + İçecek one', () => {
-  assert.equal(betterMultiPack(pack('b-ef-2'), PACKS, 'bir de 2li eko pizza')?.menuItemId, 'b-eko-2');
-  assert.equal(betterMultiPack(pack('b-ef-2'), PACKS, "2'li Eko pizzası alayım")?.menuItemId, 'b-eko-2');
-  assert.equal(betterMultiPack(pack('b-ef-2i'), PACKS, "2'li eko pizza içecekli")?.menuItemId, 'b-eko-2i');
-});
-
-test('pack: the model\'s choice stays when the text names it, names no other pack in full, or says "without"', () => {
-  assert.equal(betterMultiPack(pack('b-ef-2'), PACKS, "2'li efsane pizza"), null);
-  assert.equal(betterMultiPack(pack('b-ef-2'), PACKS, '2li pizza'), null);
-  assert.equal(betterMultiPack(pack('b-ef-2'), PACKS, '2li eko'), null);
-  assert.equal(betterMultiPack(pack('b-eko-2i'), PACKS, '2li eko pizza'), null);
-  assert.equal(betterMultiPack(pack('b-eko-2i'), PACKS, '2li eko pizza kolalı'), null);
-  // never another number, never a single product
-  assert.equal(betterMultiPack(pack('b-ef-3'), PACKS.filter((p) => p.menuItemId !== 'b-eko-3'), '3lü eko pizza'), null);
-  assert.equal(betterMultiPack(pack('i-margherita'), PACKS, 'eko margherita'), null);
-});
-
-test('review: negations and loose prefixes never swap to a pack the customer did not ask for', () => {
-  const more = [
-    ...PACKS,
-    { menuItemId: 'b-bu-2', name: "2'li Burger" },
-    { menuItemId: 'b-bu-2p', name: "2'li Burger + Patates" },
-    { menuItemId: 'b-pz-2', name: "2'li Pizza" },
-    { menuItemId: 'b-pz-2s', name: "2'li Sosisli Pizza" },
-    { menuItemId: 'b-pz-2k', name: "2'li Pizza + Kola" },
-  ];
-  const p = (id: string) => more.find((x) => x.menuItemId === id)!;
-  for (const t of ['2li efsane pizza içecek istemiyorum', '2li efsane pizza içeceksiz']) {
-    assert.equal(betterMultiPack(p('b-ef-2'), more, t), null, t);
-  }
-  assert.equal(betterMultiPack(p('b-bu-2'), more, '2li burger patatessiz'), null);
-  assert.equal(betterMultiPack(p('b-pz-2'), more, '2li pizza sos olmasın'), null);
-  assert.equal(betterMultiPack(p('b-pz-2'), more, 'kolay gelsin 2li pizza'), null);
-  // "içeceksiz" with the wrong kind chosen: the plain pack of the named kind
-  assert.equal(betterMultiPack(p('b-ef-2i'), more, '2li eko pizza içeceksiz')?.menuItemId, 'b-eko-2');
-});
-
-const EKO2_GROUPS = new Map([
-  ...EF2_GROUPS,
-  [
-    'b-eko-2',
-    [
-      {
-        id: 'g-eko',
-        name: 'Eko Pizza Seçimi (2x)',
-        type: 'MULTI',
-        required: true,
-        minSelect: 2,
-        options: [{ id: 'o-ma', name: 'Margherita', priceDelta: 0, isDefault: false }],
-      },
-    ],
-  ],
-]);
-
-test('orchestrator: the model picks 2\'li Efsane for "bir de 2li eko pizza" → 2\'li Eko starts', async () => {
-  setupNlu({
-    candidates: [
-      { menuItemId: 'b-ef-2', name: "2'li Efsane Pizza", score: 0.8 },
-      { menuItemId: 'b-eko-2', name: "2'li Eko Pizza", score: 0.8 },
-    ],
-    optionGroups: EKO2_GROUPS,
-  });
-  stub(llmExtractorService, 'extractOrder', async () => ({
-    items: [{ menuItemId: 'b-ef-2', qty: 1, action: 'add', optionSelections: [], extras: [], notes: '', itemConfidence: 0.9 }],
-    missingFields: [],
-    confidence: 0.9,
-    clarificationQuestion: null,
-    orderNotes: null,
-  }));
-  backDraft(null);
-  const r = await nluOrchestratorService.processMessage('t1', 'c1', 'm1', 'bir de 2li eko pizza');
-  assert.equal(r.pendingOptionSelection?.itemName, "2'li Eko Pizza", JSON.stringify(r));
-  assert.equal(r.pendingOptionSelection?.groupName, 'Eko Pizza Seçimi');
-});
-
-test('review: with two pack lines the model\'s choice stays (no swap, no merge)', async () => {
-  setupNlu({
-    candidates: [
-      { menuItemId: 'b-ef-2', name: "2'li Efsane Pizza", score: 0.8 },
-      { menuItemId: 'b-eko-2', name: "2'li Eko Pizza", score: 0.8 },
-    ],
-    optionGroups: EKO2_GROUPS,
-  });
-  const line = (id: string) => ({ menuItemId: id, qty: 1, action: 'add', optionSelections: [], extras: [], notes: '', itemConfidence: 0.9 });
-  const calls = stub(llmExtractorService, 'extractOrder', async () => ({
-    items: [line('b-ef-2'), line('b-eko-2')],
-    missingFields: [],
-    confidence: 0.9,
-    clarificationQuestion: null,
-    orderNotes: null,
-  }));
-  backDraft(null);
-  await nluOrchestratorService.processMessage('t1', 'c1', 'm1', '2li eko pizza ve bir 2li daha');
-  assert.equal(calls.length, 1);
-  const created = writes('order', 'create')[0]?.args.data.items.create ?? [];
-  // the model's second pack stays as it is — no swap, no merge into 2x Eko
-  assert.deepEqual(created.map((i: any) => i.menuItemId).sort(), ['b-ef-2', 'b-eko-2'], JSON.stringify(created));
-});
-
-test('orchestrator: "2 margherita" keeps the 2', async () => {
-  setupNlu({ candidates: [{ menuItemId: 'i-margherita', name: 'Margherita', score: 0.9 }] });
-  stub(llmExtractorService, 'extractOrder', async () => ({
-    items: [{ menuItemId: 'i-margherita', qty: 2, action: 'add', optionSelections: [], extras: [], notes: '', itemConfidence: 0.9 }],
-    missingFields: [],
-    confidence: 0.9,
-    clarificationQuestion: null,
-    orderNotes: null,
-  }));
-  backDraft(null);
-  await nluOrchestratorService.processMessage('t1', 'c1', 'm1', '2 margherita');
-  const created = writes('order', 'create')[0]?.args.data.items.create;
-  assert.deepEqual(created?.map((i: any) => [i.menuItemName, i.qty]), [['Margherita', 2]]);
-});
 
 for (const text of ['baştan', 'iptal']) {
   test(`flow: "${text}" while a 2'li option step is open leaves no option step behind`, async () => {

@@ -23,7 +23,6 @@ import {
 } from './flow-text-signals';
 import {
   CategoryMenu,
-  betterMultiPack,
   categoryFamily,
   detectCategoryRequest,
   hasMultiPackCue,
@@ -374,26 +373,6 @@ export class NluOrchestratorService {
       } catch (error) {
         logger.error({ error, tenantId, conversationId }, 'LLM extraction failed');
         return { success: false, needsAgentHandoff: true, error: 'LLM extraction failed' };
-      }
-
-      // 5b. A pack of another kind than the one the text names (category-request.ts).
-      // Only with a single pack line: with two ("2li efsane ve 2li eko") the
-      // whole text names both and a swap would merge them into one.
-      const packLines = extraction.items.filter((it) => {
-        if ((it.action || 'add') !== 'add') return false;
-        const c = candidates.find((x) => x.menuItemId === it.menuItemId);
-        return !!c && isMultiPackName(c.name);
-      });
-      if (packLines.length === 1) {
-        const it = packLines[0];
-        const chosen = candidates.find((c) => c.menuItemId === it.menuItemId)!;
-        const better = betterMultiPack(chosen, candidates, userText);
-        if (better) {
-          logger.info({ tenantId, conversationId, from: chosen.name, to: better.name }, 'Multi-pack corrected to the one named');
-          it.menuItemId = better.menuItemId;
-          // the option ids belong to the other pack's groups
-          it.optionSelections = [];
-        }
       }
 
       // 6. Special request ("sadece mozerella", "sogan olmasin"): derive a note
