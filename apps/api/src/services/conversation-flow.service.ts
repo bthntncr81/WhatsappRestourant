@@ -107,8 +107,10 @@ function deaccentTr(text: string): string {
 
 // Keywords for user intent detection
 const CONFIRM_KEYWORDS = ['evet', 'onayla', 'tamam', 'olsun', 'tamamla', 'onayliyorum', 'harika', 'super', 'guzel', 'iyi', 'mükemmel', 'mukemmel', 'dogru', 'aynen', 'kesinlikle',
-  // English (28.11 copy-env run: "yes confirm" never confirmed the order)
-  'yes', 'yeah', 'yep', 'confirm', 'approve', 'sure', 'okay', 'ok', 'correct', 'perfect'];
+];
+// English yes words: whole words only — as prefixes they matched Turkish
+// ("süre" → "sure", "yeşil" → "yes…", "okul" → "ok…"; independent review 28.11).
+const CONFIRM_WORDS_EN = ['yes', 'yeah', 'yep', 'yup', 'confirm', 'confirmed', 'approve', 'approved', 'okay', 'ok', 'correct', 'perfect'];
 const CANCEL_KEYWORDS = ['iptal', 'vazgec', 'istemiyorum', 'sil', 'temizle', 'cancel'];
 // 'sil' as a word START (word-prefix matchesKeyword + folded letters) also
 // caught "Şile" (→ sile), "Silivri", "şilte": a typed answer cancelled the
@@ -349,9 +351,9 @@ export class ConversationFlowService {
       // A reset is a short command ("sıfırla", "baştan başlayalım", "start over please"),
       // not a sentence that mentions it ("good that the reset worked").
       const resetWords = normalizedText.split(/\s+/).filter(Boolean);
-      const resetCmd =
-        RESET_KEYWORDS.some((k) => normalizedText.includes(k)) &&
-        (resetWords.length <= 5 || RESET_KEYWORDS.some((k) => normalizedText.startsWith(k)));
+      const trReset = ['sifirla', 'sıfırla', 'bastan', 'baştan'].some((k) => normalizedText.includes(k));
+      const enReset = ['reset', 'start over', 'start again', 'from scratch'].some((k) => normalizedText.includes(k));
+      const resetCmd = trReset || (enReset && (resetWords.length <= 5 || normalizedText.startsWith('reset') || normalizedText.startsWith('start')));
       if (currentPhase !== 'IDLE' && resetCmd) {
         logger.info({ tenantId, conversationId, phase: currentPhase }, 'User requested conversation reset');
         await this.cancelActiveOrder(ctx); // also clears an open option step
@@ -1159,7 +1161,7 @@ export class ConversationFlowService {
         // clarification and must reach the NLU too (same rule as the
         // ORDER_COLLECTING shortcut, both products).
         if (
-          this.matchesKeyword(text, CONFIRM_KEYWORDS) &&
+          this.saysConfirmWord(text) &&
           isPlainConfirmReply(message.text || '') &&
           !hasNegation(message.text || '') &&
           !(await this.confirmTextNamesItem(ctx, message.text || ''))
@@ -1284,7 +1286,7 @@ export class ConversationFlowService {
     // reach the NLU ("tamam başka bir şey istemiyorum" is the done phrase below).
     // Same condition as SuperPersonel.
     if (
-      (this.matchesKeyword(text, CONFIRM_KEYWORDS) &&
+      (this.saysConfirmWord(text) &&
         isPlainConfirmReply(message.text || '') &&
         !hasNegation(message.text || '') &&
         !(await this.confirmTextNamesItem(ctx, message.text || ''))) ||
@@ -1387,11 +1389,18 @@ export class ConversationFlowService {
     {
       const rawReview = message.text || '';
       const shortChoice = message.kind === 'TEXT' && foldedWords(rawReview).length <= 6 && !rawReview.includes('?');
+      // Exact choice words only (no substrings: "evett" ⊃ "eve"), never a
+      // question ("paket servis mi gel al mı", "eve gelir mi"), never both.
+      const ft = ` ${foldedWords(rawReview).join(' ')} `;
+      const saysPickup = /( gel al| gelip alacagim| gelip alirim| gel alayim| gelip alicam| pick up| pickup| pick it up| take away| takeaway) /.test(ft);
+      const saysDelivery = /( paket servis| paket olsun| paket| eve getirin| adrese| delivery| deliver it| deliver) /.test(ft);
+      const asks = rawReview.includes('?') || /( mi| mu| midir| misiniz| musunuz| mi\?)( |$)/.test(ft);
       if (
         shortChoice &&
+        !asks &&
+        saysPickup !== saysDelivery &&
         !hasNegation(rawReview) &&
         !this.matchesCancelKeyword(text) &&
-        (this.isPickupIntent(text) || this.isDeliveryIntent(text)) &&
         !isInformationalQuestion(rawReview) &&
         !(await this.confirmTextNamesItem(ctx, rawReview))
       ) {
@@ -1715,8 +1724,10 @@ export class ConversationFlowService {
     const accepted = buttonId
       ? buttonId === 'upsell_accept'
       : !rejected &&
-        (this.matchesKeyword(text, ['ekle', 'add']) ||
-          (!confirmsOrder && this.matchesKeyword(text, ['evet', 'tamam', 'olsun', 'yes', 'sure', 'okay', 'ok', 'yep', 'yeah'])));
+        (this.matchesKeyword(text, ['ekle']) || foldedWords(text).includes('add') ||
+          (!confirmsOrder &&
+            (this.matchesKeyword(text, ['evet', 'tamam', 'olsun']) ||
+              foldedWords(text).some((w) => ['yes', 'okay', 'ok', 'yep', 'yeah'].includes(w)))));
 
     if (accepted && upsellMeta.upsellItemId) {
       // Add upsell item to order
@@ -2396,18 +2407,15 @@ export class ConversationFlowService {
     const text = normalizeTr(message.text || '');
 
     // If customer tries to cancel — check order status first
-    if (text && (this.isFullCancelIntent(text) || (await this.isWholeOrderCancel(ctx, message.text || '')))) {
-      // The payment step clears activeOrderId when the order is placed, so the
-      // order waiting for the restaurant is looked up by conversation too —
-      // "iptal et" right after Onayla found nothing and was never applied.
+    // If customer tries to cancel — check order status first
+    // (Unchanged live behaviour while activeOrderId is set. NOTE, independent
+    // review 28.11: this cancel has no refund / POS / restaurant notice.)
+    if (text && this.isFullCancelIntent(text)) {
       const order = conversation.activeOrderId
         ? await prisma.order.findFirst({
             where: { id: conversation.activeOrderId, tenantId },
           })
-        : await prisma.order.findFirst({
-            where: { tenantId, conversationId, status: { notIn: ['DRAFT', 'CANCELLED'] } },
-            orderBy: { createdAt: 'desc' },
-          });
+        : null;
 
       if (order) {
         const cancelableStatuses = ['PENDING_CONFIRMATION'];
@@ -2428,6 +2436,25 @@ export class ConversationFlowService {
           );
           return 'ORDER_CONFIRMED';
         }
+      }
+    }
+
+    // The payment step clears activeOrderId, so the branch above never sees a
+    // just-placed order. That order is NOT cancelled from here (no refund /
+    // POS / restaurant notice) — the customer is told the truth instead of
+    // the free-text layer pretending to cancel it (28.11 run, review).
+    if (
+      text &&
+      !conversation.activeOrderId &&
+      (this.isFullCancelIntent(text) || (await this.isWholeOrderCancel(ctx, message.text || '')))
+    ) {
+      const placed = await prisma.order.findFirst({
+        where: { tenantId, conversationId, status: { notIn: ['DRAFT', 'CANCELLED'] } },
+        orderBy: { createdAt: 'desc' },
+      });
+      if (placed) {
+        await this.sendText(ctx, 'Siparisiniz restorana iletildi; buradan iptal edemiyorum. Iptal icin lutfen restoranimizi arayin.');
+        return 'ORDER_CONFIRMED';
       }
     }
 
@@ -3087,7 +3114,7 @@ export class ConversationFlowService {
         (saveVerb !== 'no' &&
           !hasNegation(raw) &&
           !this.matchesCancelKeyword(text) &&
-          (saveVerb === 'yes' || this.matchesKeyword(text, CONFIRM_KEYWORDS)))
+          (saveVerb === 'yes' || this.saysConfirmWord(text)))
       ) {
         // User wants to save — ask for name with buttons
         await prisma.conversation.update({
@@ -5731,6 +5758,13 @@ export class ConversationFlowService {
     return ws.length <= 5 && ws.every((w) => fill.has(w));
   }
 
+  /** A Turkish confirm keyword (word start) or an English yes word (whole word). */
+  private saysConfirmWord(text: string): boolean {
+    if (this.matchesKeyword(text, CONFIRM_KEYWORDS)) return true;
+    const ws = deaccentTr(text).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+    return ws.some((w) => CONFIRM_WORDS_EN.includes(w));
+  }
+
   private matchesKeyword(text: string, keywords: string[]): boolean {
     const folded = deaccentTr(text);
     const words = folded.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
@@ -5844,14 +5878,19 @@ export class ConversationFlowService {
     const t = deaccentTr(raw).replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
     if (!t) return false;
     if (this.isFullCancelIntent(t)) return true;
-    if (!this.matchesCancelKeyword(t)) return false;
+    // An explicit whole-order phrase: "siparişi iptal et", "hepsini iptal edin",
+    // "cancel the (whole) order", "cancel everything". A cancel word anywhere
+    // else ("soğanı iptal edin", "siparişte soğan istemiyorum") is NOT the order.
+    const wholePhrase =
+      /(^| )(siparis\w*|hepsini|hepsi|tumunu|tum siparisi|her seyi|komple) (iptal|vazgec)/.test(t) ||
+      /(^| )cancel (the |my |this |our )?(whole |entire )?(order|everything|all)( |$)/.test(t);
+    // Or a bare cancel with only interjections around it ("yok iptal et", "of ya iptal", "wait cancel it pls").
+    const FILL = new Set(['yok', 'abi', 'abla', 'tamam', 'ya', 'lan', 'of', 'off', 'hayir', 'evet', 'hocam', 'kardesim', 'ok',
+      'please', 'pls', 'plz', 'wait', 'no', 'just', 'actually', 'aslinda', 'neyse', 'o', 'zaman', 'it', 'that', 'lutfen', 'artik']);
+    const CANCEL = /^(iptal|et|edin|ediyorum|edelim|vazgec\w*|cancel)$/;
     const ws = t.split(' ');
-    const orderLevel =
-      ws.some((w) => /^(siparis|hepsi|tumu|tum|komple|order|everything|whole)/.test(w)) || t.includes('her sey');
-    const endsWithCancel = /(^| )(iptal|iptal et|iptal edin|iptal ediyorum|iptal edelim|vazgectim|vazgectik|cancel|cancel it|cancel that|cancel all|cancel everything|cancel the order|cancel my order|whole order)$/.test(
-      ws.slice(-4).join(' '),
-    );
-    if (!orderLevel && !endsWithCancel) return false;
+    const bare = ws.some((w) => /^(iptal|vazgec|cancel)/.test(w)) && ws.every((w) => CANCEL.test(w) || FILL.has(w));
+    if (!wholePhrase && !bare) return false;
     return !(await this.confirmTextNamesItem(ctx, raw));
   }
 

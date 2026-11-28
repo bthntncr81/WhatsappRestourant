@@ -49,6 +49,8 @@ function within(a: string, b: string, max: number): boolean {
 
 function wordMatches(typed: string, want: string): boolean {
   if (typed === want) return true;
+  // "mantarsız", "peynirsiz", "sucuksuz" are the opposite of the option (review 28.11)
+  if (/(siz|suz)$/.test(typed) && !/(siz|suz)$/.test(want)) return false;
   // Turkish suffixes on the last word: "pestoyu", "köriden", "napolitanı"
   if (want.length >= 4 && typed.startsWith(want) && typed.length - want.length <= 3) return true;
   if (want.length >= 5) return within(typed, want, want.length >= 8 ? 2 : 1);

@@ -16,6 +16,16 @@
 import fs from 'node:fs';
 import prisma from '../../apps/api/src/db/prisma';
 
+/** Yalıtım kapısı: yalnız yerel adres VE adı hfkopya olan sınama veritabanı (canlıya giden bir tünel kapıdan geçemez). */
+async function yerelKapi(): Promise<void> {
+  const url = process.env.DATABASE_URL || '';
+  const rows = await prisma.$queryRawUnsafe<Array<{ db: string }>>('select current_database() as db');
+  if (!/@(127\.0\.0\.1|localhost)(:\d+)?\//.test(url) || rows[0]?.db !== 'hfkopya') {
+    console.error('DUR: veritabanı yerel sınama veritabanı (hfkopya) değil.');
+    process.exit(2);
+  }
+}
+
 const url = process.env.DATABASE_URL || '';
 if (!/@(127\.0\.0\.1|localhost)(:\d+)?\//.test(url)) {
   console.error('DUR: DATABASE_URL yerel değil — kopya kurulumu yalnız yerel sınama veritabanına yazar.');
@@ -138,6 +148,7 @@ async function seedTenant(d: Export, tenantId: string, name: string, storeOpen: 
 }
 
 async function main(): Promise<void> {
+  await yerelKapi();
   const file = process.argv[2];
   if (!file) throw new Error('menü JSON yolu gerekli');
   const d = JSON.parse(fs.readFileSync(file, 'utf8')) as Export;

@@ -396,7 +396,12 @@ export class LlmOrderExtractorService {
             buildCandidatesPrompt(aliasedCandidates, aliasedGroups) +
             buildExistingOrderContext(aliasedOrder) +
             (customerPreferencesContext || ''),
-          messages: [...(conversationHistory || []).slice(-8), { role: 'user', content: userText }],
+          // The incoming message is usually already the last history entry — never twice.
+          messages: (() => {
+            const h = (conversationHistory || []).slice(-8);
+            const last = h[h.length - 1];
+            return last && last.role === 'user' && last.content === userText ? h : [...h, { role: 'user' as const, content: userText }];
+          })(),
           tool: {
             name: 'record_order_extraction',
             description: 'Musterinin son mesajindan cikarilan siparis degisikliklerini kaydet.',

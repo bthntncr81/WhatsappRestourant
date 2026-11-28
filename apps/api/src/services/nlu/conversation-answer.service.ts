@@ -512,11 +512,13 @@ export function claimsOrderAction(text: string): boolean {
   const t = text
     .toLocaleLowerCase('tr')
     .replace(/ı/g, 'i').replace(/ğ/g, 'g').replace(/ü/g, 'u').replace(/ş/g, 's').replace(/ö/g, 'o').replace(/ç/g, 'c');
+  // Conditional / explanatory wording is not a claim: "Siparisiniz alindiktan sonra
+  // 30-40 dk", "Once your order is confirmed, …" (review 28.11).
   return (
-    /siparis\w* (aldim|alindi|onayladim|onaylandi|olusturuldu|olusturdum|iptal ettim|iptal edildi|guncelledim|guncellendi)/.test(t) ||
-    /(sepet\w*|siparis\w*) (e |a )?(ekledim|eklendi|cikardim|cikarildi)/.test(t) ||
-    /\b(i('| ha)ve|i) (placed|confirmed|cancel+ed|updated|added|removed|changed)\b/.test(t) ||
-    /\b(your )?order (is|has been) (placed|confirmed|cancel+ed|updated)\b/.test(t)
+    /siparis\w* (aldim|alindi|onayladim|onaylandi|olusturuldu|olusturdum|iptal ettim|iptal edildi|guncelledim|guncellendi)(?![a-z])/.test(t) ||
+    /(sepet\w*|siparis\w*) (e |a )?(ekledim|eklendi|cikardim|cikarildi)(?![a-z])/.test(t) ||
+    /(^|[.!] )(i('| ha)ve|i) (placed|confirmed|cancel+ed|updated|added|removed|changed)\b/.test(t) ||
+    /(^|[.!] )(your )?order (is|has been) (placed|confirmed|cancel+ed|updated)\b/.test(t)
   );
 }
 

@@ -70,12 +70,14 @@ test('parseOptionPicks: nothing named → [] (no guessing); short names only as 
 // ---------------------------------------------------------------- English step words
 
 test('English plain confirm replies are a yes; a no is not', () => {
-  for (const t of ['yes', 'yes confirm', 'Yes please', 'confirm', 'ok go ahead', 'sure', 'yep thats fine', 'looks good, confirm']) {
+  for (const t of ['yes', 'yes confirm', 'Yes please', 'confirm', 'ok go ahead', 'yep thats fine', 'looks good, confirm']) {
     assert.ok(isPlainConfirmReply(t), t);
   }
   assert.ok(!isPlainConfirmReply('yes but remove the cola'));
   assert.ok(hasNegation('no'));
-  assert.ok(hasNegation("not this one"));
+  // "not" is a Turkish word too ("not: kapıcıya") — not a refusal (review 28.11)
+  assert.ok(!hasNegation('evet doğru, not kapıcıya'));
+  for (const t of ['süre', 'yeşil', 'okul']) assert.ok(!isPlainConfirmReply(t), t);
   assert.ok(hasNegation("don't want it"));
 });
 
@@ -232,11 +234,11 @@ test('nameFullyInText: the whole product name in the text (suffixes, 3lü / 3\'l
   assert.equal(f('Büyük Ayran', '2 pepperoni bir ayran'), 0);
 });
 
-test('English food words expand to the Turkish menu words (water → su, pasta → makarna, half → yarım)', async () => {
+test('English food words expand to the Turkish menu words (water → su, half → yarım; "pasta" is a Turkish cake, not makarna)', async () => {
   const { turkishNlpService } = await import('../nlu/turkish-nlp.service');
   const has = (t: string, w: string) => turkishNlpService.expandSlang(t).some((x) => x.split(' ').includes(w));
   assert.ok(has('add a water', 'su'));
-  assert.ok(has('two pasta', 'makarna'));
+  assert.ok(!has('bir dilim pasta', 'makarna'));
   assert.ok(has('half sandwich', 'yarim') && has('half sandwich', 'sandvic'));
   assert.ok(turkishNlpService.expandSlang('add a water').includes('add a water'), 'original text kept');
 });
@@ -356,4 +358,16 @@ test('EN run fixes: English pack names match, questions/complaints are not order
   assert.ok(!isInformationalQuestion('can i get 2 pepperoni?'));
   assert.ok(!isInformationalQuestion('one chocolate dessert please, i want choco five'));
   assert.deepEqual(parseOptionEdit('change the kori to arabiatta', MAKARNA), { add: ['Arabiatta'], remove: ['Köri'] });
+});
+
+
+test('review 28.11: "mantarsız / peynirsiz" never pick the -lı option; claims guard keeps explanatory answers; questions with a quantity keep the order', async () => {
+  const { parseOptionPicks } = await import('../nlu/option-answer');
+  const { claimsOrderAction } = await import('../nlu/conversation-answer.service');
+  const opts = ['Margherita Mantarlı', 'Peynir Mantarlı', 'Karışık'].map((name) => ({ name }));
+  assert.deepEqual(parseOptionPicks('mantarsız olsun', [{ name: 'Mantarlı' }]), []);
+  assert.deepEqual(parseOptionPicks('karışık, peynirsiz', opts), ['Karışık']);
+  assert.ok(!claimsOrderAction('Siparişiniz alındıktan sonra 30-40 dakikada gelir.'));
+  assert.ok(!claimsOrderAction('Once your order is confirmed, it takes 30 minutes.'));
+  assert.ok(claimsOrderAction('Siparişinizi aldım, teşekkürler!'));
 });

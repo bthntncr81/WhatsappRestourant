@@ -489,8 +489,8 @@ test('ORDER_REVIEW: "Onaylıyorum." (punctuation) and "onay" confirm the order',
   }
 });
 
-test('ORDER_REVIEW: "evet iptal" / "anne geldi lan yok iptal et" cancel the order, never confirm it', async () => {
-  for (const t of ['evet iptal', 'anne geldi lan yok iptal et']) {
+test('ORDER_REVIEW: "evet iptal" / "yok iptal et" / "siparişi iptal edin" cancel the order, never confirm it', async () => {
+  for (const t of ['evet iptal', 'yok iptal et', 'tamam siparişi iptal edin lütfen']) {
     const s = setupFlow({ phase: 'ORDER_REVIEW' });
     await send(t);
     assert.ok(said(s.sent, /iptal edildi/), `${t}: ${bodies(s.sent)}`);
@@ -507,7 +507,7 @@ test('ORDER_REVIEW: "gel al" at the summary confirms and chooses Gel Al at once'
   assert.equal(s.order.deliveryType, 'PICKUP', bodies(s.sent));
 });
 
-test('ORDER_CONFIRMED: "abi maç ertelendi siparişi iptal et" cancels the order waiting for the restaurant (activeOrderId already cleared)', async () => {
+test('ORDER_CONFIRMED: a placed order (activeOrderId cleared) is NOT cancelled from chat — the customer is told to call', async () => {
   const s = setupFlow({ phase: 'ORDER_CONFIRMED', order: null, conv: { activeOrderId: null } });
   const placed: any = { id: 'o7', status: 'PENDING_CONFIRMATION', items: [] };
   fake.__handlers.order = {
@@ -515,7 +515,30 @@ test('ORDER_CONFIRMED: "abi maç ertelendi siparişi iptal et" cancels the order
     update: async (a: any) => Object.assign(placed, a.data),
   };
   await send('abi maç ertelendi siparişi iptal et');
-  assert.equal(placed.status, 'CANCELLED', bodies(s.sent));
+  assert.equal(placed.status, 'PENDING_CONFIRMATION', bodies(s.sent));
+  assert.ok(said(s.sent, /restoranimizi arayin/), bodies(s.sent));
+});
+
+test('ORDER_REVIEW (review 28.11): a note or one-item removal never cancels the whole order', async () => {
+  for (const t of ['siparişte soğan istemiyorum', 'soğanı iptal edin', 'hepsi acısız olsun acı sos istemiyorum', 'siparişime peçete istemiyorum']) {
+    const s = setupFlow({ phase: 'ORDER_REVIEW' });
+    await send(t);
+    assert.ok(!said(s.sent, /iptal edildi/), `${t}: ${bodies(s.sent)}`);
+    while (restores.length) restores.pop()!();
+    fake.__reset();
+  }
+});
+
+test('ORDER_REVIEW (review 28.11): a question or a typo is never an implicit confirm ("paket servis mi gel al mı", "evett", "Süre?")', async () => {
+  for (const t of ['paket servis mi gel al mı', 'eve gelir mi', 'Süre?']) {
+    const s = setupFlow({ phase: 'ORDER_REVIEW' });
+    stub(upsellService, 'getSuggestion', async () => null);
+    await send(t);
+    assert.ok(!s.sent.some(hasButton('delivery_type_pickup')), `${t}: ${bodies(s.sent)}`);
+    assert.equal(s.conv.phase, 'ORDER_REVIEW', t);
+    while (restores.length) restores.pop()!();
+    fake.__reset();
+  }
 });
 
 const UPSELL_CONV = {

@@ -385,7 +385,14 @@ export class NluOrchestratorService {
       // 5b. A question / complaint is not an order: an item the model ADDED for
       // "how much is the 4'lü Efsane?" or "my pizza arrived cold" opened a pack
       // and its steps (28.11 copy-env run). Removals and notes still apply.
-      if (isInformationalQuestion(userText) && !hasAddSignal(userText)) {
+      // Only a bare question: a quantity ("2 pepperoni kaç para, 2 tane yapın",
+      // "two margherita please, is it spicy?") is an order with a side question
+      // (review 28.11). Pack numbers ("4'lü") and durations ("1 hour") are not quantities.
+      const qtyText = foldTr(userText)
+        .replace(/\d\s*'?\s*(li|lu)\b/g, ' ')
+        .replace(/\d+\s*(hour|hours|min|mins|minutes|dakika|dk|saat|tl|lira)\b/g, ' ');
+      const hasQuantity = /\d/.test(qtyText) || /\b(bir|iki|uc|dort|bes|one|two|three|four|five|a|an)\b/.test(qtyText);
+      if (isInformationalQuestion(userText) && !hasAddSignal(userText) && !hasQuantity) {
         extraction.items = extraction.items.filter((i) => i.action !== 'add');
       }
       // 5c. Picks of a NEW pack only when named in this message: the model filled
@@ -1697,7 +1704,7 @@ KURALLAR:
       const needsSteps = optionGroups.get(it.menuItemId)?.some((g) => g.required);
       const configured = Array.isArray(it.optionsJson) && it.optionsJson.length > 0;
       return needsSteps && !configured && it.qty > 1
-        ? Array.from({ length: Math.min(it.qty, 10) }, () => ({ ...it, qty: 1 }))
+        ? Array.from({ length: Math.min(it.qty, 20) }, () => ({ ...it, qty: 1 }))
         : [it];
     });
 

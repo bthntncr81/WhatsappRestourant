@@ -655,7 +655,8 @@ export function isAddressRejectReply(raw: string): boolean {
 const NEGATION_WORDS = new Set([
   'hayir', 'degil', 'degildir', 'olmaz', 'olmadi', 'istemem', 'istemiyorum', 'istemiyoruz', 'istemeyiz',
   // English (28.11 copy-env run: English customers' "no" / "not" / "don't")
-  'not', 'nope', 'dont', 'don', 'wrong',
+  // ("not" is left out: in Turkish it is "a note" — "evet doğru, not: kapıcıya")
+  'nope', 'dont', 'don', 'wrong',
 ]);
 
 /** A refusal word at index i. English "no" counts unless it is a house number ("No 5", "no:12"). */
@@ -738,9 +739,9 @@ export function isOrderDonePhrase(raw: string): boolean {
 const CONFIRM_REPLY_STARTS = [
   'evet', 'onayl', 'tamam', 'olsun', 'olur', 'harika', 'super', 'guzel', 'iyi', 'mukemmel', 'dogru', 'aynen',
   'kesinlikle',
-  // English
-  'yes', 'yeah', 'yep', 'yup', 'confirm', 'approv', 'sure', 'correct', 'ok', 'perfect', 'great', 'alright',
 ];
+// English yes words — whole words only ("süre" folds to "sure", "yeşil" to "yesil").
+const CONFIRM_REPLY_EN = new Set(['yes', 'yeah', 'yep', 'yup', 'confirm', 'confirmed', 'approve', 'approved', 'correct', 'ok', 'okay', 'perfect', 'great', 'alright']);
 const CONFIRM_REPLY_FILLER = new Set([
   'ok', 'okey', 'peki', 'o', 'zaman', 'boyle', 'oyle', 'bu', 'sekilde', 'kalsin', 'lutfen', 'tesekkurler',
   'tesekkur', 'ederim', 'ederiz', 'sagol', 'sagolun', 'abi', 'abim', 'abicim', 'abla', 'hocam', 'kardesim', 'kanka',
@@ -765,7 +766,7 @@ const CONFIRM_REPLY_FILLER = new Set([
 export function isPlainConfirmReply(raw: string): boolean {
   const ws = words(raw);
   if (ws.length === 0 || ws.length > 6 || /\d/.test(raw)) return false;
-  const isYes = (w: string) => CONFIRM_REPLY_STARTS.some((s) => w.startsWith(s));
+  const isYes = (w: string) => CONFIRM_REPLY_EN.has(w) || CONFIRM_REPLY_STARTS.some((s) => w.startsWith(s));
   return ws.some(isYes) && ws.every((w) => isYes(w) || CONFIRM_REPLY_FILLER.has(w));
 }
 

@@ -20,6 +20,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import prisma from '../../apps/api/src/db/prisma';
+
+/** Yalıtım kapısı: yalnız yerel adres VE adı hfkopya olan sınama veritabanı (canlıya giden bir tünel kapıdan geçemez). */
+async function yerelKapi(): Promise<void> {
+  const url = process.env.DATABASE_URL || '';
+  const rows = await prisma.$queryRawUnsafe<Array<{ db: string }>>('select current_database() as db');
+  if (!/@(127\.0\.0\.1|localhost)(:\d+)?\//.test(url) || rows[0]?.db !== 'hfkopya') {
+    console.error('DUR: veritabanı yerel sınama veritabanı (hfkopya) değil.');
+    process.exit(2);
+  }
+}
 import redis from '../../apps/api/src/db/redis';
 import { chatbotService } from '../../apps/api/src/services/chatbot.service';
 import { haikuGatewayService } from '../../apps/api/src/services/ai/haiku-gateway.service';
@@ -364,6 +374,7 @@ async function kos(s: Senaryo, runTag: string): Promise<Sonuc> {
 // ---------------------------------------------------------------- main
 
 async function main(): Promise<void> {
+  await yerelKapi();
   await redis.connect().catch(() => undefined);
   fs.mkdirSync(ciktiDir, { recursive: true });
   const runTag = Date.now().toString(36);

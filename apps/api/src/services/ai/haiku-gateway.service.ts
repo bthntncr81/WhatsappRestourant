@@ -1,5 +1,6 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { createLogger } from '../../logger';
+import redis from '../../db/redis';
 
 const logger = createLogger();
 
@@ -37,7 +38,10 @@ const PRICES: Array<[RegExp, Price]> = [
   [/^claude-haiku-4-5/, { in: 1, out: 5, cacheRead: 0.1, cacheWrite: 1.25 }],
   [/^claude-sonnet-5-5/, { in: 2, out: 10, cacheRead: 0.1, cacheWrite: 2.5 }],
   [/^claude-sonnet-4-6/, { in: 3, out: 15, cacheRead: 0.3, cacheWrite: 3.75 }],
+  [/^claude-opus-5-5/, { in: 4, out: 20, cacheRead: 0.2, cacheWrite: 5 }],
 ];
+/** Unknown model: priced at the top tier so the cap never under-counts (review 28.11). */
+const FALLBACK_PRICE: Price = { in: 8, out: 40, cacheRead: 0.8, cacheWrite: 10 };
 /** Long prompts (>100K) are billed at 5x on Haiku 5.5. */
 const LONG_PROMPT_TOKENS = 100_000;
 
@@ -50,8 +54,7 @@ export interface HaikuUsage {
 
 export function priceFor(model: string): Price {
   const hit = PRICES.find(([re]) => re.test(model));
-  // Unknown model: price it like Sonnet 4.6 so the cap errs on the safe side.
-  return hit ? hit[1] : PRICES[3][1];
+  return hit ? hit[1] : FALLBACK_PRICE;
 }
 
 /** Cost of one call in micro-USD (integer). */
@@ -165,11 +168,41 @@ export class HaikuGatewayService {
     return this.client;
   }
 
-  /** Today's spend so far (micro-USD). */
+  /** Today's spend so far in THIS process (micro-USD). */
   spentTodayMicroUsd(): number {
     const day = istanbulDay();
     if (this.spent.day !== day) this.spent = { day, microUsd: 0 };
     return this.spent.microUsd;
+  }
+
+  /**
+   * Today's spend across processes and restarts: Redis counter per Istanbul
+   * day (review 28.11: an in-process counter reset on every deploy and was
+   * multiplied by the number of processes). The larger of the two is used;
+   * if Redis is down the in-process counter still guards.
+   */
+  private async spentTodayShared(): Promise<number> {
+    const local = this.spentTodayMicroUsd();
+    try {
+      const v = await redis.get(`haiku:spend:${istanbulDay()}`);
+      const n = Number(v);
+      return Number.isFinite(n) && n > local ? n : local;
+    } catch {
+      return local;
+    }
+  }
+
+  private async addSpend(microUsd: number): Promise<void> {
+    this.spentTodayMicroUsd();
+    this.spent.microUsd += microUsd;
+    if (microUsd <= 0) return;
+    try {
+      const key = `haiku:spend:${istanbulDay()}`;
+      await redis.incrby(key, microUsd);
+      await redis.expire(key, 3 * 24 * 3600);
+    } catch {
+      /* in-process counter still applies */
+    }
   }
 
   getTotals(): Record<string, Totals> {
@@ -204,8 +237,9 @@ export class HaikuGatewayService {
     if (!this.isEnabled()) throw new HaikuUnavailableError('disabled');
 
     const cap = this.capMicroUsd();
-    if (cap === 0 || this.spentTodayMicroUsd() >= cap) {
-      logger.warn({ feature: req.feature, spentMicroUsd: this.spentTodayMicroUsd(), capMicroUsd: cap }, 'Haiku daily spend cap reached, falling back');
+    const spentNow = cap === 0 ? 0 : await this.spentTodayShared();
+    if (cap === 0 || spentNow >= cap) {
+      logger.warn({ feature: req.feature, spentMicroUsd: spentNow, capMicroUsd: cap }, 'Haiku daily spend cap reached, falling back');
       this.addTotals(req.feature, null, 0, true);
       throw new HaikuUnavailableError('spend_cap');
     }
@@ -260,8 +294,7 @@ export class HaikuGatewayService {
       cacheWriteTokens: resp.usage?.cache_creation_input_tokens ?? 0,
     };
     const cost = costMicroUsd(model, usage);
-    this.spentTodayMicroUsd();
-    this.spent.microUsd += cost;
+    await this.addSpend(cost);
     const durationMs = Date.now() - started;
 
     const fail = (reason: HaikuUnavailableError['reason']) => {
@@ -288,7 +321,7 @@ export class HaikuGatewayService {
   async text(req: TextRequest): Promise<TextResult | null> {
     if (!this.isEnabled()) return null;
     const cap = this.capMicroUsd();
-    if (cap === 0 || this.spentTodayMicroUsd() >= cap) {
+    if (cap === 0 || (await this.spentTodayShared()) >= cap) {
       this.addTotals(req.feature, null, 0, true);
       logger.warn({ feature: req.feature }, 'Haiku daily spend cap reached, keeping local text');
       return null;
@@ -315,8 +348,7 @@ export class HaikuGatewayService {
         cacheWriteTokens: resp.usage?.cache_creation_input_tokens ?? 0,
       };
       const cost = costMicroUsd(model, usage);
-      this.spentTodayMicroUsd();
-      this.spent.microUsd += cost;
+      await this.addSpend(cost);
       const text = resp.content
         .filter((b): b is Anthropic.TextBlock => b.type === 'text')
         .map((b) => b.text)
