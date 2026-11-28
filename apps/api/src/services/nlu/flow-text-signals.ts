@@ -920,6 +920,7 @@ const UNDO_EXCLUDE_PREFIX = [
 ];
 const UNDO_PHRASES = [
   'geri al',
+  'undo',
   'yanlis oldu',
   'yanlis eklen',
   'yanlis ekledi',

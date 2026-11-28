@@ -122,13 +122,30 @@ const norm = (s: string | null | undefined): string =>
     .trim();
 
 /** "a|b" any; "!x" negation; plain = substring. */
+/**
+ * Koşullar Türkçe yazıldı; 28.11 kararından beri İngilizce yazan müşteri sabit
+ * metinleri İngilizce görüyor. Bilinen koşul parçalarının İngilizce karşılığı
+ * da aranır ("Pizza Seçimi" → "Pizza selection").
+ */
+const KOSUL_EN: Array<[RegExp, string]> = [
+  [/kaydetmek ister/, 'save this address'],
+  [/adresinizi (tekrar )?yazin/, 'type your delivery address'],
+  [/adres dogru mu/, 'is this address correct'],
+  [/nasil almak/, 'how would you like to get'],
+  [/ secimi$/, ' selection'],
+  [/^secimi$/, 'selection'],
+  [/kvkk|kisisel veri|aydinlatma|kisisel verileriniz islenmektedir/, 'personal data'],
+  [/yanina|eklemek|ister misiniz|onerebiliriz|ekleyelim/, 'add'],
+];
 function kosulTutar(kosul: string, botMetni: string): boolean {
   const t = norm(botMetni);
   const k = kosul.trim();
   if (k.startsWith('!')) return !kosulTutar(k.slice(1), botMetni);
   return k.split('|').some((p) => {
     const n = norm(p);
-    return n.length > 0 && t.includes(n);
+    if (n.length === 0) return false;
+    if (t.includes(n)) return true;
+    return KOSUL_EN.some(([re, en]) => re.test(n) && t.includes(norm(n.replace(re, en))));
   });
 }
 
@@ -139,7 +156,7 @@ function kosulTutar(kosul: string, botMetni: string): boolean {
  */
 function kosulMetni(bot: string): string {
   const lines = bot.split('\n');
-  const i = lines.findIndex((l) => /^\s*\d+\.\s.*Seçimi/.test(l));
+  const i = lines.findIndex((l) => /^\s*\d+\.\s.*(Seçimi|selection:|Choose your)/.test(l));
   return i > 0 ? lines.slice(i).join('\n') : bot;
 }
 
@@ -172,11 +189,12 @@ function standartCevap(botMetni: string, siradaki: string | null, dil: string): 
   const b = norm(botMetni);
   const m = norm(siradaki || '');
   const en = dil === 'en';
-  if (/teslimat adresinizi (tekrar )?yazin/.test(b) && !b.includes('adres dogru mu')) {
+  const adresDogru = b.includes('adres dogru mu') || b.includes('is this address correct');
+  if ((/teslimat adresinizi (tekrar )?yazin/.test(b) || /type your delivery address/.test(b)) && !adresDogru) {
     return siradaki && ADRES_RE.test(m) ? null : en ? 'Gul Street No 5 Apt 3, Akcakoca' : 'Gül Sokak No 5 Daire 3 Akçakoca';
   }
-  if (b.includes('adres dogru mu')) return siradaki && EVET_HAYIR_RE.test(m) ? null : en ? 'yes' : 'evet';
-  if (b.includes('kaydetmek ister')) return siradaki && EVET_HAYIR_RE.test(m) ? null : en ? 'no' : 'hayır';
+  if (adresDogru) return siradaki && EVET_HAYIR_RE.test(m) ? null : en ? 'yes' : 'evet';
+  if (b.includes('kaydetmek ister') || b.includes('save this address')) return siradaki && EVET_HAYIR_RE.test(m) ? null : en ? 'no' : 'hayır';
   return null;
 }
 
@@ -232,7 +250,7 @@ async function sonDurumOku(tenantId: string, conversationId: string, taslakGorul
 
 /** İngilizce malzeme → Türkçe kök (bot notu Türkçe yazabilir: "onion" → "Soğan olmasın"). */
 const MALZEME: Record<string, string[]> = {
-  onion: ['sogan'], onions: ['sogan'], corn: ['misir'], basil: ['feslegen'], mushroom: ['mantar'], mushrooms: ['mantar'],
+  red: ['kirmizi'], ham: ['jambon'], onion: ['sogan'], onions: ['sogan'], corn: ['misir'], basil: ['feslegen'], mushroom: ['mantar'], mushrooms: ['mantar'],
   pepper: ['biber'], peppers: ['biber'], chili: ['biber', 'aci'], olive: ['zeytin'], olives: ['zeytin'], cheese: ['peynir'],
   tomato: ['domates'], tomatoes: ['domates'], garlic: ['sarimsak'], sausage: ['sosis'], salami: ['salam'], sauce: ['sos'],
   ketchup: ['ketcap'], mayo: ['mayonez'], mayonnaise: ['mayonez'], pickle: ['tursu'], pickles: ['tursu'], spicy: ['aci'],
@@ -243,8 +261,10 @@ const MALZEME: Record<string, string[]> = {
 /** Bir sözcüğün kök eşleşmesi: ilk 4 harf (Türkçe ekler: sogansiz / sogan olmasin), İngilizce malzemenin Türkçesi de olur. */
 function kokVar(metin: string, sozcuk: string): boolean {
   const t = norm(metin);
-  const words = norm(sozcuk).split(' ').filter((w) => w.length >= 3);
+  let words = norm(sozcuk).split(' ').filter((w) => w.length >= 3);
   if (words.length === 0) return true;
+  // Çok sözcüklü malzemede baş ad yeter ("çeri domates" ↔ bot "Cheri domates", "red pepper" ↔ "kırmızı biber")
+  if (words.length > 1) words = [words[words.length - 1]];
   return words.every((w) => {
     const kokler = [w, ...(MALZEME[w] ?? [])];
     return kokler.some((k) => t.includes(k.slice(0, Math.min(4, k.length))));

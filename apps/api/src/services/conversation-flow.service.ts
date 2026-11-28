@@ -69,6 +69,7 @@ type MenuItemWithGroups = Prisma.MenuItemGetPayload<{
 }>;
 import { WHATSAPP_KVKK_MESSAGE, WHATSAPP_KVKK_ACCEPTED, WHATSAPP_MARKETING_ASK, WHATSAPP_MARKETING_ACCEPTED, WHATSAPP_MARKETING_DECLINED } from './legal-texts';
 import { createLogger } from '../logger';
+import { customerLanguageService } from './customer-language.service';
 import { whatsappConfigService } from './whatsapp-config.service';
 import { whatsappProviderService } from './whatsapp-provider.service';
 import { parseOptionPicks, parseOptionEdit, isSameAgainAnswer, isQuestionNotPick, isYouChooseAnswer } from './nlu/option-answer';
@@ -248,6 +249,15 @@ export class ConversationFlowService {
 
     const ctx: FlowContext = { tenantId, conversationId, conversation, message, payload };
     let currentPhase = (conversation.phase as ConversationPhase) || 'IDLE';
+
+    // Customer language (owner decision 28.11.2026): an English-writing
+    // customer gets the fixed texts in English (whatsapp.service). Typed text
+    // only — a tapped button's title is the bot's own wording.
+    if (message.kind === 'TEXT' && message.text && !(payload as any)?.interactive) {
+      try {
+        await customerLanguageService.observe(conversationId, message.text);
+      } catch { /* default Turkish */ }
+    }
 
     // Agent takeover guard: if an agent has locked this conversation,
     // the bot stays completely silent. Only the agent responds via inbox.

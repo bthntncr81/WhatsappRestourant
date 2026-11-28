@@ -33,6 +33,7 @@ import { menuService } from '../menu.service';
 import { parseOptionPicks } from './option-answer';
 import { modelRouterService, RouteDecision } from '../ai/model-router.service';
 import { claudeClientService } from '../ai/claude-client.service';
+import { customerLanguageService } from '../customer-language.service';
 import { trainingCaptureService } from '../ai/training-capture.service';
 import { createLogger } from '../../logger';
 import {
@@ -756,6 +757,7 @@ export class NluOrchestratorService {
       ) {
         await this.applyHybridClarificationReply({
           tenantId,
+          conversationId,
           userText,
           result,
           route,
@@ -1225,6 +1227,7 @@ KURALLAR:
    */
   private async applyHybridClarificationReply(opts: {
     tenantId: string;
+    conversationId?: string;
     userText: string;
     result: OrchestrationResult;
     route: RouteDecision;
@@ -1248,6 +1251,9 @@ KURALLAR:
           ' Baska urun veya fiyat uydurma.';
       }
       situation += ' "Gorevlimiz kontrol edecek", "temsilci", "size donecegiz" gibi ifadeler ASLA kullanma.';
+      if (opts.conversationId && (await customerLanguageService.get(opts.conversationId)) === 'en') {
+        situation += ' Musteri Ingilizce yaziyor: mesaji INGILIZCE yaz (urun adlari menudeki gibi kalsin).';
+      }
       const systemParts = this.buildClaudeReplySystemPromptParts({
         candidates: opts.candidates,
         optionGroups: opts.optionGroups,

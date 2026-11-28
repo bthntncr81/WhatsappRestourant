@@ -3,6 +3,7 @@ import { getConfig } from '@whatres/config';
 import prisma from '../db/prisma';
 import { createLogger } from '../logger';
 import { haikuGatewayService } from './ai/haiku-gateway.service';
+import { customerLanguageService } from './customer-language.service';
 
 const logger = createLogger();
 
@@ -93,12 +94,14 @@ export class UpsellService {
       }
 
       // Generate AI message
+      const english = (await customerLanguageService.get(order.conversationId)) === 'en';
       const message = await this.generateMessage(
         suggestion,
         currentItemNames,
         customerName,
         customerPhone,
         tenantId,
+        english,
       );
 
       return { ...suggestion, message };
@@ -207,6 +210,7 @@ export class UpsellService {
     customerName: string | null,
     customerPhone: string,
     tenantId: string,
+    english = false,
   ): Promise<string> {
     // Check if customer has ordered this item before
     const previousCount = await prisma.orderItem.count({
@@ -226,6 +230,7 @@ export class UpsellService {
       `Onerilen urun: ${suggestion.itemName} (${suggestion.price} TL)`,
       `Musteri bu urunu daha once ${previousCount} kez siparis etmis.`,
       'Samimi bir capraz satis mesaji yaz.',
+      ...(english ? ['Musteri Ingilizce yaziyor: mesaji INGILIZCE yaz (urun adlari menudeki gibi kalsin).'] : []),
     ].join('\n');
 
     if (haikuGatewayService.isEnabled()) {
@@ -254,7 +259,7 @@ export class UpsellService {
 
     // If no AI available, use a template-based message
     if (!this.client) {
-      return this.getFallbackMessage(suggestion, currentItemNames, customerName, previousCount);
+      return this.getFallbackMessage(suggestion, currentItemNames, customerName, previousCount, english);
     }
 
     try {
@@ -274,7 +279,7 @@ export class UpsellService {
       logger.warn({ err }, 'AI upsell message generation failed, using fallback');
     }
 
-    return this.getFallbackMessage(suggestion, currentItemNames, customerName, previousCount);
+    return this.getFallbackMessage(suggestion, currentItemNames, customerName, previousCount, english);
   }
 
   /**
@@ -285,9 +290,16 @@ export class UpsellService {
     currentItemNames: string[],
     customerName: string | null,
     previousCount: number,
+    english = false,
   ): string {
     const name = customerName ? `${customerName}, ` : '';
     const price = `${suggestion.price.toFixed(0)} TL`;
+
+    if (english) {
+      return previousCount > 0
+        ? `${name}how about ${suggestion.itemName} again? Only ${price}!`
+        : `${name}${suggestion.itemName} goes great with ${currentItemNames[0]}! ${price}`;
+    }
 
     if (previousCount > 0) {
       return `${name}${suggestion.itemName}'i unuttun sanki :) sadece ${price}!`;

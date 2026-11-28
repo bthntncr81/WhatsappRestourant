@@ -1,6 +1,7 @@
 import prisma from '../db/prisma';
 import { inboxService } from './inbox.service';
 import { conversationFlowService } from './conversation-flow.service';
+import { customerLanguageService } from './customer-language.service';
 import { orderPaymentService } from './order-payment.service';
 import { createLogger } from '../logger';
 import { WhatsAppWebhookPayload } from '@whatres/shared';
@@ -173,7 +174,8 @@ export class ChatbotService {
   private buildReplyText(botResponses: BotMessage[]): string {
     return botResponses
       .filter((m) => !this.imageUrlOf(m))
-      .map((m) => m.text)
+      // sentText: the English version an English-writing customer received
+      .map((m) => ((m.payloadJson as any)?.sentText as string | undefined) || m.text)
       .join('\n\n');
   }
 
@@ -215,7 +217,7 @@ export class ChatbotService {
 
     // 2. Parse clarification questions for button choices
     // Pattern: "hangisini istersiniz: Et Döner mi, Tavuk Döner mi?"
-    const hangisiMatch = fullReply.match(/hangisini istersiniz[:\s]+(.+?)(?:\?|$)/i);
+    const hangisiMatch = fullReply.match(/(?:hangisini istersiniz|which one would you like)[:\s]+(.+?)(?:\?|$)/i);
     if (hangisiMatch) {
       const choiceStr = hangisiMatch[1];
       // Split by ", " or " mi, " or " mı, " patterns
@@ -419,6 +421,9 @@ export class ChatbotService {
         geoCheckJson: undefined,
       },
     });
+
+    // The reused test conversation starts again in the default language.
+    await customerLanguageService.reset(conversation.id);
 
     logger.info({ tenantId, conversationId: conversation.id }, 'Chatbot session reset');
   }

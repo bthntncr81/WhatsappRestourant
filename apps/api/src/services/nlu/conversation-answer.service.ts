@@ -4,6 +4,7 @@ import prisma from '../../db/prisma';
 import { menuService } from '../menu.service';
 import { createLogger } from '../../logger';
 import { haikuGatewayService } from '../ai/haiku-gateway.service';
+import { customerLanguageService } from '../customer-language.service';
 import { CanonicalMenuExport } from '@whatres/shared';
 
 const logger = createLogger();
@@ -90,6 +91,9 @@ HAIKU NOTU:
 - Musteri Turkce disinda bir dilde (orn. Ingilizce) yazarsa cevabi o dilde yaz; diger butun kurallar aynen gecerli.
 - Cevabi send_answer aracina yaz: scope ("restoran" | "diger") ve reply.
 `;
+/** Appended to the dynamic prompt for an English-writing customer. */
+export const ENGLISH_REPLY_NOTE =
+  '\n\nMUSTERI DILI: Ingilizce. Cevabi INGILIZCE yaz (urun, paket ve secenek adlari menudeki gibi kalsin; fiyatlar TL).';
 const HISTORY_TURNS = 8;
 const MAX_REPLY_CHARS = 600;
 /** Prompt budget for the menu block (~3k tokens worst case). */
@@ -146,6 +150,12 @@ export class ConversationAnswerService {
       recentProducts,
       priceObjection: !!input.priceObjection,
     });
+    // English-writing customer (owner decision 28.11): the prompt says "Turkce
+    // yaz" and the history holds the Turkish texts the flow stored, so the
+    // language is stated explicitly. Turkish customers' prompt is unchanged.
+    if ((await customerLanguageService.get(input.conversationId)) === 'en') {
+      promptParts.dynamic += ENGLISH_REPLY_NOTE;
+    }
     const system = promptParts.stable + promptParts.dynamic;
 
     const turns: Array<{ role: 'user' | 'assistant'; content: string }> = history

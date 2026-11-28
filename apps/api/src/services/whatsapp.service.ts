@@ -3,6 +3,8 @@ import { geoService } from './geo.service';
 import { whatsappProviderService } from './whatsapp-provider.service';
 import { whatsappConfigService } from './whatsapp-config.service';
 import { createLogger } from '../logger';
+import { customerLanguageService } from './customer-language.service';
+import { toEnglish, titleToEnglish, buttonsToEnglish, sectionsToEnglish } from './customer-text-en';
 import {
   WhatsAppWebhookPayload,
   MessageDto,
@@ -127,6 +129,21 @@ export class WhatsAppService {
   // ==================== SEND MESSAGES ====================
 
   /**
+   * True when the bot's fixed texts go out in English for this conversation
+   * (owner decision 28.11.2026). Agent messages (senderUserId) are never
+   * touched. The DB row keeps the Turkish text the flow built (its history
+   * checks look for Turkish markers); `sentText` holds what the customer got.
+   */
+  private async isEnglish(conversationId: string, senderUserId?: string): Promise<boolean> {
+    if (senderUserId) return false;
+    try {
+      return (await customerLanguageService.get(conversationId)) === 'en';
+    } catch {
+      return false;
+    }
+  }
+
+  /**
    * Get per-tenant WhatsApp config (cached per request context)
    */
   private async getTenantConfig(tenantId: string): Promise<{ phoneNumberId: string; accessToken: string } | null> {
@@ -152,6 +169,8 @@ export class WhatsAppService {
     senderUserId?: string,
   ): Promise<{ messageId: string; externalId?: string }> {
     const conversation = await inboxService.getConversation(tenantId, conversationId);
+    const en = await this.isEnglish(conversationId, senderUserId);
+    const sent = en ? toEnglish(text) : text;
 
     // Store message in DB
     const message = await inboxService.createMessage(
@@ -160,7 +179,7 @@ export class WhatsAppService {
       'OUT',
       'TEXT',
       text,
-      senderUserId ? undefined : { isSystemMessage: true },
+      senderUserId ? undefined : { isSystemMessage: true, ...(sent !== text ? { sentText: sent } : {}) },
       senderUserId,
     );
 
@@ -169,9 +188,9 @@ export class WhatsAppService {
       const tenantConfig = await this.getTenantConfig(tenantId);
       let result;
       if (tenantConfig) {
-        result = await whatsappProviderService.sendTextWithConfig(conversation.customerPhone, text, tenantConfig);
+        result = await whatsappProviderService.sendTextWithConfig(conversation.customerPhone, sent, tenantConfig);
       } else {
-        result = await whatsappProviderService.sendText(conversation.customerPhone, text);
+        result = await whatsappProviderService.sendText(conversation.customerPhone, sent);
       }
       return { messageId: message.id, externalId: result.messageId };
     } catch (error) {
@@ -187,20 +206,24 @@ export class WhatsAppService {
   async sendInteractiveButtons(
     tenantId: string,
     conversationId: string,
-    body: string,
-    buttons: Array<{ id: string; title: string }>,
-    header?: string,
+    bodyIn: string,
+    buttonsIn: Array<{ id: string; title: string }>,
+    headerIn?: string,
   ): Promise<{ messageId: string; externalId?: string }> {
     const conversation = await inboxService.getConversation(tenantId, conversationId);
+    const en = await this.isEnglish(conversationId);
+    const body = en ? toEnglish(bodyIn) : bodyIn;
+    const buttons = en ? buttonsToEnglish(buttonsIn) : buttonsIn;
+    const header = en && headerIn ? titleToEnglish(toEnglish(headerIn)) : headerIn;
 
-    // Store in DB as system message with payload
+    // Store in DB as system message with payload (buttons as sent; ids unchanged)
     const message = await inboxService.createMessage(
       tenantId,
       conversationId,
       'OUT',
       'TEXT',
-      body,
-      { isSystemMessage: true, interactive: { buttons } },
+      bodyIn,
+      { isSystemMessage: true, interactive: { buttons }, ...(body !== bodyIn ? { sentText: body } : {}) },
     );
 
     try {
@@ -229,17 +252,19 @@ export class WhatsAppService {
   async sendLocationRequest(
     tenantId: string,
     conversationId: string,
-    bodyText: string,
+    bodyTextIn: string,
   ): Promise<{ messageId: string; externalId?: string }> {
     const conversation = await inboxService.getConversation(tenantId, conversationId);
+    const en = await this.isEnglish(conversationId);
+    const bodyText = en ? toEnglish(bodyTextIn) : bodyTextIn;
 
     const message = await inboxService.createMessage(
       tenantId,
       conversationId,
       'OUT',
       'TEXT',
-      bodyText,
-      { isSystemMessage: true, type: 'location_request' },
+      bodyTextIn,
+      { isSystemMessage: true, type: 'location_request', ...(bodyText !== bodyTextIn ? { sentText: bodyText } : {}) },
     );
 
     try {
@@ -265,20 +290,25 @@ export class WhatsAppService {
   async sendListMessage(
     tenantId: string,
     conversationId: string,
-    body: string,
-    buttonText: string,
-    sections: Array<{ title: string; rows: Array<{ id: string; title: string; description?: string }> }>,
-    header?: string,
+    bodyIn: string,
+    buttonTextIn: string,
+    sectionsIn: Array<{ title: string; rows: Array<{ id: string; title: string; description?: string }> }>,
+    headerIn?: string,
   ): Promise<{ messageId: string; externalId?: string }> {
     const conversation = await inboxService.getConversation(tenantId, conversationId);
+    const en = await this.isEnglish(conversationId);
+    const body = en ? toEnglish(bodyIn) : bodyIn;
+    const buttonText = en ? titleToEnglish(buttonTextIn) : buttonTextIn;
+    const sections = en ? sectionsToEnglish(sectionsIn) : sectionsIn;
+    const header = en && headerIn ? titleToEnglish(toEnglish(headerIn)) : headerIn;
 
     const message = await inboxService.createMessage(
       tenantId,
       conversationId,
       'OUT',
       'TEXT',
-      body,
-      { isSystemMessage: true, interactive: { type: 'list', sections } },
+      bodyIn,
+      { isSystemMessage: true, interactive: { type: 'list', sections }, ...(body !== bodyIn ? { sentText: body } : {}) },
     );
 
     try {
@@ -310,6 +340,7 @@ export class WhatsAppService {
     caption?: string,
   ): Promise<{ messageId: string; externalId?: string }> {
     const conversation = await inboxService.getConversation(tenantId, conversationId);
+    if (caption && (await this.isEnglish(conversationId))) caption = toEnglish(caption);
 
     const message = await inboxService.createMessage(
       tenantId, conversationId, 'OUT', 'IMAGE',
