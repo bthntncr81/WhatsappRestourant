@@ -22,6 +22,19 @@ export interface ConversationDto {
   unreadCount?: number;
   customerLat?: number | null;
   customerLng?: number | null;
+  /** Customer asked for a person and no staff reply yet (since this time) */
+  humanWaitingSince?: string | null;
+  humanSeen?: boolean;
+}
+
+/** An open "customer wants a person" request (panel alert) */
+export interface HumanRequestDto {
+  conversationId: string;
+  customerName: string | null;
+  customerPhone: string;
+  requestedAt: string;
+  seen: boolean;
+  busyNoticeSent: boolean;
 }
 
 export interface MessageDto {
@@ -150,6 +163,14 @@ export class InboxService {
   }
 
   // ==================== CONVERSATIONS ====================
+
+  getHumanRequests(): Observable<ApiResponse<HumanRequestDto[]>> {
+    return this.http.get<ApiResponse<HumanRequestDto[]>>(`${environment.apiBaseUrl}/inbox/human-requests`);
+  }
+
+  markHumanSeen(conversationId: string): Observable<ApiResponse<null>> {
+    return this.http.post<ApiResponse<null>>(`${environment.apiBaseUrl}/inbox/conversations/${conversationId}/human-seen`, {});
+  }
 
   getConversations(params?: {
     status?: ConversationStatus;

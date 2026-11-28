@@ -13,6 +13,7 @@ import {
   hasQuestionSignal as textHasQuestionSignal,
   misspeltPaymentChoice,
   isCancelQuestionOrRefusal,
+  isHumanRequestWithdrawn,
   hasPersonalQuestionSignal,
   isAddressConfirmReply,
   isAddressRejectReply,
@@ -73,6 +74,7 @@ type MenuItemWithGroups = Prisma.MenuItemGetPayload<{
 import { WHATSAPP_KVKK_MESSAGE, WHATSAPP_KVKK_ACCEPTED, WHATSAPP_MARKETING_ASK, WHATSAPP_MARKETING_ACCEPTED, WHATSAPP_MARKETING_DECLINED } from './legal-texts';
 import { createLogger } from '../logger';
 import { customerLanguageService } from './customer-language.service';
+import { humanHandoffService } from './human-handoff.service';
 import { parseConfiguredOptionSwap, parseOptionalToggle, type SwapLine, type ToggleLine } from './nlu/option-swap';
 import { findPackSwitch } from './nlu/pack-switch';
 import { computeEffectivePrice } from './nlu/orchestrator.service';
@@ -374,7 +376,16 @@ export class ConversationFlowService {
       const resetWords = normalizedText.split(/\s+/).filter(Boolean);
       const trReset = ['sifirla', 'sıfırla', 'bastan', 'baştan'].some((k) => normalizedText.includes(k));
       const enReset = ['reset', 'start over', 'start again', 'from scratch'].some((k) => normalizedText.includes(k));
-      const resetCmd = trReset || (enReset && (resetWords.length <= 5 || normalizedText.startsWith('reset') || normalizedText.startsWith('start')));
+      // In a longer English sentence the reset counts as a request form only
+      // ("wait wait, start over please, I forgot…", "can we start over?",
+      // "let's start again") — 28.11 rerun EN-192.
+      const rawLower = (ctx.message.text || '').toLowerCase().replace(/[’']/g, '');
+      const enResetRequest =
+        /(^|[,.!?;:]\s*|\b(please|pls|lets|let us|can we|could we|i want to|i wanna|we want to|want to|need to|id like to|wed like to)\s+)(reset|start over|start again|start from scratch|begin again)\b/.test(rawLower) &&
+        !/\b(did|was|has|had|worked|already)\b[^.?!]*\b(reset|start over|start again)\b/.test(rawLower);
+      const resetCmd =
+        trReset ||
+        (enReset && (resetWords.length <= 5 || normalizedText.startsWith('reset') || normalizedText.startsWith('start') || enResetRequest));
       if (currentPhase !== 'IDLE' && resetCmd) {
         logger.info({ tenantId, conversationId, phase: currentPhase }, 'User requested conversation reset');
         await this.cancelActiveOrder(ctx); // also clears an open option step
@@ -428,6 +439,15 @@ export class ConversationFlowService {
 
       // A request for a person (owner decision 28.11: hand over AND keep
       // taking the order — the bot is not silenced, staff are told).
+      // "boşver, gerek kalmadı" / "never mind" while a person request is open:
+      // closed, no busy notice later (the message itself goes on as usual).
+      if (
+        message.kind === 'TEXT' && message.text && (conversation as any).humanRequestedAt &&
+        !(conversation as any).humanRepliedAt && !(conversation as any).humanClosedAt &&
+        isHumanRequestWithdrawn(message.text)
+      ) {
+        await humanHandoffService.close(tenantId, conversationId).catch(() => undefined);
+      }
       if (message.kind === 'TEXT' && message.text && conversation.flowSubState !== 'SURVEY_COMMENT' && isHumanRequest(message.text)) {
         await this.handleHumanRequest(ctx, message.text);
         return;
@@ -5953,6 +5973,8 @@ export class ConversationFlowService {
 
   private async cancelActiveOrder(ctx: FlowContext): Promise<void> {
     await this.clearOrderSubState(ctx);
+    // An open "person please" request goes with the order (no busy notice later)
+    await humanHandoffService.close(ctx.tenantId, ctx.conversationId).catch(() => undefined);
     const orderId = ctx.conversation.activeOrderId;
     if (!orderId) return;
 
@@ -6105,6 +6127,10 @@ export class ConversationFlowService {
       where: { tenantId, conversationId, kind: 'SYSTEM', text: { startsWith: ConversationFlowService.HUMAN_REQUEST_MARKER }, createdAt: { gt: since } },
       select: { id: true },
     });
+    // Panel alert + busy-notice timer (human-handoff.service)
+    await humanHandoffService.markRequested(tenantId, conversationId).catch((error) =>
+      logger.warn({ error, tenantId, conversationId }, 'Could not record the person request'),
+    );
     if (!recent) {
       const note = `${ConversationFlowService.HUMAN_REQUEST_MARKER} Musteri yetkiliyle gorusmek istiyor: «${raw.slice(0, 300)}»`;
       await prisma.message.create({ data: { tenantId, conversationId, direction: 'OUT', kind: 'SYSTEM', text: note } });

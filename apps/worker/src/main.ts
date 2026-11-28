@@ -1,6 +1,7 @@
 import { getConfig } from '@whatres/config';
 import { broadcastService } from '../../api/src/services/broadcast.service';
 import { inactivityTimeoutService } from '../../api/src/services/inactivity-timeout.service';
+import { humanHandoffService } from '../../api/src/services/human-handoff.service';
 import { billingService } from '../../api/src/services/billing.service';
 import { posIntegrationService } from '../../api/src/services/pos-integration.service';
 import prisma from '../../api/src/db/prisma';
@@ -54,6 +55,12 @@ const INACTIVITY_CHECK_INTERVAL_MS = 30_000;
 
 async function processInactivityTimeouts() {
   try {
+    // "Person please" with no staff reply in time → one busy notice
+    const busy = await humanHandoffService.sendBusyNotices().catch((err) => {
+      console.error('Human busy notice error:', err);
+      return 0;
+    });
+    if (busy > 0) console.log(`Human busy notice: ${busy} sent`);
     const warnings = await inactivityTimeoutService.sendInactivityWarnings();
     const cancellations = await inactivityTimeoutService.cancelInactiveOrders();
     if (warnings.warned > 0 || cancellations.cancelled > 0) {

@@ -1,3 +1,4 @@
+import { HumanRequestAlertComponent } from '../human-request-alert/human-request-alert.component';
 import { Component } from '@angular/core';
 import { SidebarComponent } from '../sidebar/sidebar.component';
 import { TopbarComponent } from '../topbar/topbar.component';
@@ -5,12 +6,13 @@ import { TopbarComponent } from '../topbar/topbar.component';
 @Component({
   selector: 'app-shell',
   standalone: true,
-  imports: [SidebarComponent, TopbarComponent],
+  imports: [SidebarComponent, TopbarComponent, HumanRequestAlertComponent],
   template: `
     <div class="shell">
       <app-sidebar />
       <div class="shell-main">
         <app-topbar />
+        <app-human-request-alert />
         <main class="shell-content">
           <ng-content />
         </main>

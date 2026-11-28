@@ -1,5 +1,6 @@
 import { Component, OnInit, OnDestroy, inject, signal, computed, ViewChild, ElementRef } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import { ActivatedRoute } from '@angular/router';
 import { FormsModule } from '@angular/forms';
 import {
   InboxService,
@@ -80,6 +81,7 @@ import { IconComponent } from '../../shared/icon.component';
                 class="conversation-item"
                 [class.active]="selectedConversationId() === conv.id"
                 [class.pending]="conv.status === 'PENDING_AGENT'"
+                [class.human-waiting]="!!conv.humanWaitingSince"
                 (click)="selectConversation(conv)"
               >
                 <div class="conv-avatar">
@@ -102,6 +104,9 @@ import { IconComponent } from '../../shared/icon.component';
                   </div>
                 </div>
                 <div class="conv-status">
+                  @if (conv.humanWaitingSince) {
+                    <span class="human-badge" data-testid="human-waiting-badge">İnsan bekliyor</span>
+                  }
                   <span class="status-badge" [attr.data-status]="conv.status">
                     {{ getStatusLabel(conv.status) }}
                   </span>
@@ -632,6 +637,19 @@ import { IconComponent } from '../../shared/icon.component';
         text-overflow: ellipsis;
       }
 
+      .conversation-item.human-waiting {
+        border-left: 3px solid var(--color-danger, #d93025);
+      }
+      .human-badge {
+        display: inline-block;
+        margin-bottom: 4px;
+        padding: 2px 6px;
+        border-radius: var(--radius-sm, 6px);
+        background: var(--color-danger, #d93025);
+        color: #fff;
+        font-size: 11px;
+        white-space: nowrap;
+      }
       .conv-status {
         flex-shrink: 0;
       }
@@ -1338,6 +1356,9 @@ export class InboxComponent implements OnInit, OnDestroy {
   @ViewChild('messagesContainer') messagesContainer!: ElementRef;
 
   private inboxService = inject(InboxService);
+  private route = inject(ActivatedRoute);
+  /** ?c=<id> from the "customer wants a person" banner: opened after the list loads */
+  private pendingOpenId: string | null = null;
   private authService = inject(AuthService);
 
   // State
@@ -1385,6 +1406,10 @@ export class InboxComponent implements OnInit, OnDestroy {
   private heartbeatInterval: ReturnType<typeof setInterval> | null = null;
 
   ngOnInit(): void {
+    this.route.queryParamMap.subscribe((q) => {
+      this.pendingOpenId = q.get('c');
+      if (this.pendingOpenId) this.openPending();
+    });
     this.loadAgents();
     this.loadSummary();
     this.loadConversations();
@@ -1463,6 +1488,7 @@ export class InboxComponent implements OnInit, OnDestroy {
         next: (response) => {
           if (response.success && response.data) {
             this.conversations.set(response.data.conversations);
+            this.openPending();
           }
           this.loading.set(false);
         },
@@ -1552,7 +1578,21 @@ export class InboxComponent implements OnInit, OnDestroy {
     });
   }
 
+  private openPending(): void {
+    const id = this.pendingOpenId;
+    const conv = id ? this.conversations().find((c) => c.id === id) : null;
+    if (conv) {
+      this.pendingOpenId = null;
+      this.selectConversation(conv);
+    }
+  }
+
   selectConversation(conv: ConversationDto): void {
+    // Opening a waiting "person please" conversation stops the panel alert
+    if (conv.humanWaitingSince && !conv.humanSeen) {
+      this.inboxService.markHumanSeen(conv.id).subscribe({ error: () => undefined });
+    }
+
     // Release lock from previous conversation
     const prevConvId = this.selectedConversationId();
     if (prevConvId && this.currentLock()?.isOwnLock) {

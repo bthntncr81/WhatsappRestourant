@@ -58,8 +58,11 @@ export class InboxService {
       prisma.conversation.count({ where }),
     ]);
 
+    // Waiting "person please" requests first (oldest first), then by last message
+    const mapped = conversations.map((c) => this.mapConversationToDto(c));
+    const waiting = mapped.filter((c) => c.humanWaitingSince).sort((a, b) => a.humanWaitingSince!.localeCompare(b.humanWaitingSince!));
     return {
-      conversations: conversations.map((c) => this.mapConversationToDto(c)),
+      conversations: [...waiting, ...mapped.filter((c) => !c.humanWaitingSince)],
       total,
     };
   }
@@ -268,6 +271,15 @@ export class InboxService {
     // 1. Save the message to DB
     const message = await this.createMessage(tenantId, conversationId, 'OUT', 'TEXT', text, undefined, senderUserId);
 
+    // A staff reply answers an open "person please" request: no busy notice,
+    // the panel alert stops (human-handoff.service; inline to avoid a cycle).
+    await prisma.conversation
+      .updateMany({
+        where: { id: conversationId, tenantId, humanRequestedAt: { not: null }, humanRepliedAt: null, humanClosedAt: null },
+        data: { humanRepliedAt: new Date(), humanSeenAt: new Date() },
+      })
+      .catch((error: unknown) => logger.warn({ error, tenantId, conversationId }, 'Could not mark the person request answered'));
+
     // 2. Actually send it via WhatsApp — this was previously missing,
     //    causing messages to appear in the inbox but never reach the customer.
     try {
@@ -407,6 +419,11 @@ export class InboxService {
       customerLng: conversation.customerLng,
       isWithinService: conversation.isWithinService,
       nearestStoreId: conversation.nearestStoreId,
+      humanWaitingSince:
+        conversation.humanRequestedAt && !conversation.humanRepliedAt && !conversation.humanClosedAt
+          ? new Date(conversation.humanRequestedAt).toISOString()
+          : null,
+      humanSeen: !!conversation.humanSeenAt,
     };
   }
 

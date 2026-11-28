@@ -1750,3 +1750,18 @@ test('rerun 28.11 IDLE: after a question the chat is IDLE — a cancel of the or
   assert.equal(placed.status, 'CANCELLED', bodies(s.sent));
   assert.ok(queries.some((q) => q.where?.createdAt?.gte), 'only a recent order (3 h)');
 });
+
+test('rerun EN-192: "wait wait, start over please, I forgot my friends are coming" resets; a sentence about a reset does not', async () => {
+  for (const text of ['wait wait, start over please, I forgot my friends are coming', "ok let's start over, my friends are coming too", 'can we start again from the beginning please']) {
+    const s = setupFlow({ phase: 'PAYMENT_METHOD_SELECTION' });
+    await send(text);
+    assert.ok(said(s.sent, /Konuşma sıfırlandı/), `${text}: ${bodies(s.sent)}`);
+    resetAll();
+  }
+  for (const text of ['good that the reset worked last time, now cash please', 'the app already did start over once, card']) {
+    const s = setupFlow({ phase: 'PAYMENT_METHOD_SELECTION' });
+    await send(text);
+    assert.ok(!said(s.sent, /Konuşma sıfırlandı/), `${text}: ${bodies(s.sent)}`);
+    resetAll();
+  }
+});

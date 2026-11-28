@@ -421,6 +421,11 @@ export class ChatbotService {
         customerLng: null,
         isWithinService: null,
         geoCheckJson: undefined,
+        humanRequestedAt: null,
+        humanSeenAt: null,
+        humanRepliedAt: null,
+        humanBusyNoticeAt: null,
+        humanClosedAt: null,
       },
     });
 

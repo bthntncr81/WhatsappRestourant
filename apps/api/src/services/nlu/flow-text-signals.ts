@@ -1191,6 +1191,15 @@ export function isBareMenuMention(raw: string): boolean {
 const HUMAN_REQUEST_TR = /\b(destek|insan|bot degil|yetkili|temsilci|mudurle|mudurunuz|mudurunuzle|muduru|sorumlu|personel(le|iniz|inizle)?|canli destek|operator|gercek (bir )?(kisi|insan)|insanla|bir insan|biriyle gorus|biriyle konus|telefonla (gorus|konus)|beni arayin|beni arasin)\b/;
 const HUMAN_REQUEST_EN = /\b(human|real person|real human|manager|supervisor|representative|staff member|talk to (someone|somebody|a person|staff)|speak (to|with) (someone|somebody|a person|staff|the owner)|call me( back)?|customer service|live support)\b/;
 
+/**
+ * The customer withdraws a request for a person: "boşver gerek kalmadı",
+ * "tamam yetkiliye gerek yok", "never mind", "no need anymore".
+ */
+export function isHumanRequestWithdrawn(raw: string): boolean {
+  const t = ` ${foldTr(raw).replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim()} `;
+  return /( bosver\w*| gerek (kalmadi|yok)| vazgectim| ihtiyac (kalmadi|yok)| aramayin| aramaniza gerek| never ?mind| no need| not needed| forget about it| don t (need|bother)| dont (need|bother)| it s fine| its fine| all good)( |$)/.test(t);
+}
+
 /** "kapıya gelince beni arayın", "call me when you arrive": a delivery note, not a request for a person. */
 const COURIER_CALL = /\b(gelince|gelmeden|geldiginde|kapiya|kapida|kurye|varinca|when you (arrive|get here|are here)|on arrival|before you (come|arrive)|at the door|outside)\b/;
 
