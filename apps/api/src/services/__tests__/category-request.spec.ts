@@ -19,10 +19,8 @@ import type { FakePrisma } from './fakes/prisma';
 import {
   betterMultiPack,
   categoryFamily,
-  clampUncuedQuantities,
   detectCategoryRequest,
   hasMultiPackCue,
-  hasQuantityCue,
   isMultiPackName,
   renderCategoryListing,
   CategoryMenu,
@@ -667,42 +665,6 @@ test('flow OPTION_SELECTION: "tatlı var mı" lists desserts and keeps the open 
 
 // ---------------------------------------------------------------- 28.11 panel test findings
 
-test('quantity cue: digits, number words, birer / ikişer / ikisinden, tane, adet — not the article "bir"', () => {
-  for (const t of ['2 karışık', "2'li eko", '3x kola', 'iki ayran', 'ikişer tane', 'ikisinden de', 'birer tane', 'üç adet', 'yarım porsiyon', 'on tane', 'duble']) {
-    assert.equal(hasQuantityCue(t), true, t);
-  }
-  for (const t of ['Karışık', 'bir karışık', 'bir de kola', 'karışık olsun', 'Gurme pizza', 'tek istiyorum']) {
-    assert.equal(hasQuantityCue(t), false, t);
-  }
-});
-
-test('clamp: "Karışık" with no number anywhere → one Karışık, a repeated add is dropped', () => {
-  const items = [
-    { menuItemId: 'i-k', qty: 2, action: 'add', optionSelections: [] },
-    { menuItemId: 'i-k', qty: 1, action: 'add', optionSelections: [] },
-    { menuItemId: 'i-p', qty: 3, action: 'keep', optionSelections: [] },
-    { menuItemId: 'i-x', qty: 2, action: 'remove', optionSelections: [] },
-  ];
-  assert.equal(clampUncuedQuantities(items, 'Karışık', 'iptal'), 2);
-  assert.deepEqual(items.map((i) => [i.menuItemId, i.qty, i.action]), [['i-k', 1, 'add'], ['i-p', 3, 'keep'], ['i-x', 2, 'remove']]);
-});
-
-test('clamp: a number in this message or in the previous one is kept ("2 döner" → "tavuk olsun")', () => {
-  const a = [{ menuItemId: 'i-k', qty: 2, action: 'add' }];
-  assert.equal(clampUncuedQuantities(a, '2 karışık', null), 0);
-  assert.equal(a[0].qty, 2);
-  const b = [{ menuItemId: 'i-td', qty: 2, action: 'add' }];
-  assert.equal(clampUncuedQuantities(b, 'tavuk olsun', '2 döner istiyorum'), 0);
-  assert.equal(b[0].qty, 2);
-  // different options are different lines, not a repeat
-  const c = [
-    { menuItemId: 'i-k', qty: 1, action: 'add', optionSelections: [{ o: 'büyük' }] },
-    { menuItemId: 'i-k', qty: 1, action: 'add', optionSelections: [{ o: 'küçük' }] },
-  ];
-  assert.equal(clampUncuedQuantities(c, 'karışık büyük ve küçük', null), 0);
-  assert.equal(c.length, 2);
-});
-
 const PACKS = [
   { menuItemId: 'b-ef-2', name: "2'li Efsane Pizza" },
   { menuItemId: 'b-ef-2i', name: "2'li Efsane Pizza + İçecek" },
@@ -714,18 +676,41 @@ const PACKS = [
 ];
 const pack = (id: string) => PACKS.find((p) => p.menuItemId === id)!;
 
-test('pack: "bir de 2li eko pizza" with 2\'li Efsane chosen → 2\'li Eko (same number, plain)', () => {
+test('pack: "bir de 2li eko pizza" with 2\'li Efsane chosen → 2\'li Eko; "içecekli" → the + İçecek one', () => {
   assert.equal(betterMultiPack(pack('b-ef-2'), PACKS, 'bir de 2li eko pizza')?.menuItemId, 'b-eko-2');
+  assert.equal(betterMultiPack(pack('b-ef-2'), PACKS, "2'li Eko pizzası alayım")?.menuItemId, 'b-eko-2');
   assert.equal(betterMultiPack(pack('b-ef-2i'), PACKS, "2'li eko pizza içecekli")?.menuItemId, 'b-eko-2i');
 });
 
-test('pack: the model\'s choice stays when the text does not name another kind, or on a tie', () => {
+test('pack: the model\'s choice stays when the text names it, names no other pack in full, or says "without"', () => {
   assert.equal(betterMultiPack(pack('b-ef-2'), PACKS, "2'li efsane pizza"), null);
   assert.equal(betterMultiPack(pack('b-ef-2'), PACKS, '2li pizza'), null);
+  assert.equal(betterMultiPack(pack('b-ef-2'), PACKS, '2li eko'), null);
   assert.equal(betterMultiPack(pack('b-eko-2i'), PACKS, '2li eko pizza'), null);
+  assert.equal(betterMultiPack(pack('b-eko-2i'), PACKS, '2li eko pizza kolalı'), null);
   // never another number, never a single product
   assert.equal(betterMultiPack(pack('b-ef-3'), PACKS.filter((p) => p.menuItemId !== 'b-eko-3'), '3lü eko pizza'), null);
   assert.equal(betterMultiPack(pack('i-margherita'), PACKS, 'eko margherita'), null);
+});
+
+test('review: negations and loose prefixes never swap to a pack the customer did not ask for', () => {
+  const more = [
+    ...PACKS,
+    { menuItemId: 'b-bu-2', name: "2'li Burger" },
+    { menuItemId: 'b-bu-2p', name: "2'li Burger + Patates" },
+    { menuItemId: 'b-pz-2', name: "2'li Pizza" },
+    { menuItemId: 'b-pz-2s', name: "2'li Sosisli Pizza" },
+    { menuItemId: 'b-pz-2k', name: "2'li Pizza + Kola" },
+  ];
+  const p = (id: string) => more.find((x) => x.menuItemId === id)!;
+  for (const t of ['2li efsane pizza içecek istemiyorum', '2li efsane pizza içeceksiz']) {
+    assert.equal(betterMultiPack(p('b-ef-2'), more, t), null, t);
+  }
+  assert.equal(betterMultiPack(p('b-bu-2'), more, '2li burger patatessiz'), null);
+  assert.equal(betterMultiPack(p('b-pz-2'), more, '2li pizza sos olmasın'), null);
+  assert.equal(betterMultiPack(p('b-pz-2'), more, 'kolay gelsin 2li pizza'), null);
+  // "içeceksiz" with the wrong kind chosen: the plain pack of the named kind
+  assert.equal(betterMultiPack(p('b-ef-2i'), more, '2li eko pizza içeceksiz')?.menuItemId, 'b-eko-2');
 });
 
 const EKO2_GROUPS = new Map([
@@ -766,28 +751,27 @@ test('orchestrator: the model picks 2\'li Efsane for "bir de 2li eko pizza" → 
   assert.equal(r.pendingOptionSelection?.groupName, 'Eko Pizza Seçimi');
 });
 
-test('orchestrator: "Margherita" after "iptal" with qty 2 from the model → 1 in the cart', async () => {
-  setupNlu({ candidates: [{ menuItemId: 'i-margherita', name: 'Margherita', score: 0.9 }] });
-  stub(llmExtractorService, 'extractOrder', async () => ({
-    items: [{ menuItemId: 'i-margherita', qty: 2, action: 'add', optionSelections: [], extras: [], notes: '', itemConfidence: 0.9 }],
+test('review: two pack lines are never swapped (no merging "2li efsane ve 2li eko" into one)', async () => {
+  setupNlu({
+    candidates: [
+      { menuItemId: 'b-ef-2', name: "2'li Efsane Pizza", score: 0.8 },
+      { menuItemId: 'b-eko-2', name: "2'li Eko Pizza", score: 0.8 },
+    ],
+    optionGroups: EKO2_GROUPS,
+  });
+  const line = (id: string) => ({ menuItemId: id, qty: 1, action: 'add', optionSelections: [], extras: [], notes: '', itemConfidence: 0.9 });
+  const calls = stub(llmExtractorService, 'extractOrder', async () => ({
+    items: [line('b-ef-2'), line('b-ef-2')],
     missingFields: [],
     confidence: 0.9,
     clarificationQuestion: null,
     orderNotes: null,
   }));
   backDraft(null);
-  fake.__handlers.message = {
-    findMany: async () => [
-      { direction: 'IN', text: 'Margherita' },
-      { direction: 'OUT', text: 'Sipariş iptal edildi.' },
-      { direction: 'IN', text: 'iptal' },
-      { direction: 'OUT', text: "2'li Eko Pizza\n1. Eko Pizza Seçimi:" },
-      { direction: 'IN', text: '2li eko pizza' },
-    ],
-  };
-  await nluOrchestratorService.processMessage('t1', 'c1', 'm1', 'Margherita');
-  const created = writes('order', 'create')[0]?.args.data.items.create;
-  assert.deepEqual(created?.map((i: any) => [i.menuItemName, i.qty]), [['Margherita', 1]]);
+  await nluOrchestratorService.processMessage('t1', 'c1', 'm1', '2li eko pizza ve 2li efsane pizza');
+  assert.equal(calls.length, 1);
+  const created = writes('order', 'create')[0]?.args.data.items.create ?? [];
+  assert.ok(!created.some((i: any) => i.menuItemId === 'b-eko-2'), JSON.stringify(created));
 });
 
 test('orchestrator: "2 margherita" keeps the 2', async () => {

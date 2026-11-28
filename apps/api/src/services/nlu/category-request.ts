@@ -166,68 +166,13 @@ export function categoryFamily(categoryName: string, menu: CategoryMenu[]): stri
   return all.filter((c) => c.words.some((w) => shared.includes(w))).map((c) => c.name);
 }
 
-// ---------------------------------------------------------------- extraction guards
+// ---------------------------------------------------------------- pack guard
 //
-// WHY (panel Chatbot Test, High Five, 28.11.2026): a bare "Karışık" put
-// "2x Karışık" in the cart (the model carried a "2" from an earlier "2li eko
-// pizza" in the history), and "bir de 2li eko pizza" once started a
-// "2'li Efsane Pizza" although "2'li Eko Pizza" was a candidate. Both are model
-// slips the text itself contradicts, so they are corrected without the model.
-
-/**
- * A quantity the customer wrote: a digit ("2", "2'li", "3x"), a number word,
- * "birer / ikişer", "ikisinden", "tane", "adet", "yarım", "çift", "duble".
- * "bir" alone is not one — it is the Turkish article. Number words match as a
- * prefix on purpose: a false cue only skips the clamp (= the old behaviour).
- */
-export function hasQuantityCue(raw: string): boolean {
-  return words(raw).some(
-    (w) =>
-      /\d/.test(w) ||
-      /^(iki|uc|dort|bes|alti|yedi|sekiz|dokuz|birer|tane|adet|yarim|cift|duble)/.test(w) ||
-      /^on(ar|lu|u)?$/.test(w)
-  );
-}
-
-export interface ExtractedLine {
-  menuItemId: string;
-  qty: number;
-  action?: string;
-  optionSelections?: unknown;
-}
-
-/**
- * No quantity in this message nor in the customer's previous one → one of each
- * product: an "add" with qty > 1 becomes 1 and a repeated "add" of the same
- * product (same options) is dropped. The previous message counts because the
- * answer to "Et döner mi tavuk mu?" after "2 döner" legitimately carries its 2.
- * Returns how many lines were changed.
- */
-export function clampUncuedQuantities(
-  items: ExtractedLine[],
-  userText: string,
-  previousUserText: string | null
-): number {
-  if (hasQuantityCue(userText) || (previousUserText && hasQuantityCue(previousUserText))) return 0;
-  let changed = 0;
-  const seen = new Set<string>();
-  for (let i = 0; i < items.length; i++) {
-    const it = items[i];
-    if ((it.action || 'add') !== 'add') continue;
-    const key = `${it.menuItemId}|${JSON.stringify(it.optionSelections ?? [])}`;
-    if (seen.has(key)) {
-      items.splice(i--, 1);
-      changed++;
-      continue;
-    }
-    seen.add(key);
-    if (it.qty > 1) {
-      it.qty = 1;
-      changed++;
-    }
-  }
-  return changed;
-}
+// WHY (panel Chatbot Test, High Five, 28.11.2026): "bir de 2li eko pizza" once
+// started a "2'li Efsane Pizza" although "2'li Eko Pizza" was a candidate (the
+// same text gave the right pack the next time — the model is not consistent).
+// The text contradicts that choice, so it is corrected without the model —
+// narrowly: a wrong swap would put a product nobody asked for in the cart.
 
 function packNumber(name: string): string | null {
   return /^\s*(\d+)/.exec(foldTr(name))?.[1] ?? null;
@@ -239,13 +184,28 @@ function contentStems(text: string): string[] {
     .map(categoryStem);
 }
 
+const NEGATIONS = new Set(['istemiyorum', 'istemiyoruz', 'istemem', 'olmasin', 'olmadan', 'yok', 'haric', 'degil']);
+
 /**
- * The model picked numbered pack `chosen`, but another candidate pack with the
- * same number shares more words with the text ("bir de 2li eko pizza": 2'li Eko
- * Pizza, not 2'li Efsane Pizza). Returns that pack — the shortest name among
- * the best, so a swap never adds "+ İçecek" unasked — or null to keep the
- * model's choice (also on a tie). A word matches by prefix either way:
- * "içecekli" ↔ "İçecek", "pizzalı" ↔ "Pizza".
+ * Words the customer asked FOR: "içeceksiz", "içecek istemiyorum", "patates
+ * olmasın" are left out — those name what they do not want.
+ */
+function wantedStems(text: string): string[] {
+  const ws = words(text);
+  return ws
+    .filter((w, i) => w.length >= 3 && !/\d/.test(w) && !/(siz|suz)$/.test(w) && !NEGATIONS.has(ws[i + 1] ?? ''))
+    .map(categoryStem);
+}
+
+/**
+ * The model picked numbered pack `chosen`, but its name says something the text
+ * does not ("efsane" in "bir de 2li eko pizza") while another candidate pack
+ * with the same number is named in full by the text ("2'li Eko Pizza": eko +
+ * pizza). Returns that pack — the most specific one when several are, none on a
+ * tie — or null to keep the model's choice. A text word may carry a suffix
+ * ("içecekli" names "İçecek"); a name word never matches a shorter text word
+ * ("sos" does not name "Sosisli"). The caller uses it only when the extraction
+ * holds a single pack line.
  */
 export function betterMultiPack<T extends { menuItemId: string; name: string }>(
   chosen: T,
@@ -253,22 +213,31 @@ export function betterMultiPack<T extends { menuItemId: string; name: string }>(
   userText: string
 ): T | null {
   if (!isMultiPackName(chosen.name)) return null;
+  const said = wantedStems(userText);
+  const named = (name: string) => {
+    const ws = contentStems(name);
+    return ws.length > 0 && ws.every((w) => said.some((s) => s === w || s.startsWith(w)));
+  };
+  if (named(chosen.name)) return null;
   const num = packNumber(chosen.name);
-  const said = contentStems(userText);
-  const score = (name: string) =>
-    contentStems(name).filter((w) => said.some((s) => s.startsWith(w) || w.startsWith(s))).length;
-  const own = score(chosen.name);
-  let best: T | null = null;
-  let bestScore = own;
-  for (const c of candidates) {
-    if (c.menuItemId === chosen.menuItemId || !isMultiPackName(c.name) || packNumber(c.name) !== num) continue;
-    const s = score(c.name);
-    if (s > bestScore || (best && s === bestScore && contentStems(c.name).length < contentStems(best.name).length)) {
-      best = c;
-      bestScore = s;
-    }
-  }
-  return best;
+  const own = contentStems(chosen.name);
+  // Only a different KIND (a word the chosen pack does not have: "eko" for
+  // "efsane"). A plainer version of the same pack ("2'li Eko Pizza" for
+  // "2'li Eko Pizza + İçecek") is not a correction — "kolalı" may well be the
+  // model reading "+ İçecek" right.
+  const pool = candidates.filter(
+    (c) =>
+      c.menuItemId !== chosen.menuItemId &&
+      isMultiPackName(c.name) &&
+      packNumber(c.name) === num &&
+      named(c.name) &&
+      contentStems(c.name).some((w) => !own.includes(w))
+  );
+  if (pool.length === 0) return null;
+  const size = (c: T) => contentStems(c.name).length;
+  const max = Math.max(...pool.map(size));
+  const best = pool.filter((c) => size(c) === max);
+  return best.length === 1 ? best[0] : null;
 }
 
 function price(p: number): string {
