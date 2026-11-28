@@ -82,6 +82,7 @@ type MenuItemWithGroups = Prisma.MenuItemGetPayload<{
 import { WHATSAPP_KVKK_MESSAGE, WHATSAPP_KVKK_ACCEPTED, WHATSAPP_MARKETING_ASK, WHATSAPP_MARKETING_ACCEPTED, WHATSAPP_MARKETING_DECLINED } from './legal-texts';
 import { createLogger } from '../logger';
 import { customerLanguageService } from './customer-language.service';
+import { turkishNlpService } from './nlu/turkish-nlp.service';
 import redis from '../db/redis';
 import { humanHandoffService, isClosedByWorkingHours, HUMAN_CLOSED_REPLY } from './human-handoff.service';
 import { parseConfiguredOptionSwap, parseOptionalToggle, type SwapLine, type ToggleLine } from './nlu/option-swap';
@@ -1081,13 +1082,24 @@ export class ConversationFlowService {
             // The model guesses a pick only when the text could name one: never
             // for a next-step word ("yes confirm") or gibberish ("asdfgh
             // pizzaaa kolaaa" became Pepperoni — TR-259, EN-333).
+            // Word-based next-step check: the substring intents read "s-eve-n up"
+            // as "eve" (delivery) and blocked a drink pick (rerun EN-153).
             const nextStepText =
-              this.isConfirmIntent(deaccentTr(text)) || isOrderDonePhrase(text) || this.isPickupIntent(text) ||
-              this.isDeliveryIntent(text) || this.matchesKeyword(text, CASH_KEYWORDS) || this.matchesKeyword(text, CARD_KEYWORDS);
+              this.isConfirmIntent(deaccentTr(text)) || isOrderDonePhrase(text) || !!statedDeliveryType(selectedOption) ||
+              this.matchesKeyword(text, CASH_KEYWORDS) || this.matchesKeyword(text, CARD_KEYWORDS);
+            // Could the text name an option at all? English and misspelt names
+            // are what the model is for ("water" → Su, "ay tea mnago" → İceTea
+            // Mango); gibberish with no option-like word is not ("asdfgh
+            // pizzaaa kolaaa" became Pepperoni — TR-259).
             const mayNameOption = (() => {
-              const ws = foldedWords(selectedOption).filter((w) => w.length >= 3);
-              const os = allOptions.flatMap(({ o }) => foldedWords(o.name)).filter((w) => w.length >= 3);
-              return ws.some((w) => os.some((o) => o.startsWith(w.slice(0, 3)) || w.startsWith(o.slice(0, 3))));
+              const raws = [selectedOption, ...turkishNlpService.expandSlang(selectedOption)];
+              const ws = [...new Set(raws.flatMap((r) => foldedWords(r)))].filter((w) => w.length >= 2);
+              const os = [...new Set(allOptions.flatMap(({ o }) => foldedWords(o.name)))].filter((w) => w.length >= 2);
+              const near = (a: string, b: string) =>
+                a === b ||
+                (a.length >= 3 && b.length >= 3 && (a.includes(b) || b.includes(a) || a.slice(0, 3) === b.slice(0, 3))) ||
+                (a.length >= 4 && b.length >= 4 && a[0] === b[0] && [...a].filter((c) => b.includes(c)).length >= Math.min(a.length, b.length) - 1);
+              return ws.some((w) => os.some((o) => near(w, o)));
             })();
             if (picks.length === 0 && takeBacks.length === 0 && !typedQuestion && !listReplyTitle && message.kind === 'TEXT' &&
                 !isYouChooseAnswer(selectedOption) && !nextStepText && mayNameOption && haikuGatewayService.isEnabled()) {
@@ -1274,8 +1286,8 @@ export class ConversationFlowService {
         // A next-step word while a pick is still open (onay, gel al, nakit…):
         // say what is missing instead of "anlayamadım" on every message.
         const nextStepWord =
-          this.isConfirmIntent(deaccentTr(text)) || isOrderDonePhrase(text) || this.isPickupIntent(text) ||
-          this.isDeliveryIntent(text) || this.matchesKeyword(text, CASH_KEYWORDS) || this.matchesKeyword(text, CARD_KEYWORDS) ||
+          this.isConfirmIntent(deaccentTr(text)) || isOrderDonePhrase(text) || !!statedDeliveryType(rawOpt) ||
+          this.matchesKeyword(text, CASH_KEYWORDS) || this.matchesKeyword(text, CARD_KEYWORDS) ||
           classifyAddressText(rawOpt).kind === 'full';
         if (nextStepWord) {
           await this.sendText(ctx, 'Önce paketteki seçimi tamamlayalım, hemen ardından devam ediyoruz.');

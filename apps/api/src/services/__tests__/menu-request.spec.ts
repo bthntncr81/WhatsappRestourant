@@ -1913,3 +1913,15 @@ test('sınıflama 28.11 E: "ekstra cheddar koyun meat fivelardan birine" splits 
   assert.equal(created[0]?.data.optionsJson[0].optionName, 'ekstra cheddar');
   assert.equal(s.nluCalls.length, 0);
 });
+
+test('rerun 28.11: in an option step "seven up" is no delivery word ("s-eve-n"), "paket" still is a next-step word', async () => {
+  const s = setupFlow({ phase: 'ORDER_COLLECTING', conv: { flowSubState: 'OPTION_SELECTION' } });
+  burgerOptionStep();
+  await send('can the last pepsi be a seven up');
+  assert.ok(!said(s.sent, /Önce paketteki seçimi tamamlayalım/), bodies(s.sent));
+  resetAll();
+  const s2 = setupFlow({ phase: 'ORDER_COLLECTING', conv: { flowSubState: 'OPTION_SELECTION' } });
+  burgerOptionStep();
+  await send('paket servis olsun');
+  assert.ok(said(s2.sent, /Önce paketteki seçimi tamamlayalım/), bodies(s2.sent));
+});
