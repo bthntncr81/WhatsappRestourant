@@ -4,14 +4,27 @@
     {
       "name": "api",
       "runtimeExecutable": "pnpm",
-      "runtimeArgs": ["start:api"],
+      "runtimeArgs": [
+        "start:api"
+      ],
       "port": 3000
     },
     {
       "name": "web",
       "runtimeExecutable": "pnpm",
-      "runtimeArgs": ["start:web"],
+      "runtimeArgs": [
+        "start:web"
+      ],
       "port": 4200
+    },
+    {
+      "name": "api-kopya",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "scripts/senaryo/panel-kopya.mjs",
+        "api"
+      ],
+      "port": 3000
     }
   ]
 }

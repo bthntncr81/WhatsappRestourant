@@ -602,7 +602,7 @@ test('isHumanRequest: requests for a person, not other uses of the words', async
     'kapıya gelince beni arayın', 'Kurye gelmeden önce beni arasın lütfen', 'Please call me when you arrive', 'Kola soğuk mudur?',
     'doğru mudur', 'personel kaç kişi', 'personeliniz çok ilgili', 'personel çok kabaydı arayan da olmadı', 'arada bir de kola ekle'])
     assert.ok(!isHumanRequest(t), t);
-  for (const t of ['müdürünüzle görüşmek istiyorum', 'personelle konuşabilir miyim', 'yetkili var mı'])
+  for (const t of ['müdürünüzle görüşmek istiyorum', 'personelle konuşabilir miyim', 'yetkili var mı', 'merhaba yetkiliyle görüşmek istiyorum', 'temsilciyle konuşmak istiyorum', 'bir yetkiliye bağlar mısınız', 'operatöre bağlayın'])
     assert.ok(isHumanRequest(t), t);
 });
 

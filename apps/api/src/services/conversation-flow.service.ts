@@ -753,9 +753,11 @@ export class ConversationFlowService {
         tenantId, conversationId, message.id, text,
       );
 
+      // Owner decision 28.11: a person is called AND the bot keeps going
+      // (the old path silenced the bot in AGENT_HANDOFF).
       if (addResult.needsAgentHandoff) {
-        await this.sendText(ctx, TEMPLATES.agentHandoff);
-        return 'AGENT_HANDOFF';
+        await this.handleHumanRequest(ctx, message.text || '');
+        return 'IDLE';
       }
 
       if (addResult.draftOrderId && addResult.itemsExtracted) {
@@ -800,8 +802,8 @@ export class ConversationFlowService {
     );
 
     if (result.needsAgentHandoff) {
-      await this.sendText(ctx, TEMPLATES.agentHandoff);
-      return 'AGENT_HANDOFF';
+      await this.handleHumanRequest(ctx, message.text || '');
+      return 'IDLE';
     }
 
     // Option selection needed — ask via interactive list before confirming order

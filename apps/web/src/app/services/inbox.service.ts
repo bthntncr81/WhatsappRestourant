@@ -165,11 +165,15 @@ export class InboxService {
   // ==================== CONVERSATIONS ====================
 
   getHumanRequests(): Observable<ApiResponse<HumanRequestDto[]>> {
-    return this.http.get<ApiResponse<HumanRequestDto[]>>(`${environment.apiBaseUrl}/inbox/human-requests`);
+    return this.http.get<ApiResponse<HumanRequestDto[]>>(`${environment.apiBaseUrl}/inbox/human-requests`, this.headers);
   }
 
   markHumanSeen(conversationId: string): Observable<ApiResponse<null>> {
-    return this.http.post<ApiResponse<null>>(`${environment.apiBaseUrl}/inbox/conversations/${conversationId}/human-seen`, {});
+    return this.http.post<ApiResponse<null>>(
+      `${environment.apiBaseUrl}/inbox/conversations/${conversationId}/human-seen`,
+      {},
+      this.headers,
+    );
   }
 
   getConversations(params?: {

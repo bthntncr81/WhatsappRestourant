@@ -1188,7 +1188,7 @@ export function isBareMenuMention(raw: string): boolean {
 
 // "mudur" alone is the question particle "-mudur" folded ("Kola soğuk mudur?"):
 // only the inflected forms count. "personel" needs a talking verb (below).
-const HUMAN_REQUEST_TR = /\b(destek|insan|bot degil|yetkili|temsilci|mudurle|mudurunuz|mudurunuzle|muduru|sorumlu|personel(le|iniz|inizle)?|canli destek|operator|gercek (bir )?(kisi|insan)|insanla|bir insan|biriyle gorus|biriyle konus|telefonla (gorus|konus)|beni arayin|beni arasin)\b/;
+const HUMAN_REQUEST_TR = /\b(destek|insan|insanla|bot degil|yetkili\w*|temsilci\w*|mudurle|mudurunuz|mudurunuzle|muduru|sorumlu\w*|personel(le|iniz|inizle)?|canli destek|operator\w*|gercek (bir )?(kisi|insan)|insanla|bir insan|biriyle gorus|biriyle konus|telefonla (gorus|konus)|beni arayin|beni arasin)\b/;
 const HUMAN_REQUEST_EN = /\b(human|real person|real human|manager|supervisor|representative|staff member|talk to (someone|somebody|a person|staff)|speak (to|with) (someone|somebody|a person|staff|the owner)|call me( back)?|customer service|live support)\b/;
 
 /**
