@@ -1717,3 +1717,20 @@ test('rerun TR-228 UPSELL_OFFERED: "bir büyük ayran ekleyin" adds Büyük Ayra
   await send('evet kola ekle');
   assert.ok(said(s2.sent, /Kola sepete eklendi/), bodies(s2.sent));
 });
+
+test('rerun 28.11 ORDER_CONFIRMED: everyday cancel sentences after the order was placed go to the reject path', async () => {
+  for (const text of ['bi dakika yanlış adres girmişim siparişi iptal edin', 'misafirler gelemeyeceklermiş siparişi tamamen iptal etmek istiyorum',
+    'ok cancel it please, we will go somewhere else', 'Cancel the order. The event was cancelled. Please confirm the cancellation.', 'Yes, cancel it dear, thank you.']) {
+    const s = setupFlow({ phase: 'ORDER_CONFIRMED', order: draftOrder({ status: 'PENDING_CONFIRMATION', externalOrderId: null }) });
+    stub(orderService, 'notifyStaff', async () => 1);
+    await send(text);
+    assert.equal(s.order.status, 'CANCELLED', `${text}: ${bodies(s.sent)}`);
+    resetAll();
+  }
+  for (const text of ['siparişim iptal mi oldu', 'siparişi iptal etmeyin', 'kırk dakika oldu nerede kaldı']) {
+    const s = setupFlow({ phase: 'ORDER_CONFIRMED', order: draftOrder({ status: 'PENDING_CONFIRMATION', externalOrderId: null }) });
+    await send(text);
+    assert.equal(s.order.status, 'PENDING_CONFIRMATION', text);
+    resetAll();
+  }
+});

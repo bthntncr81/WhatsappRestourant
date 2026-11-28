@@ -2539,11 +2539,7 @@ export class ConversationFlowService {
     // restaurant. It used to set CANCELLED directly (no refund, no POS).
     // The payment step clears activeOrderId, so the order is also found by
     // conversation.
-    if (
-      text &&
-      !isCancelQuestionOrRefusal(message.text || '') &&
-      (this.isFullCancelIntent(text) || (await this.isWholeOrderCancel(ctx, message.text || '')))
-    ) {
+    if (text && (await this.isPostConfirmCancel(ctx, message.text || ''))) {
       const order = conversation.activeOrderId
         ? await prisma.order.findFirst({ where: { id: conversation.activeOrderId, tenantId } })
         : await prisma.order.findFirst({
@@ -6289,6 +6285,25 @@ export class ConversationFlowService {
    * 28.11 copy-env run: these long sentences were read as item removals and
    * the order was never cancelled.
    */
+  /**
+   * Cancel of a PLACED order (ORDER_CONFIRMED). There is no cart to edit any
+   * more, so an explicit phrase decides even with other words around it ("ok
+   * cancel it please, we will go somewhere else", "bi dakika yanlış adres
+   * girmişim siparişi iptal edin", "siparişi tamamen iptal etmek istiyorum");
+   * 28.11 rerun: 7 scenarios got a free-text "call the restaurant" instead.
+   * Never a question or a refusal ("iptal mi oldu?", "iptal etmeyin").
+   */
+  private async isPostConfirmCancel(ctx: FlowContext, raw: string): Promise<boolean> {
+    if (!raw.trim() || ctx.message.kind !== 'TEXT' || isCancelQuestionOrRefusal(raw)) return false;
+    if (this.isFullCancelIntent(raw) || (await this.isWholeOrderCancel(ctx, raw))) return true;
+    const t = ` ${foldedWords(raw).join(' ')} `;
+    if (/ (siparis\w*|hepsini|tumunu|order\w*) (\w+ )?(iptal|vazgec)\w*/.test(t)) return true;
+    if (/ (iptal|vazgec)\w* (\w+ )?(siparis\w*) /.test(t)) return true;
+    if (/ cancel (it|that|this|the order|my order|our order|the whole order|everything|all)( |$)/.test(t)) return true;
+    if (/ (cancel|iptal) (edin|et|ediyorum|ediyoruz|edelim|etmek istiyorum|edebilir misiniz|eder misiniz) /.test(t)) return true;
+    return false;
+  }
+
   private async isWholeOrderCancel(ctx: FlowContext, raw: string): Promise<boolean> {
     if (isCancelQuestionOrRefusal(raw)) return false;
     const t = deaccentTr(raw).replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
