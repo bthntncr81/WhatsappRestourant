@@ -50,7 +50,8 @@ const BASES: Array<[RegExp, string]> = [
   [/\b(efsane|legendary|legend)\b/, 'efsane pizza'],
   [/\b(gurme|gourmet)\b/, 'gurme pizza'],
   [/\b(eko|eco|economy)\b/, 'eko pizza'],
-  [/\b(makarna\w*|pasta|pastas)\b/, 'makarna'],
+  // (no bare 'pasta': in Turkish it is a cake — "yanına bir dilim pasta olsun")
+  [/\b(makarna\w*|pastas)\b/, 'makarna'],
 ];
 
 const CHANGE_RE =
@@ -102,10 +103,18 @@ export function requestedShape(raw: string, current: PackShape): PackShape | nul
   }
 
   // Drink / dessert
+  // Pack words only: "içecek olarak ayran olsun" / "içecek pepsi olsun" is a
+  // drink pick, not a "+ İçecek" pack (review 28.11).
   const noDrink = /\b(iceceksiz|no drinks?|without drinks?|icecek istemiyorum|icecek olmasin|icecegi cikar)\b/.test(t);
-  const drink = !noDrink && /\b(icecekli|icecek|with drinks?|drinks|plus drinks?|and drinks?)\b/.test(t);
+  const drink =
+    !noDrink &&
+    (/\b(icecekli|with drinks?|plus drinks?|and drinks?|drinks too|icecek de|hem icecek|icecek ekle\w*|icecekli menu)\b/.test(t) || / \+ ?icecek/.test(t));
   const noDessert = /\b(tatlisiz|no desserts?|without desserts?|tatli istemiyorum|tatli olmasin)\b/.test(t);
-  const dessert = !noDessert && /\b(tatlili|tatli|desserts?|sweets?|with dessert)\b/.test(t);
+  const dessert =
+    !noDessert &&
+    (/\b(tatlili|with desserts?|and desserts?|and (the )?sweet( one)?|with (a )?sweet|tatli de|hem tatli|tatli ekle\w*)\b/.test(t) || / \+ ?tatli/.test(t));
+  // "pizzalardan biri eko pizza olsun" is one pick, not the whole pack
+  if (/\b(biri|birini|birisi|one of|tanesi)\b/.test(t)) return null;
   if (noDrink && current.drink) { next.drink = false; changed = true; }
   if (drink && !current.drink) { next.drink = true; changed = true; }
   if (noDessert && current.dessert) { next.dessert = false; changed = true; }

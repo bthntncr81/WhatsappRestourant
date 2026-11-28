@@ -222,6 +222,17 @@ function setupFlow(s: FlowSetup) {
       if (items?.create) order.items = items.create.map((i: any) => ({ ...i }));
       return order;
     },
+    findFirstOrThrow: async () => {
+      if (!order) throw new Error('not found');
+      return order;
+    },
+    updateMany: async (a: any) => {
+      if (!order || (a.where.status && a.where.status !== order.status) || (a.where.externalOrderId === null && order.externalOrderId)) {
+        return { count: 0 };
+      }
+      Object.assign(order, a.data);
+      return { count: 1 };
+    },
   };
   fake.__handlers.conversation = {
     update: async (a: any) => Object.assign(conv, a.data),
@@ -513,10 +524,25 @@ test('ORDER_CONFIRMED (owner decision 28.11): a placed order not yet at the POS 
     items: [], orderPayments: [{ id: 'p1', method: 'CREDIT_CARD', status: 'SUCCESS' }], conversation: {} };
   fake.__handlers.order = {
     findFirst: async () => placed,
+    findFirstOrThrow: async () => placed,
     update: async (a: any) => Object.assign(placed, a.data),
+    updateMany: async (a: any) => {
+      // atomic claim: status + not at the POS (review 28.11)
+      if (placed.status !== a.where.status || (a.where.externalOrderId === null && placed.externalOrderId)) return { count: 0 };
+      Object.assign(placed, a.data);
+      return { count: 1 };
+    },
   };
+  const staff = stub(orderService, 'notifyStaff', async () => 1);
   const refunds = stub(orderPaymentService, 'initiateRefund', async () => undefined);
+  await send('Siparişim iptal mi oldu?');
+  assert.equal(placed.status, 'PENDING_CONFIRMATION', 'a status question never cancels');
+  s.conv.phase = 'ORDER_CONFIRMED';
+  await send('siparişi iptal etmeyin lütfen');
+  assert.equal(placed.status, 'PENDING_CONFIRMATION', 'a refusal never cancels');
+  s.conv.phase = 'ORDER_CONFIRMED';
   await send('abi maç ertelendi siparişi iptal et');
+  assert.equal(staff.length, 1, 'the restaurant is told the customer cancelled');
   assert.equal(placed.status, 'CANCELLED', bodies(s.sent));
   assert.equal(refunds.length, 1, 'card payment refunded');
   assert.ok(said(s.sent, /Siparisiniz iptal edildi/), bodies(s.sent));
@@ -571,8 +597,13 @@ test('isHumanRequest: requests for a person, not other uses of the words', async
   const { isHumanRequest } = await import('../nlu/flow-text-signals');
   for (const t of ['yetkili biriyle görüşmek istiyorum', 'bot değil insan olsun lütfen', 'canlı destek', 'destek', 'müdürle görüşebilir miyim', 'can I speak to a manager?', 'I want a real person', 'please call me back'])
     assert.ok(isHumanRequest(t), t);
-  for (const t of ['2 pepperoni', 'personel indirimi var mı arkadaşlar için büyük sipariş vereceğiz', 'yetkili servis gibi hızlı olsun'])
+  for (const t of ['2 pepperoni', 'personel indirimi var mı arkadaşlar için büyük sipariş vereceğiz', 'yetkili servis gibi hızlı olsun',
+    // review 28.11
+    'kapıya gelince beni arayın', 'Kurye gelmeden önce beni arasın lütfen', 'Please call me when you arrive', 'Kola soğuk mudur?',
+    'doğru mudur', 'personel kaç kişi', 'personeliniz çok ilgili', 'personel çok kabaydı arayan da olmadı', 'arada bir de kola ekle'])
     assert.ok(!isHumanRequest(t), t);
+  for (const t of ['müdürünüzle görüşmek istiyorum', 'personelle konuşabilir miyim', 'yetkili var mı'])
+    assert.ok(isHumanRequest(t), t);
 });
 
 const UPSELL_CONV = {
@@ -1585,7 +1616,7 @@ test('G11 ORDER_REVIEW: a confirm verb in a short sentence confirms; questions /
     assert.ok(s.sent.some(hasButton('delivery_type_pickup')), `${text}: ${bodies(s.sent)}`);
     resetAll();
   }
-  for (const text of ['onaylamadan önce bir şey soracağım', 'confirm after I check with my wife', 'onaylamayın bekleyin']) {
+  for (const text of ['onaylamadan önce bir şey soracağım', 'confirm after I check with my wife', 'onaylamayın bekleyin', 'bir dakika eşime sorup onaylayacağım', 'biraz düşünüp onaylarım', "I'll confirm in a minute", 'I never confirmed this', 'let me confirm the address first', 'confirm without drinks', 'içecekler hariç onaylıyorum', 'soğansız olsun onaylıyorum']) {
     const s = setupFlow({ phase: 'ORDER_REVIEW' });
     await send(text);
     assert.ok(!s.sent.some(hasButton('delivery_type_pickup')), `${text}: ${bodies(s.sent)}`);
@@ -1656,4 +1687,33 @@ test('G6 ORDER_REVIEW: "add extra cheddar on the acili" adds the optional extra 
   assert.equal(ups[0]?.where.id, 'oi-a');
   assert.equal(ups[0]?.data.unitPrice, 560);
   assert.ok(said(s.sent, /Acılı \(ekstra cheddar\)/), bodies(s.sent));
+});
+
+test('review 28.11 UPSELL_OFFERED: a bare "vazgeçtim" / "iptal" / "cancel" declines the offer only; "siparişi iptal et" cancels the order', async () => {
+  for (const text of ['vazgeçtim', 'iptal', 'cancel']) {
+    const s = setupFlow({ phase: 'ORDER_REVIEW', conv: { ...UPSELL_CONV } });
+    await send(text);
+    assert.equal(s.order.status, 'DRAFT', text);
+    assert.ok(s.sent.some(hasButton('delivery_type_pickup')), `${text}: ${bodies(s.sent)}`);
+    resetAll();
+  }
+  const s = setupFlow({ phase: 'ORDER_REVIEW', conv: { ...UPSELL_CONV } });
+  await send('siparişi iptal et');
+  assert.ok(said(s.sent, /Siparisiniz iptal edildi/), bodies(s.sent));
+});
+
+test('rerun TR-228 UPSELL_OFFERED: "bir büyük ayran ekleyin" adds Büyük Ayran through the NLU, never the offered item', async () => {
+  const s = setupFlow({
+    phase: 'ORDER_REVIEW',
+    conv: { ...UPSELL_CONV },
+    candidates: [{ menuItemId: 'mi-bayran', name: 'Büyük Ayran', score: 0.9 }],
+  });
+  await send('en az tutar 400 mü olmuyor demek, bir büyük ayran ekleyin');
+  assert.ok(!said(s.sent, /Kola sepete eklendi/), bodies(s.sent));
+  assert.equal(s.nluCalls.length, 1, bodies(s.sent));
+  // the offered item named itself still accepts
+  resetAll();
+  const s2 = setupFlow({ phase: 'ORDER_REVIEW', conv: { ...UPSELL_CONV }, candidates: [{ menuItemId: 'mi-kola', name: 'Kola', score: 0.9 }] });
+  await send('evet kola ekle');
+  assert.ok(said(s2.sent, /Kola sepete eklendi/), bodies(s2.sent));
 });

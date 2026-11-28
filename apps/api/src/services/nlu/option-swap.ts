@@ -274,7 +274,10 @@ export interface OptionToggle {
 }
 
 const EXTRA_ALIASES: Array<[RegExp, string]> = [[/\b(extra|ekstra|more|bol)\b/g, 'ekstra']];
-const REMOVE_RE = /\b(olmasin|yok|istemiyorum|vazgectim|vazgec|no|without|remove|cikar|cikarin|kaldir|kaldirin|sil|silin|iptal|dont|don t)\b/;
+const REMOVE_RE = /\b(olmasin|yok|istemiyorum|vazgectim|vazgec|no|without|remove|cikar|cikarin|kaldir|kaldirin|sil|silin|iptal|dont|don t|olmadan|haric|except)\b|\b(?!mis|mus)\w+(siz|suz)\b/;
+/** An add needs an add word ("ekstra cheddar ne kadar?" / "var mı" is a question, not an order). */
+const ADD_RE = /\b(ekle\w*|koy\w*|add|put|with|plus|olsun|istiyorum|isterim|want|yes|evet|please|pls|lutfen|da|de|misiniz|musunuz)\b/;
+const QUESTION_RE = /\?|\b(mi|mu|var mi|ne kadar|kac|how much|is there|do you have|price|fiyat\w*)\b/;
 const ONE_OF_RE = /\b(one of|birine|birisine|bir tanesine|tanesine|birinde)\b/;
 
 /**
@@ -286,13 +289,17 @@ const ONE_OF_RE = /\b(one of|birine|birisine|bir tanesine|tanesine|birinde)\b/;
  */
 export function parseOptionalToggle(raw: string, lines: ToggleLine[]): OptionToggle | null {
   if (!raw || lines.length === 0) return null;
+  if (QUESTION_RE.test(raw.toLocaleLowerCase('tr')) || QUESTION_RE.test(fold(raw))) return null;
   let text = fold(raw);
   for (const [re, to] of EXTRA_ALIASES) text = text.replace(re, to);
+  // "1 high five cheddar daha ekle", "bir de füme cheddar sandviç": a product order, not an extra
+  if (/\b(\d+|bir|iki|uc|one|two|three|daha|another|more of)\b/.test(text) && !/\bekstra\b/.test(text)) return null;
   const words = text.split(' ').filter(Boolean);
   const optionNames = [...new Set(lines.flatMap((l) => l.optionalGroups.flatMap((g) => g.options.map((o) => o.name))))];
   let ms = mentioned(words, optionNames);
-  // "hıfaiiye cheddar yok": the option's last word alone, when it names one option
-  if (ms.length === 0) {
+  // "hıfaiiye cheddar yok": the option's last word alone, when it names one
+  // option — for a REMOVAL only (an add needs the full name: "ekstra cheddar")
+  if (ms.length === 0 && REMOVE_RE.test(text)) {
     const tails = new Map<string, string[]>();
     for (const n of optionNames) {
       const last = fold(n).split(' ').pop()!;
@@ -306,6 +313,7 @@ export function parseOptionalToggle(raw: string, lines: ToggleLine[]): OptionTog
   if (names.length !== 1) return null;
   const optName = names[0];
   const mode: 'add' | 'remove' = REMOVE_RE.test(text) ? 'remove' : 'add';
+  if (mode === 'add' && !ADD_RE.test(text)) return null;
 
   const holders = lines
     .map((l, i) => ({ l, i }))

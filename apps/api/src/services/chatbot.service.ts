@@ -173,6 +173,8 @@ export class ChatbotService {
    */
   private buildReplyText(botResponses: BotMessage[]): string {
     return botResponses
+      // staff-only notes ("[insan-istegi] …") are not bot replies
+      .filter((m) => m.kind !== 'SYSTEM')
       .filter((m) => !this.imageUrlOf(m))
       // sentText: the English version an English-writing customer received
       .map((m) => ((m.payloadJson as any)?.sentText as string | undefined) || m.text)

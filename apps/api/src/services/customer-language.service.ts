@@ -29,20 +29,25 @@ function words(text: string): string[] {
     .filter(Boolean);
 }
 
-/** Words English customers use and Turkish customers practically never do. */
+/**
+ * Words English customers use and Turkish customers practically never do.
+ * Left out on purpose (review 28.11.2026): address words ("No: 5", "Can Apt",
+ * "Hotel", "Room"), dish and menu words ("extra cheese", "water", "Meat
+ * Five", "half"), card / cash — a Turkish customer writes them too.
+ */
 const EN_WORDS = new Set([
   'i', "i'd", "i'm", 'im', "i'll", 'want', 'would', 'like', 'please', 'pls', 'plz', 'the', 'and', 'with', 'without',
-  'yes', 'yeah', 'yep', 'nope', 'can', 'could', 'get', 'my', 'me', 'for', 'to', 'of', 'order', 'delivery',
-  'deliver', 'pickup', 'pick', 'up', 'cash', 'thanks', 'thank', 'you', 'is', 'it', "it's", 'that', 'this',
-  'what', 'how', 'much', 'do', 'does', "don't", 'dont', 'have', 'add', 'remove', 'change', 'instead', 'make',
-  'one', 'two', 'three', 'four', 'five', 'hi', 'hello', 'hey', 'sure', 'cancel', 'confirm', 'street', 'pay',
-  'door', 'an', 'just', 'also', 'actually', 'wait', 'sorry', 'but', 'not', 'we', 'our', 'us', 'some', 'any',
-  'more', 'less', 'large', 'small', 'drink', 'drinks', 'water', 'dessert', 'are', 'there', 'which', 'when',
-  'where', 'need', "let's", 'lets', 'take', 'go', 'send', 'address', 'correct', 'right', 'wrong', 'no',
-  'card', 'please,', 'everything', 'nothing', 'forget', 'done', 'good', 'great', 'fine', 'will', 'be',
-  'room', 'hotel', 'cheese', 'spicy', 'half', 'extra', 'sauce', 'side', 'will', 'should', 'from', 'your',
-  'here', 'now', 'again', 'other', 'another', 'same', 'all', 'only', 'too', 'very', 'then', 'what\'s', 'whats',
+  'yes', 'yeah', 'yep', 'nope', 'could', 'get', 'my', 'me', 'for', 'to', 'of', 'order', 'deliver', 'pick',
+  'thanks', 'thank', 'you', 'it', "it's", 'that', 'this', 'what', 'how', 'much', 'do', 'does', "don't", 'dont',
+  'have', 'add', 'remove', 'change', 'instead', 'make', 'hi', 'hello', 'hey', 'sure', 'cancel', 'confirm',
+  'pay', 'just', 'also', 'actually', 'wait', 'sorry', 'but', 'not', 'we', 'our', 'us', 'some', 'any', 'more',
+  'less', 'are', 'there', 'which', 'when', 'where', 'need', "let's", 'lets', 'take', 'go', 'send',
+  'everything', 'nothing', 'forget', 'done', 'good', 'great', 'fine', 'will', 'be', 'should', 'from', 'your',
+  'here', 'now', 'again', 'other', 'another', 'same', 'all', 'only', 'too', 'very', 'then', "what's", 'whats',
 ]);
+
+/** Common enough in a Turkish customer's message ("thank you", "yes please", "ok"): never decide alone. */
+const EN_WEAK = new Set(['thank', 'thanks', 'you', 'please', 'pls', 'plz', 'yes', 'yeah', 'yep', 'the', 'and', 'sure', 'good', 'great', 'fine', 'done', 'i', 'me', 'my', 'it', 'not', 'with', 'for', 'to', 'of', 'all', 'too', 'very']);
 
 /** Words a Turkish customer writes (ASCII-typed spellings included). */
 const TR_WORDS = new Set([
@@ -66,29 +71,38 @@ const TR_SUFFIX = /(iyorum|ıyorum|uyorum|üyorum|yorum|alım|elim|alim|abilir|e
  * 'en' / 'tr' when the text clearly says so, else null (numbers, emoji, a lone
  * "ok", a bare dish name).
  */
-export function languageScores(text: string | null | undefined): { en: number; tr: number } {
+export function languageScores(text: string | null | undefined): { en: number; tr: number; strong: number } {
   let en = 0;
   let tr = 0;
+  let strong = 0;
+  const seen = new Set<string>();
   for (const w of words(text || '')) {
     if (TR_WORDS.has(w)) tr += 1;
-    else if (EN_WORDS.has(w)) en += 1;
-    else if (w.length > 4 && TR_SUFFIX.test(w)) tr += 1;
+    else if (EN_WORDS.has(w)) {
+      // each English word counts once ("No No 5" / "and and")
+      if (seen.has(w)) continue;
+      seen.add(w);
+      en += 1;
+      if (!EN_WEAK.has(w)) strong += 1;
+    } else if (w.length > 4 && TR_SUFFIX.test(w)) tr += 1;
   }
-  return { en, tr };
+  return { en, tr, strong };
 }
 
 export function detectLanguage(text: string | null | undefined): CustomerLang | null {
-  const { en, tr } = languageScores(text);
-  if (tr === 0 && en >= 2) return 'en';
+  const { en, tr, strong } = languageScores(text);
+  if (tr === 0 && en >= 2 && strong >= 1) return 'en';
   if (en === 0 && tr >= 1) return 'tr';
   // Mixed: a clear majority still decides ("pls 2 margherita ve 1 ayran" → tr).
-  if (en >= 3 && en >= tr * 3) return 'en';
+  if (en >= 3 && strong >= 1 && en >= tr * 3) return 'en';
   if (tr >= 2 && tr >= en * 2) return 'tr';
   return null;
 }
 
 class CustomerLanguageService {
-  private mem = new Map<string, CustomerLang>();
+  /** In-process copy for 60 s (other processes may change the value; 'tr' is cached too). */
+  private mem = new Map<string, { lang: CustomerLang; at: number }>();
+  private static readonly MEM_MS = 60_000;
 
   /** Records the customer's language from an incoming text; returns the conversation's language. */
   async observe(conversationId: string, text: string | null | undefined): Promise<CustomerLang> {
@@ -98,7 +112,7 @@ class CustomerLanguageService {
     // an English customer's lone "tamam" or "evet" keeps the conversation English.
     if (seen === 'tr' && current === 'en' && languageScores(text).tr < 2) seen = null;
     if (seen && seen !== current) {
-      this.mem.set(conversationId, seen);
+      this.mem.set(conversationId, { lang: seen, at: Date.now() });
       try {
         await redis.set(key(conversationId), seen, 'EX', TTL_SECONDS);
       } catch {
@@ -112,17 +126,16 @@ class CustomerLanguageService {
   async get(conversationId: string | null | undefined): Promise<CustomerLang> {
     if (!conversationId) return 'tr';
     const cached = this.mem.get(conversationId);
-    if (cached) return cached;
+    if (cached && Date.now() - cached.at < CustomerLanguageService.MEM_MS) return cached.lang;
+    let lang: CustomerLang = cached?.lang ?? 'tr';
     try {
       const v = await redis.get(key(conversationId));
-      if (v === 'en' || v === 'tr') {
-        this.mem.set(conversationId, v);
-        return v;
-      }
+      lang = v === 'en' || v === 'tr' ? v : 'tr';
     } catch {
-      /* default */
+      /* keep the last known value */
     }
-    return 'tr';
+    this.mem.set(conversationId, { lang, at: Date.now() });
+    return lang;
   }
 
   /** Test / reset helper. */

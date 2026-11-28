@@ -432,7 +432,10 @@ const METHOD_PHRASES = [
  */
 export function misspeltPaymentChoice(raw: string): 'CASH' | null {
   const ws = words(raw);
-  if (ws.length === 0 || ws.length > 4) return null;
+  if (ws.length === 0 || ws.length > 2) return null;
+  // real words one letter off "nakit" / "cash" (review 28.11: "vakit yok acele")
+  const REAL = ['vakit', 'vakti', 'nakil', 'nakli', 'naklit', 'case', 'cast', 'each', 'wash', 'dash', 'bash', 'mash', 'cache', 'cas', 'akit'];
+  if (ws.some((w) => REAL.includes(w))) return null;
   const near = (a: string, b: string) => {
     if (Math.abs(a.length - b.length) > 1) return false;
     const dp = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
@@ -448,6 +451,27 @@ export function misspeltPaymentChoice(raw: string): 'CASH' | null {
   };
   const short = ['nkt', 'nakt', 'nakid', 'nakıt', 'nkit', 'csh', 'kesh', 'kash'];
   return ws.some((w) => short.includes(w) || (w.length >= 4 && (near(w, 'nakit') || near(w, 'cash')))) ? 'CASH' : null;
+}
+
+/**
+ * A cancel word that is NOT a cancel request: a question about it ("Siparişim
+ * iptal mi oldu?", "why did you cancel my order") or a refusal ("siparişi
+ * iptal etmeyin", "siparişten vazgeçmedim", "please don't cancel"). Review
+ * 28.11.2026: after the order was placed these really cancelled it (refund).
+ */
+export function isCancelQuestionOrRefusal(raw: string): boolean {
+  if (!raw) return false;
+  const ws = words(raw);
+  const t = ` ${ws.join(' ')} `;
+  // A status question ("iptal mi oldu", "iptal oldu mu"); a polite request
+  // ("siler misiniz", "Can you cancel it?") is still a cancel request.
+  if (ws.some((w) => ['mi', 'mu', 'midir', 'mudur', 'miydi', 'muydu'].includes(w))) return true;
+  if (/ (is|was|has|have) (my|the|it|our|this) /.test(t) || / (is|was) it /.test(t)) return true;
+  // negative verbs only ("iptal etmeyin"); "iptal etmek istiyorum" is a request
+  if (/ (iptal etme|iptal etmeyin|iptal etmeyiniz|iptal etmesin|iptal etmeyelim|iptal etmedim|iptal etmiyorum|iptal etmeyecegim|vazgecme|vazgecmeyin|vazgecmedim|vazgecmiyorum|silmeyin|silmeyiniz) /.test(t)) return true;
+  if (/ (dont|don t|do not|never|didn t|didnt|did|why|was it|is it|has it|have you|wasn t|isn t) /.test(t)) return true;
+  if (/ (neden|niye|nicin) /.test(t)) return true;
+  return false;
 }
 
 /** hasQuestionSignal plus the personal question particles ("yapabilir miyim", "geçer misiniz"). */
@@ -1162,24 +1186,33 @@ export function isBareMenuMention(raw: string): boolean {
 
 // ==================== HUMAN REQUEST (owner decision 28.11) ====================
 
-const HUMAN_REQUEST_TR = /\b(destek|insan|bot degil|yetkili|temsilci|mudur|mudurle|mudurunuz|sorumlu|personel(le|iniz)?|canli destek|operator|gercek (bir )?(kisi|insan)|insanla|bir insan|biriyle gorus|biriyle konus|telefonla (gorus|konus)|beni arayin|beni arasin)\b/;
+// "mudur" alone is the question particle "-mudur" folded ("Kola soğuk mudur?"):
+// only the inflected forms count. "personel" needs a talking verb (below).
+const HUMAN_REQUEST_TR = /\b(destek|insan|bot degil|yetkili|temsilci|mudurle|mudurunuz|mudurunuzle|muduru|sorumlu|personel(le|iniz|inizle)?|canli destek|operator|gercek (bir )?(kisi|insan)|insanla|bir insan|biriyle gorus|biriyle konus|telefonla (gorus|konus)|beni arayin|beni arasin)\b/;
 const HUMAN_REQUEST_EN = /\b(human|real person|real human|manager|supervisor|representative|staff member|talk to (someone|somebody|a person|staff)|speak (to|with) (someone|somebody|a person|staff|the owner)|call me( back)?|customer service|live support)\b/;
+
+/** "kapıya gelince beni arayın", "call me when you arrive": a delivery note, not a request for a person. */
+const COURIER_CALL = /\b(gelince|gelmeden|geldiginde|kapiya|kapida|kurye|varinca|when you (arrive|get here|are here)|on arrival|before you (come|arrive)|at the door|outside)\b/;
 
 /**
  * "yetkiliyle görüşmek istiyorum", "temsilci", "canlı destek", "real person",
  * "can I speak to a manager": the customer asks for a person. A question
- * about the restaurant's staff is not ("personel kaç kişi") — the request
- * needs a verb of talking / connecting or a bare request word.
+ * about the restaurant's staff is not ("personel kaç kişi", "personeliniz çok
+ * ilgili"), nor a courier instruction ("kapıya gelince beni arayın") —
+ * review 28.11.2026.
  */
 export function isHumanRequest(raw: string): boolean {
   const t = ` ${foldTr(raw).replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim()} `;
+  if (COURIER_CALL.test(t) && /\b(call me|beni ara\w*|arayin|arasin)\b/.test(t)) return false;
   if (HUMAN_REQUEST_EN.test(t)) return true;
   if (!HUMAN_REQUEST_TR.test(t)) return false;
   const ws = t.trim().split(' ');
   const talkVerb =
-    /\b(gorus|konus|bagla|baglayin|baglar|ara|arayin|arasin|ister|istiyorum|istiyoruz|lazim|verin|yazsin|ilgilensin)/.test(t) ||
+    /\b(gorus\w*|konus\w*|bagla\w*|ara|arayin|arasin|arar misiniz|ister|istiyorum|istiyoruz|lazim|verin|yazsin|ilgilensin)\b/.test(t) ||
     // "yetkili var mı", "insan olsun" — only right after the request word
     // ("personel indirimi var mı", "yetkili servis gibi hızlı olsun" are not requests)
-    /\b(yetkili|insan|temsilci|mudur\w*|sorumlu|personel\w*|destek) (var mi|olsun)\b/.test(t);
-  return talkVerb || ws.length <= 3;
+    /\b(yetkili|insan|temsilci|mudur\w*|sorumlu|destek) (var mi|olsun)\b/.test(t);
+  // a bare request word ("yetkili", "canlı destek lütfen"), never "personel …" alone
+  const onlyStaffWord = /\bpersonel\w*\b/.test(t) && !/\b(destek|insan|yetkili|temsilci|mudur\w*|sorumlu|operator)\b/.test(t);
+  return talkVerb || (ws.length <= 3 && !onlyStaffWord);
 }

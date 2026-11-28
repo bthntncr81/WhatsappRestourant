@@ -123,4 +123,12 @@ test('optional extra: add / remove on the named line (G6)', () => {
   assert.equal(parseOptionalToggle('extra cheddar please', cart), null);
   assert.equal(parseOptionalToggle('ekstra cheddar koyun meat fivelardan birine', [tl('Meat Five', 2)]), null);
   assert.equal(parseOptionalToggle('2 pepperoni ekle', cart), null);
+  // review 28.11: questions, product orders and "without" never add a paid extra
+  const one1 = [tl('Karışık')];
+  for (const t of ['ekstra cheddar ne kadar?', 'ekstra cheddar var mı', "cheddar'lı pizza var mı", 'high five cheddar ne kadar', '1 high five cheddar daha ekle', 'bir de füme cheddar sandviç ekleyin', 'extra cheddar olmadan', 'ekstra cheddar']) {
+    const r = parseOptionalToggle(t, one1);
+    assert.ok(r === null || r.mode === 'remove', `${t}: ${JSON.stringify(r)}`);
+  }
+  assert.equal(parseOptionalToggle('extra cheddar olmadan', one1), null); // nothing to remove
+  assert.equal(tg(parseOptionalToggle('evet ekstra cheddar koyun', one1)), '0:add:ekstra cheddar:60');
 });

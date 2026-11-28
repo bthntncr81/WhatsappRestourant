@@ -41,7 +41,8 @@ afterEach(() => {
 test('detectLanguage: clear English / Turkish, ambiguous stays null', () => {
   assert.equal(detectLanguage("Hi, I'd like to order two pizzas please"), 'en');
   assert.equal(detectLanguage('I want 2 margherita and 1 ayran'), 'en');
-  assert.equal(detectLanguage('yes please'), 'en');
+  assert.equal(detectLanguage('can I get a large pizza please'), 'en');
+  assert.equal(detectLanguage('yes please'), null); // weak words alone never decide
   assert.equal(detectLanguage('2 margherita 1 ayran istiyorum'), 'tr');
   assert.equal(detectLanguage('merhaba, bir gurme pizza alabilir miyim'), 'tr');
   assert.equal(detectLanguage('tamam'), 'tr');
@@ -51,6 +52,13 @@ test('detectLanguage: clear English / Turkish, ambiguous stays null', () => {
   assert.equal(detectLanguage('2 margherita'), null);
   assert.equal(detectLanguage('Atatürk Mah. Cumhuriyet Cad. No:12 Daire:5'), null);
   assert.equal(detectLanguage('👍'), null);
+  // review 28.11: addresses, dish names and courtesy words never switch a Turkish customer
+  for (const t of [
+    'Atatürk Cad. No: 12 Daire No: 5', 'Gül Sok. No 5 Kat 2 Daire No 3', 'is yeri No 5', 'No:5 D:3 Can Apt',
+    'thank you', 'extra cheese', 'Mac and Cheese', '2 meat five 1 water', 'Hilton Hotel Room 305', 'no onion please',
+  ]) {
+    assert.notEqual(detectLanguage(t), 'en', t);
+  }
 });
 
 test('observe: sticky language, back to Turkish only on clear evidence', async () => {
@@ -102,6 +110,13 @@ test('toEnglish: English and unknown text pass through unchanged', () => {
   for (const t of ['Sure, the Margherita is 400 TL.', 'Merhaba Ali, bugün nasılsın?', '']) {
     assert.equal(toEnglish(t), t);
   }
+});
+
+test('option list rows are menu data and never translated', async () => {
+  const { sectionsToEnglish } = await import('../customer-text-en');
+  const out = sectionsToEnglish([{ title: 'Seçenekler', rows: [{ id: 'opt_Diger', title: 'Diger' }, { id: 'new_address', title: 'Yeni Adres' }] }]);
+  assert.equal(out[0].rows[0].title, 'Diger');
+  assert.equal(out[0].rows[1].title, 'New address');
 });
 
 test('buttons: titles by wording, ids unchanged, within WhatsApp limits', () => {

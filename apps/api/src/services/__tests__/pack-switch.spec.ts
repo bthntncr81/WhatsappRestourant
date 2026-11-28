@@ -45,6 +45,12 @@ test('no change: picks, questions without a change word, same pack', () => {
     ['2 pepperoni', "2'li Gurme Pizza"],
     ['3lü olsun', "3'lü Gurme Pizza"],
     ['5li olsun', "2'li Gurme Pizza"], // no such pack
+    // review 28.11
+    ['yanına bir dilim pasta olsun', "2'li Gurme Pizza"],
+    ['bir de pasta istiyorum', "2'li Efsane Pizza"],
+    ['içecek olarak ayran olsun', "2'li Gurme Pizza"],
+    ['içecek pepsi olsun', "2'li Gurme Pizza"],
+    ['pizzalardan biri eko pizza olsun', "2'li Gurme Pizza"],
   ] as const) {
     assert.equal(sw(t, cur), null, t);
   }

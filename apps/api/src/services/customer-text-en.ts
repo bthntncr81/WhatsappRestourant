@@ -183,6 +183,7 @@ const PHRASES: Array<[string, string]> = [
   ['Hangi urunu cikaralim? Lutfen urun adini yazin.', 'Which item should I remove? Please type its name.'],
   ['Bu urunu siparisinize ekleyemedim. Eklemek istediginiz urunun adini yazar misiniz?', 'I could not add this item to your order. Could you type the name of the item you want to add?'],
   ['Sepetiniz aynen korundu.', 'Your cart is unchanged.'],
+  ['En yakin sube', 'Nearest branch'],
   ['Az once yazdiginiz siparise devam edelim.', 'Let us continue with the order you just wrote.'],
   ['Az once yazdiginiz siparisi ozel isteginizle birlikte hazirladim, kontrol edip onaylar misiniz?', 'I have prepared the order you just wrote with your special request. Could you check and confirm it?'],
   ['Talebinizi restoran ekibimize ilettim. Bu arada siparisinizle ilgilenmeye devam edebilirim; ne yapmak istersiniz?', 'I have passed your request to our restaurant team. Meanwhile I can keep helping with your order; what would you like to do?'],
@@ -443,10 +444,16 @@ export function sectionsToEnglish<
   return sections.map((s) => ({
     ...s,
     title: titleToEnglish(s.title),
-    rows: s.rows.map((r) => ({
-      ...r,
-      title: titleToEnglish(r.title),
-      ...(r.description ? { description: titleToEnglish(r.description) } : {}),
-    })),
+    // Option rows (opt_*) are menu data: the flow matches the tapped title
+    // against the option name, so they are never translated ("Diğer", "Ev").
+    rows: s.rows.map((r) =>
+      r.id.startsWith('opt_')
+        ? r
+        : {
+            ...r,
+            title: titleToEnglish(r.title),
+            ...(r.description ? { description: titleToEnglish(r.description) } : {}),
+          },
+    ),
   }));
 }

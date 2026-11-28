@@ -47,7 +47,7 @@ import crypto from 'crypto';
 
 const logger = createLogger();
 
-function computeEffectivePrice(
+export function computeEffectivePrice(
   basePrice: number,
   item: { discountType: string | null; discountValue: unknown; discountStartAt: Date | null; discountEndAt: Date | null },
 ): number {

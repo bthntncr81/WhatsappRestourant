@@ -603,14 +603,34 @@ export class OrderService {
       throw new AppError(400, 'INVALID_STATUS', `Cannot reject order with status ${order.status}`);
     }
 
-    const updated = await prisma.order.update({
-      where: { id: orderId },
-      data: {
-        status: 'CANCELLED',
-        rejectionReason: reason,
+    // Atomic: the status (and, for a customer cancel, "not sent to the POS
+    // yet") is checked in the same write — the POS push starts in the
+    // background when the order goes to PENDING_CONFIRMATION (review 28.11).
+    const claimed = await prisma.order.updateMany({
+      where: {
+        id: orderId,
+        tenantId,
+        status: 'PENDING_CONFIRMATION',
+        ...(opts.byCustomer ? { externalOrderId: null } : {}),
       },
+      data: { status: 'CANCELLED', rejectionReason: reason },
+    });
+    if (claimed.count !== 1) {
+      throw new AppError(409, 'ORDER_STATE_CHANGED', 'Order status changed before the reject was applied');
+    }
+    const updated = await prisma.order.findFirstOrThrow({
+      where: { id: orderId, tenantId },
       include: { items: true, store: { select: { id: true, name: true } } },
     });
+
+    // The restaurant learns that the CUSTOMER cancelled (kitchen must not cook it).
+    if (opts.byCustomer) {
+      await this.notifyStaff(
+        tenantId,
+        `*MUSTERI SIPARISI IPTAL ETTI #${updated.orderNumber || 0}*\n\nMusteri: ${order.conversation?.customerName || order.customerPhone || ''}\nTelefon: ${order.customerPhone || ''}\nSiparisi sohbetten iptal etti; hazirlamayin.`,
+        `#${updated.orderNumber || 0} IPTAL (musteri)`,
+      ).catch((error) => logger.warn({ error, tenantId, orderId }, 'Customer-cancel staff notice failed'));
+    }
 
     // Send WhatsApp notification
     try {
@@ -660,6 +680,52 @@ export class OrderService {
       WHERE "tenantId" = ${tenantId}
     `;
     return Number(result[0]?.next_number) || 1;
+  }
+
+  /**
+   * A notice to the restaurant's notify phones: rich text first, the approved
+   * 'order_alert' template as fallback when the 24h window is closed (the
+   * template carries only `templateParam`). Used for "customer wants a
+   * person" and "customer cancelled" (review 28.11: text-only notices were
+   * silently lost outside the window).
+   */
+  async notifyStaff(tenantId: string, message: string, templateParam: string): Promise<number> {
+    const tenant = await prisma.tenant.findUnique({ where: { id: tenantId }, select: { orderNotifyPhones: true } });
+    const phones = tenant?.orderNotifyPhones ?? [];
+    if (phones.length === 0) {
+      logger.warn({ tenantId }, 'No order notify phones — staff notice not sent');
+      return 0;
+    }
+    const waConfig = await whatsappConfigService.getDecryptedConfig(tenantId);
+    if (!waConfig) {
+      logger.warn({ tenantId }, 'WhatsApp config not found, staff notice not sent');
+      return 0;
+    }
+    const cfg = { phoneNumberId: waConfig.phoneNumberId, accessToken: waConfig.accessToken };
+    let sent = 0;
+    for (const phone of phones) {
+      try {
+        await whatsappProviderService.sendTextWithConfig(phone, message, cfg);
+        sent += 1;
+      } catch (textErr: unknown) {
+        try {
+          await whatsappProviderService.sendTemplateWithConfig(
+            phone,
+            'order_alert',
+            'tr',
+            [{ type: 'body', parameters: [{ type: 'text', text: templateParam.slice(0, 60) }] }],
+            cfg,
+          );
+          sent += 1;
+        } catch (templateErr: unknown) {
+          logger.error(
+            { tenantId, phone, textError: String(textErr), templateError: String(templateErr) },
+            'Staff notice failed via both text and template',
+          );
+        }
+      }
+    }
+    return sent;
   }
 
   private async sendOrderNotification(tenantId: string, order: any, conversation: any): Promise<void> {

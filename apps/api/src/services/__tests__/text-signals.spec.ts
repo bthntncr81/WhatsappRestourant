@@ -557,7 +557,7 @@ test('menu card: "menü kartını atar mısınız" / "menü kartı" ask for the 
 test('G10 misspelt cash and personal payment questions (28.11 copy-env)', async () => {
   const { misspeltPaymentChoice, hasPersonalQuestionSignal, isPaymentQuestion } = await import('../nlu/flow-text-signals');
   for (const t of ['cahs', 'nkt', 'nakid', 'nakıt', 'nakitt', 'csh']) assert.equal(misspeltPaymentChoice(t), 'CASH', t);
-  for (const t of ['kart', 'card', 'cart', 'evet', 'paket servis', 'nakit ile karti birlikte nasil yapariz acaba']) assert.equal(misspeltPaymentChoice(t), null, t);
+  for (const t of ['kart', 'card', 'cart', 'evet', 'paket servis', 'nakit ile karti birlikte nasil yapariz acaba', 'vakit', 'vakit yok acele', 'çok vakit geçti', 'nakil', 'case', 'in that case card']) assert.equal(misspeltPaymentChoice(t), null, t);
   assert.ok(hasPersonalQuestionSignal('ödemeyi kapıda kartla yapabilir miyim önce söyleyin'));
   assert.ok(isPaymentQuestion('ödemeyi kapıda mı yapıyorum').asked);
   assert.ok(isPaymentQuestion('can I pay by card at the door?').asked);
