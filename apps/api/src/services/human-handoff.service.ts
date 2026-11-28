@@ -17,13 +17,13 @@ const logger = createLogger();
 
 /** Sent once when no staff reply came in time (English via the send layer). */
 export const HUMAN_BUSY_NOTICE =
-  'Su an yogunluk nedeniyle ekibimiz hemen donemedi; en kisa surede size donecegiz. Bu arada siparisinizle ilgilenmeye devam edebilirim.';
+  'Şu an yoğunluk nedeniyle ekibimiz hemen dönemedi; en kısa sürede size döneceğiz. Bu arada siparişinizle ilgilenmeye devam edebilirim.';
 
 const STALE_MS = 23 * 60 * 60 * 1000;
 
 /** Sent instead of "ilettim" when the restaurant is closed: no busy timer then. */
 export const HUMAN_CLOSED_REPLY =
-  'Talebinizi restoran ekibimize ilettim. Su an kapaliyiz; acildigimizda ekibimiz size donecek. Bu arada siparisinizle ilgili sorularinizi yanitlayabilirim.';
+  'Talebinizi restoran ekibimize ilettim. Şu an kapalıyız; açıldığımızda ekibimiz size dönecek. Bu arada siparişinizle ilgili sorularınızı yanıtlayabilirim.';
 
 /**
  * Is the restaurant closed right now by its working hours (Europe/Istanbul)?

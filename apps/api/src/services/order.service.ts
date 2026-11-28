@@ -627,7 +627,7 @@ export class OrderService {
     if (opts.byCustomer) {
       await this.notifyStaff(
         tenantId,
-        `*MUSTERI SIPARISI IPTAL ETTI #${updated.orderNumber || 0}*\n\nMusteri: ${order.conversation?.customerName || order.customerPhone || ''}\nTelefon: ${order.customerPhone || ''}\nSiparisi sohbetten iptal etti; hazirlamayin.`,
+        `*MÜŞTERİ SİPARİŞİ İPTAL ETTİ #${updated.orderNumber || 0}*\n\nMüşteri: ${order.conversation?.customerName || order.customerPhone || ''}\nTelefon: ${order.customerPhone || ''}\nSiparişi sohbetten iptal etti; hazırlamayın.`,
         `#${updated.orderNumber || 0} IPTAL (musteri)`,
       ).catch((error) => logger.warn({ error, tenantId, orderId }, 'Customer-cancel staff notice failed'));
     }

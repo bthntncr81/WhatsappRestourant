@@ -232,7 +232,8 @@ async function sonDurumOku(tenantId: string, conversationId: string, taslakGorul
   });
   const kayit = !!(conv as any)?.humanRequestedAt || !!istekMesaji;
   const ilettim = await prisma.message.count({
-    where: { tenantId, conversationId, direction: 'OUT', text: { contains: 'Talebinizi restoran ekibimize ilettim' } },
+    // "ilettim" has no accented letter; both spellings of the rest match
+    where: { tenantId, conversationId, direction: 'OUT', text: { contains: 'ekibimize ilettim' } },
   });
   let surdu = conv?.status !== 'PENDING_AGENT' && conv?.phase !== 'AGENT_HANDOFF';
   if (surdu && istekMesaji) {

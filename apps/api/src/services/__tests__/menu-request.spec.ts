@@ -557,7 +557,7 @@ test('ORDER_CONFIRMED: an order already sent to the POS is NOT cancelled from ch
   };
   await send('siparişi iptal et');
   assert.equal(placed.status, 'PENDING_CONFIRMATION');
-  assert.ok(said(s.sent, /restoranimizi arayin/), bodies(s.sent));
+  assert.ok(said(s.sent, /restoranımızı arayın/), bodies(s.sent));
 });
 
 test('ORDER_REVIEW (review 28.11): a note or one-item removal never cancels the whole order', async () => {
@@ -1652,7 +1652,7 @@ test('G3 OPTION_SELECTION: "3lü olsun" switches the pack, keeps the picks that 
   assert.ok(sw, bodies(s.sent));
   assert.equal(sw.data.unitPrice, 1100);
   assert.deepEqual(sw.data.optionsJson.map((o: any) => o.optionName), ['Pepperoni']);
-  assert.ok(said(s.sent, /3'lü Gurme Pizza\* olarak degistirdim/), bodies(s.sent));
+  assert.ok(said(s.sent, /3'lü Gurme Pizza\* olarak değiştirdim/), bodies(s.sent));
   assert.ok(s.sent.some((m) => m.method === 'sendListMessage'), bodies(s.sent));
 });
 
@@ -1770,7 +1770,7 @@ test('manager 28.11: a person request while closed → "we are closed, we will g
   const s = setupFlow({ phase: 'IDLE', order: null });
   closedToday();
   await send('yetkiliyle görüşmek istiyorum');
-  assert.ok(said(s.sent, /Su an kapaliyiz; acildigimizda ekibimiz size donecek/), bodies(s.sent));
+  assert.ok(said(s.sent, /Şu an kapalıyız; açıldığımızda ekibimiz size dönecek/), bodies(s.sent));
   const reqs = writes('conversation', 'updateMany').filter((c) => c.args?.data && 'humanRequestedAt' in c.args.data);
   assert.ok(reqs.length >= 1 && reqs[0].args.data.humanBusyNoticeAt instanceof Date, 'busy timer not set when closed');
   resetAll();

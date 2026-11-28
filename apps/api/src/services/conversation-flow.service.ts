@@ -5010,7 +5010,7 @@ export class ConversationFlowService {
         data: { totalPrice: allItems.reduce((sum, i) => sum + Number(i.unitPrice) * i.qty, 0) },
       });
       logger.info({ conversationId: ctx.conversationId, from: line.menuItemName, to: nextItem.name, kept: kept.length }, 'Pack switched during option step');
-      await this.sendText(ctx, `Tamam, paketi *${nextItem.name}* olarak degistirdim.`);
+      await this.sendText(ctx, `Tamam, paketi *${nextItem.name}* olarak değiştirdim.`);
 
       if (opts.fromSummary) {
         // From the summary: the steps the new pack still needs are asked
@@ -6326,7 +6326,7 @@ export class ConversationFlowService {
         const who = conversation.customerName || conversation.customerPhone;
         await orderService.notifyStaff(
           tenantId,
-          `*MUSTERI YETKILI ISTIYOR*\n\nMusteri: ${who}\nTelefon: ${conversation.customerPhone}\nMesaj: ${raw.slice(0, 300)}`,
+          `*MÜŞTERİ YETKİLİ İSTİYOR*\n\nMüşteri: ${who}\nTelefon: ${conversation.customerPhone}\nMesaj: ${raw.slice(0, 300)}`,
           `Yetkili istiyor: ${conversation.customerPhone}`,
         );
       } catch (error) {
@@ -6338,7 +6338,7 @@ export class ConversationFlowService {
       ctx,
       closedNow
         ? HUMAN_CLOSED_REPLY
-        : 'Talebinizi restoran ekibimize ilettim. Bu arada siparisinizle ilgilenmeye devam edebilirim; ne yapmak istersiniz?',
+        : 'Talebinizi restoran ekibimize ilettim. Bu arada siparişinizle ilgilenmeye devam edebilirim; ne yapmak istersiniz?',
     );
   }
 
@@ -6539,8 +6539,8 @@ export class ConversationFlowService {
         await this.sendText(
           ctx,
           order.status === 'PENDING_CONFIRMATION'
-            ? 'Siparisiniz restorana iletildi; buradan iptal edemiyorum. Iptal icin lutfen restoranimizi arayin.'
-            : 'Siparisiniz hazirlaniyor; bu asamada buradan iptal edilemiyor. Iptal icin lutfen restoranimizi arayin.',
+            ? 'Siparişiniz restorana iletildi; buradan iptal edemiyorum. İptal için lütfen restoranımızı arayın.'
+            : 'Siparişiniz hazırlanıyor; bu aşamada buradan iptal edilemiyor. İptal için lütfen restoranımızı arayın.',
         );
         return 'ORDER_CONFIRMED';
       }
