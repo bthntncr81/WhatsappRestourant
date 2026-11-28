@@ -380,10 +380,16 @@ export class ConversationFlowService {
           // A first "menu" used to be swallowed by the notice. The menu follows
           // it (outside working hours: the hours text, as in IDLE); consent
           // stays open (the next reply accepts it, as above).
-          if (this.isMenuRequestMessage(ctx) && !(await this.replyClosedOrBusy(ctx))) {
-            await this.sendMenu(ctx, TEMPLATES.menuMediaFooter);
+          if (this.isMenuRequestMessage(ctx)) {
+            if (!(await this.replyClosedOrBusy(ctx))) await this.sendMenu(ctx, TEMPLATES.menuMediaFooter);
+            return;
           }
-          return;
+          // A first message that already orders ("2li gurme pizza istiyorum")
+          // was swallowed too — the customer had to repeat it (28.11 copy-env
+          // run, also an open finding from the 14.11 chat review). Only a bare
+          // greeting / empty message stops here; anything else is answered
+          // after the notice. Consent stays open: the next reply accepts it.
+          if (this.isBareGreetingOrEmpty(ctx.message.text || '')) return;
         }
       }
 
@@ -5476,6 +5482,16 @@ export class ConversationFlowService {
     } catch {
       return [];
     }
+  }
+
+  /** "merhaba", "selam iyi akşamlar", "hi", "" — nothing to act on yet. */
+  private isBareGreetingOrEmpty(raw: string): boolean {
+    const ws = foldTr(raw).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+    if (ws.length === 0) return true;
+    const fill = new Set(['merhaba', 'merhabalar', 'selam', 'selamlar', 'slm', 'mrb', 'sa', 'selamun', 'aleykum', 'iyi', 'gunler',
+      'aksamlar', 'geceler', 'sabahlar', 'hayirli', 'kolay', 'gelsin', 'nasilsiniz', 'hi', 'hello', 'hey', 'good', 'evening',
+      'morning', 'afternoon', 'there', 'abi', 'abla', 'hocam', 'efendim']);
+    return ws.length <= 5 && ws.every((w) => fill.has(w));
   }
 
   private matchesKeyword(text: string, keywords: string[]): boolean {

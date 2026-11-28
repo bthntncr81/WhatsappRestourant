@@ -673,6 +673,27 @@ test('KVKK first contact: the notice first, then the menu; consent stays open', 
   assert.ok(!writes('conversation', 'update').some((c) => 'kvkkConsentAt' in (c.args?.data ?? {})));
 });
 
+test('KVKK first contact: a bare greeting gets only the notice', async () => {
+  const s = setupFlow({ phase: 'IDLE', order: null, conv: { kvkkConsentAt: null } });
+  const nlu: any[] = [];
+  stub(nluOrchestratorService, 'processMessage', async (...a: any[]) => (nlu.push(a), { success: true, itemsExtracted: false }));
+  await send('merhaba iyi akşamlar');
+  assert.equal(s.sent.length, 1, bodies(s.sent));
+  assert.match(s.sent[0].body, /kişisel verileriniz işlenmektedir/);
+  assert.equal(nlu.length, 0);
+});
+
+test('KVKK first contact: an order in the first message is not swallowed — notice, then the order is read', async () => {
+  const s = setupFlow({ phase: 'IDLE', order: null, conv: { kvkkConsentAt: null } });
+  const nlu: any[] = [];
+  stub(nluOrchestratorService, 'processMessage', async (...a: any[]) => (nlu.push(a), { success: true, itemsExtracted: false, clarificationQuestion: 'Hangi pizza?', weakClarification: false }));
+  await send('2li gurme pizza menü istiyorum');
+  assert.match(s.sent[0]?.body ?? '', /kişisel verileriniz işlenmektedir/);
+  assert.equal(nlu.length, 1, 'the first message reached the NLU');
+  assert.equal(nlu[0][3], '2li gurme pizza menü istiyorum');
+  assert.ok(s.sent.length >= 2, bodies(s.sent));
+});
+
 test('a list reply titled "Menü" is NOT intercepted: it selects the option', async () => {
   const s = setupFlow({ phase: 'ORDER_COLLECTING', conv: { flowSubState: 'OPTION_SELECTION' } });
   const updates: any[] = [];

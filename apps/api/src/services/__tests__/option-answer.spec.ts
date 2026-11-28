@@ -182,3 +182,15 @@ test('flow OPTION_SELECTION: "fark etmez sen seç" stores nothing and asks the s
   assert.deepEqual(f.line.optionsJson, []);
   assert.match(f.sent.map((m) => m.body).join('\n'), /anlayamadım/);
 });
+
+// ---------------------------------------------------------------- candidate ranking
+
+test('nameFullyInText: the whole product name in the text (suffixes, 3lü / 3\'lü) — distinctive word missing → 0', async () => {
+  const { menuCandidateService } = await import('../nlu/menu-candidate.service');
+  const f = (n: string, t: string) => menuCandidateService.nameFullyInText(n, t);
+  assert.ok(f("3'lü Gurme Pizza + İçecek", "hello! 3'lü Gurme Pizza + İçecek please") > f("3'lü Gurme Pizza", "hello! 3'lü Gurme Pizza + İçecek please"));
+  assert.ok(f("3'lü Gurme Pizza + İçecek", '3lü gurme pizza içecekli') > 0);
+  assert.equal(f("2'li Efsane Pizza", "3'lü Gurme Pizza + İçecek"), 0);
+  assert.equal(f('Pepperoni', '2 pepperoni bir ayran'), 1);
+  assert.equal(f('Büyük Ayran', '2 pepperoni bir ayran'), 0);
+});

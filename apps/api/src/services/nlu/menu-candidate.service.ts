@@ -179,8 +179,18 @@ export class MenuCandidateService {
       }
     }
 
-    // Sort by score and take top N
-    candidates.sort((a, b) => b.score - a.score);
+    // Sort by score and take top N. A product whose WHOLE name is in the text
+    // ("3'lü Gurme Pizza + İçecek") leads, longest name first: with many
+    // bundles at score 1.0 the menu order decided, the Gurme packs fell out of
+    // the top N and the 2'li Efsane was started (28.11 copy-env run).
+    const fullName = new Map(candidates.map((c) => [c.menuItemId, this.nameFullyInText(c.name, userText)]));
+    candidates.sort((a, b) => {
+      const fa = fullName.get(a.menuItemId) ?? 0;
+      const fb = fullName.get(b.menuItemId) ?? 0;
+      if ((fa > 0) !== (fb > 0)) return fb - fa;
+      if (fa > 0 && fa !== fb) return fb - fa;
+      return b.score - a.score;
+    });
     const topCandidates = candidates.slice(0, TOP_N_CANDIDATES);
 
     // The single products of a category the customer named stay visible to the
@@ -382,6 +392,20 @@ export class MenuCandidateService {
   /**
    * Normalize text for comparison
    */
+  /**
+   * Number of name words when every word of the item name is in the text
+   * (a Turkish suffix on the text word is fine: "icecekli" → "icecek";
+   * "3'lü" / "3lü" / "3 lü" are the same), else 0.
+   */
+  nameFullyInText(name: string, text: string): number {
+    const glue = (t: string) => this.normalizeText(t).replace(/\b(\d) (li|lu)\b/g, '$1$2');
+    const nw = glue(name).split(' ').filter(Boolean);
+    const tw = glue(text).split(' ').filter(Boolean);
+    if (nw.length === 0) return 0;
+    const ok = nw.every((w) => tw.some((t) => t === w || (w.length >= 4 && t.startsWith(w) && t.length - w.length <= 3)));
+    return ok ? nw.length : 0;
+  }
+
   private normalizeText(text: string): string {
     return text
       .toLowerCase()
