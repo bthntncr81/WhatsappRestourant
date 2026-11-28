@@ -1,6 +1,7 @@
 import OpenAI from 'openai';
 import { getConfig } from '@whatres/config';
 import { createLogger } from '../../logger';
+import { haikuGatewayService } from '../ai/haiku-gateway.service';
 
 const logger = createLogger();
 
@@ -275,7 +276,7 @@ export class IntentAnalysisService {
   }
 
   isAvailable(): boolean {
-    return this.client !== null;
+    return this.client !== null || haikuGatewayService.isEnabled();
   }
 
   /**
@@ -285,6 +286,21 @@ export class IntentAnalysisService {
    * The regex detector is OR'ed into negativeConstraint on success.
    */
   async analyze(userText: string): Promise<IntentAnalysis | null> {
+    if (haikuGatewayService.isEnabled()) {
+      try {
+        const res = await haikuGatewayService.structured<Record<string, unknown>>({
+          feature: 'intent',
+          stableSystem: ANALYSIS_SYSTEM_PROMPT,
+          messages: [{ role: 'user', content: userText }],
+          tool: { name: 'record_analysis', description: 'Mesaj analizini kaydet.', inputSchema: ANALYSIS_TOOL_SCHEMA },
+          maxTokens: 512,
+        });
+        return this.toAnalysis(res.data, userText, Date.now() - res.durationMs);
+      } catch (error) {
+        if (!this.client) return null;
+        logger.warn({ error: error instanceof Error ? error.message : String(error) }, 'Haiku intent analysis failed, using OpenAI path');
+      }
+    }
     if (!this.client) return null;
 
     const startTime = Date.now();
@@ -314,6 +330,16 @@ export class IntentAnalysisService {
         return null;
       }
 
+      return this.toAnalysis(parsed, userText, startTime);
+    } catch (error) {
+      // Local Qwen down/unreachable → null, caller falls back
+      logger.warn({ error }, 'Intent analysis failed, falling back to null');
+      return null;
+    }
+  }
+
+  /** Validate the model's JSON into an IntentAnalysis (both providers). */
+  private toAnalysis(parsed: any, userText: string, startTime: number): IntentAnalysis {
       const analysis: IntentAnalysis = {
         language: typeof parsed.language === 'string' ? parsed.language : null,
         intents: Array.isArray(parsed.intents)
@@ -349,12 +375,22 @@ export class IntentAnalysisService {
       );
 
       return analysis;
-    } catch (error) {
-      // Local Qwen down/unreachable → null, caller falls back
-      logger.warn({ error }, 'Intent analysis failed, falling back to null');
-      return null;
-    }
   }
 }
+
+/** Tool schema mirroring the JSON contract in ANALYSIS_SYSTEM_PROMPT (Haiku path). */
+const ANALYSIS_TOOL_SCHEMA: Record<string, unknown> = {
+  type: 'object',
+  properties: {
+    language: { type: 'string' },
+    intents: { type: 'array', items: { type: 'string' } },
+    actionableIntentCount: { type: 'integer' },
+    urgency: { type: 'string', enum: ['low', 'normal', 'high'] },
+    isConfirmation: { type: 'boolean' },
+    negativeConstraint: { type: 'boolean' },
+    negativeConstraintText: { type: ['string', 'null'] },
+  },
+  required: ['language', 'intents', 'actionableIntentCount', 'urgency', 'isConfirmation', 'negativeConstraint', 'negativeConstraintText'],
+};
 
 export const intentAnalysisService = new IntentAnalysisService();

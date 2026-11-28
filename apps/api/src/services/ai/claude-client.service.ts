@@ -1,6 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { createLogger } from '../../logger';
 import { ReplyModelChoice } from './model-router.service';
+import { haikuGatewayService } from './haiku-gateway.service';
 
 const logger = createLogger();
 
@@ -22,6 +23,13 @@ export interface ClaudeReplyResult {
 }
 
 function resolveModelId(choice: 'haiku' | 'sonnet'): string {
+  // NLU_PROVIDER=anthropic: the reply rewrite runs on the same Haiku model as
+  // the rest of the guest path unless an explicit AI_MODEL_* override is set.
+  if (haikuGatewayService.isEnabled()) {
+    return choice === 'sonnet'
+      ? process.env.AI_MODEL_COMPLEX || haikuGatewayService.model()
+      : process.env.AI_MODEL_SIMPLE || haikuGatewayService.model();
+  }
   return choice === 'sonnet'
     ? process.env.AI_MODEL_COMPLEX || 'claude-sonnet-4-6'
     : process.env.AI_MODEL_SIMPLE || 'claude-haiku-4-5';
@@ -49,12 +57,28 @@ export class ClaudeClientService {
   async generateReply(params: {
     choice: Exclude<ReplyModelChoice, 'local'>;
     system: string;
+    /** Optional split of `system` (stable + dynamic) for prompt caching on the Haiku path. */
+    systemParts?: { stable: string; dynamic: string };
     messages: Array<{ role: 'user' | 'assistant'; content: string }>;
   }): Promise<ClaudeReplyResult | null> {
     const client = this.getClient();
     if (!client) return null;
 
     const model = resolveModelId(params.choice);
+
+    // Haiku path: same guards as the rest of the guest path (spend cap,
+    // 40 s timeout without retries, cached stable system block).
+    if (haikuGatewayService.isEnabled()) {
+      const res = await haikuGatewayService.text({
+        feature: 'reply',
+        model,
+        stableSystem: params.systemParts?.stable ?? params.system,
+        dynamicSystem: params.systemParts?.dynamic,
+        messages: params.messages,
+        maxTokens: 1024,
+      });
+      return res ? { text: res.text, model: res.model } : null;
+    }
     const startTime = Date.now();
 
     try {

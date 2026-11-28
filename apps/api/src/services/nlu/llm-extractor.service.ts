@@ -1,6 +1,7 @@
 import OpenAI from 'openai';
 import { getConfig } from '@whatres/config';
 import { createLogger } from '../../logger';
+import { haikuGatewayService } from '../ai/haiku-gateway.service';
 import {
   MenuCandidateDto,
   LlmExtractionResponse,
@@ -247,6 +248,61 @@ export function buildExistingOrderContext(existingOrderContext?: string): string
   );
 }
 
+/**
+ * Haiku-only addendum to the (shared) extraction rules. The OpenAI path
+ * enforces the schema with strict mode; with a forced tool the model also
+ * needs to be told how to fill the fields. Stable text → part of the cached prefix.
+ */
+const HAIKU_EXTRACTION_RULES = `
+
+CIKTI (record_order_extraction araci):
+- menuItemId alanina SADECE MENU ADAYLARI listesindeki koseli parantez icindeki kimligi yaz ([...] icindeki deger). Isim yazma, kimlik uydurma.
+- optionSelections: groupName ve optionName menude yazildigi gibi (ayni harflerle) olmali. Paket menulerde her secim ayri bir satirdir; ayni secenek iki kez secilebilir (orn: 2'li menude iki Margherita → iki ayri {groupName, optionName}).
+- Musteri bir secimi bu mesajda soylemediyse optionSelections bos kalsin; secim UYDURMA, varsayilan secme.
+- notes ve orderNotes: yoksa null. qty en az 1. itemConfidence ve confidence 0 ile 1 arasi.
+- Musteri hangi dilde yazarsa yazsin (Ingilizce dahil) kurallar aynidir; clarificationQuestion'i musterinin dilinde yaz.
+`;
+
+const clamp01 = (v: unknown, d: number): number => {
+  const n = typeof v === 'number' ? v : Number(v);
+  return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : d;
+};
+const strOrNull = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v : null);
+
+/**
+ * A forced tool call is not schema-validated like OpenAI strict mode:
+ * coerce the input into a well-formed LlmExtractionResponse.
+ */
+export function normalizeExtraction(raw: unknown): LlmExtractionResponse {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, any>;
+  const rawItems: any[] = Array.isArray(r.items) ? r.items : [];
+  const items = rawItems
+    .filter((i) => i && typeof i === 'object' && typeof i.menuItemId === 'string' && i.menuItemId.trim())
+    .map((i) => {
+      const qty = Math.round(Number(i.qty));
+      return {
+        menuItemId: String(i.menuItemId).trim().replace(/^\[|\]$/g, ''),
+        qty: Number.isFinite(qty) && qty >= 1 ? qty : 1,
+        optionSelections: (Array.isArray(i.optionSelections) ? i.optionSelections : [])
+          .filter((s: any) => s && typeof s.groupName === 'string' && typeof s.optionName === 'string')
+          .map((s: any) => ({ groupName: s.groupName, optionName: s.optionName })),
+        extras: (Array.isArray(i.extras) ? i.extras : [])
+          .filter((e: any) => e && typeof e.name === 'string')
+          .map((e: any) => ({ name: e.name, qty: Math.max(1, Math.round(Number(e.qty)) || 1) })),
+        notes: strOrNull(i.notes),
+        action: (['add', 'remove', 'keep'].includes(i.action) ? i.action : 'add') as 'add' | 'remove' | 'keep',
+        itemConfidence: clamp01(i.itemConfidence, 0.8),
+      };
+    });
+  return {
+    items,
+    missingFields: Array.isArray(r.missingFields) ? r.missingFields.filter((f: unknown) => typeof f === 'string') : [],
+    clarificationQuestion: strOrNull(r.clarificationQuestion),
+    confidence: clamp01(r.confidence, items.length > 0 ? 0.8 : 0.1),
+    orderNotes: strOrNull(r.orderNotes),
+  };
+}
+
 export class LlmOrderExtractorService {
   private client: OpenAI | null = null;
   private config = getConfig();
@@ -266,11 +322,13 @@ export class LlmOrderExtractorService {
    * Check if LLM service is available
    */
   isAvailable(): boolean {
-    return this.client !== null;
+    return this.client !== null || haikuGatewayService.isEnabled();
   }
 
   /**
-   * Extract order from user text using OpenAI Structured Outputs
+   * Extract order from user text. With NLU_PROVIDER=anthropic the Haiku
+   * gateway runs first; any Haiku failure falls back to the OpenAI path below
+   * (unchanged). Without the switch only the OpenAI path runs, as before.
    */
   async extractOrder(
     userText: string,
@@ -294,6 +352,44 @@ export class LlmOrderExtractorService {
     existingOrderContext?: string,
     customerPreferencesContext?: string
   ): Promise<LlmExtractionResponse> {
+    if (haikuGatewayService.isEnabled()) {
+      try {
+        const res = await haikuGatewayService.structured<unknown>({
+          feature: 'extract',
+          stableSystem: SYSTEM_PROMPT_PREFIX + HAIKU_EXTRACTION_RULES,
+          dynamicSystem:
+            buildCandidatesPrompt(candidates, optionGroups) +
+            buildExistingOrderContext(existingOrderContext) +
+            (customerPreferencesContext || ''),
+          messages: [...(conversationHistory || []).slice(-8), { role: 'user', content: userText }],
+          tool: {
+            name: 'record_order_extraction',
+            description: 'Musterinin son mesajindan cikarilan siparis degisikliklerini kaydet.',
+            inputSchema: LLM_EXTRACTION_SCHEMA as unknown as Record<string, unknown>,
+          },
+          maxTokens: 1024,
+        });
+        const result = normalizeExtraction(res.data);
+        logger.info(
+          {
+            userText: userText.substring(0, 50),
+            candidatesCount: candidates.length,
+            itemsExtracted: result.items.length,
+            confidence: result.confidence,
+            needsClarification: !!result.clarificationQuestion,
+            hasExistingOrder: !!existingOrderContext,
+            model: res.model,
+            durationMs: res.durationMs,
+          },
+          'LLM extraction completed (haiku)'
+        );
+        return result;
+      } catch (error) {
+        if (!this.client) throw error;
+        logger.warn({ error: error instanceof Error ? error.message : String(error) }, 'Haiku extraction failed, using OpenAI path');
+      }
+    }
+
     if (!this.client) {
       throw new Error('OpenAI client not configured');
     }

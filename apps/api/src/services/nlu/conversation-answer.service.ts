@@ -3,6 +3,7 @@ import { getConfig } from '@whatres/config';
 import prisma from '../../db/prisma';
 import { menuService } from '../menu.service';
 import { createLogger } from '../../logger';
+import { haikuGatewayService } from '../ai/haiku-gateway.service';
 import { CanonicalMenuExport } from '@whatres/shared';
 
 const logger = createLogger();
@@ -82,6 +83,13 @@ const ANSWER_SCHEMA = {
 } as const;
 
 const LLM_TIMEOUT_MS = 12_000;
+
+/** Haiku-path addendum (stable → cached with the rules and the menu). */
+const HAIKU_ANSWER_RULES = `
+HAIKU NOTU:
+- Musteri Turkce disinda bir dilde (orn. Ingilizce) yazarsa cevabi o dilde yaz; diger butun kurallar aynen gecerli.
+- Cevabi send_answer aracina yaz: scope ("restoran" | "diger") ve reply.
+`;
 const HISTORY_TURNS = 8;
 const MAX_REPLY_CHARS = 600;
 /** Prompt budget for the menu block (~3k tokens worst case). */
@@ -103,7 +111,7 @@ export class ConversationAnswerService {
   }
 
   isAvailable(): boolean {
-    return this.client !== null;
+    return this.client !== null || haikuGatewayService.isEnabled();
   }
 
   /**
@@ -121,7 +129,7 @@ export class ConversationAnswerService {
       logger.warn({ error, tenantId: input.tenantId }, 'Conversation answer: menu load failed');
     }
 
-    if (!this.client || !menu) {
+    if ((!this.client && !haikuGatewayService.isEnabled()) || !menu) {
       return null;
     }
 
@@ -131,27 +139,52 @@ export class ConversationAnswerService {
     const history = await this.getHistory(input.conversationId);
     const recentProducts = this.findRecentProducts(menu, history, input.userText);
 
-    const system = this.buildSystemPrompt({
+    const promptParts = this.buildSystemPromptParts({
       menuBlock,
       cart: input.cart ?? null,
       cartTotal: input.cartTotal ?? null,
       recentProducts,
       priceObjection: !!input.priceObjection,
     });
+    const system = promptParts.stable + promptParts.dynamic;
 
-    const messages: OpenAI.ChatCompletionMessageParam[] = [{ role: 'system', content: system }];
-    for (const turn of history.slice(-HISTORY_TURNS)) {
-      messages.push({ role: turn.role, content: turn.content });
-    }
+    const turns: Array<{ role: 'user' | 'assistant'; content: string }> = history
+      .slice(-HISTORY_TURNS)
+      .map((t) => ({ role: t.role, content: t.content }));
     // The incoming message is usually already persisted as the last history
     // entry; only append it when it is not.
     const last = history[history.length - 1];
     if (!last || last.role !== 'user' || last.content !== input.userText) {
-      messages.push({ role: 'user', content: input.userText });
+      turns.push({ role: 'user', content: input.userText });
     }
+    const messages: OpenAI.ChatCompletionMessageParam[] = [{ role: 'system', content: system }, ...turns];
 
     let parsed: { scope: string; reply: string } | null = null;
-    try {
+    if (haikuGatewayService.isEnabled()) {
+      try {
+        const res = await haikuGatewayService.structured<{ scope?: unknown; reply?: unknown }>({
+          feature: 'answer',
+          tenantId: input.tenantId,
+          stableSystem: promptParts.stable + HAIKU_ANSWER_RULES,
+          dynamicSystem: promptParts.dynamic,
+          messages: turns,
+          tool: {
+            name: 'send_answer',
+            description: 'Musteriye gidecek kisa cevabi ve konunun kapsamini kaydet.',
+            inputSchema: ANSWER_SCHEMA as unknown as Record<string, unknown>,
+          },
+          maxTokens: 400,
+        });
+        const scope = res.data.scope === 'diger' ? 'diger' : 'restoran';
+        parsed = { scope, reply: typeof res.data.reply === 'string' ? res.data.reply : '' };
+      } catch (error) {
+        logger.warn(
+          { error: error instanceof Error ? error.message : String(error), tenantId: input.tenantId },
+          'Haiku conversation answer failed, using OpenAI path',
+        );
+      }
+    }
+    if (!parsed && this.client) try {
       const response = await this.client.chat.completions.create(
         {
           model: this.config.openai.model,
@@ -209,6 +242,23 @@ export class ConversationAnswerService {
     recentProducts: string[];
     priceObjection: boolean;
   }): string {
+    const parts = this.buildSystemPromptParts(opts);
+    return parts.stable + parts.dynamic;
+  }
+
+  /**
+   * The same prompt in two parts: `stable` (rules + full menu — identical for
+   * every message of a tenant, cached on the Haiku path) and `dynamic`
+   * (recent products, cart, price objection). stable + dynamic is the exact
+   * prompt the OpenAI path has always sent.
+   */
+  private buildSystemPromptParts(opts: {
+    menuBlock: string;
+    cart: CartLine[] | null;
+    cartTotal: number | null;
+    recentProducts: string[];
+    priceObjection: boolean;
+  }): { stable: string; dynamic: string } {
     let prompt = `Sen bir restoranin WhatsApp siparis asistanisin. Musteriyle samimi, sicak ve kisa konusursun.
 
 CEVAP KURALLARI:
@@ -250,6 +300,8 @@ CIKTI: Sadece {"scope": "...", "reply": "..."} JSON'u dondur. Baska hicbir sey y
 `;
 
     prompt += `\n${opts.menuBlock}\n`;
+    const stable = prompt;
+    prompt = '';
 
     if (opts.recentProducts.length > 0) {
       prompt += `\nSON KONUSULAN URUNLER (isaret zamirleri "ikisi", "bu", "o", "sunu" bunlara baglanir, en yeni once): ${opts.recentProducts.join(', ')}\n`;
@@ -279,7 +331,7 @@ CIKTI: Sadece {"scope": "...", "reply": "..."} JSON'u dondur. Baska hicbir sey y
         'Indirim veya pazarlik ASLA teklif etme, ozur dilercesine yalvarma.\n';
     }
 
-    return prompt;
+    return { stable, dynamic: prompt };
   }
 
   /**

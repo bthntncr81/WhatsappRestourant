@@ -2,6 +2,7 @@ import OpenAI from 'openai';
 import { getConfig } from '@whatres/config';
 import prisma from '../db/prisma';
 import { createLogger } from '../logger';
+import { haikuGatewayService } from './ai/haiku-gateway.service';
 
 const logger = createLogger();
 
@@ -219,20 +220,44 @@ export class UpsellService {
       },
     });
 
+    const userPrompt = [
+      customerName ? `Musteri: ${customerName}` : 'Musteri: Misafir',
+      `Mevcut sepet: ${currentItemNames.join(', ')}`,
+      `Onerilen urun: ${suggestion.itemName} (${suggestion.price} TL)`,
+      `Musteri bu urunu daha once ${previousCount} kez siparis etmis.`,
+      'Samimi bir capraz satis mesaji yaz.',
+    ].join('\n');
+
+    if (haikuGatewayService.isEnabled()) {
+      try {
+        const res = await haikuGatewayService.structured<{ message?: unknown }>({
+          feature: 'upsell',
+          stableSystem: UPSELL_SYSTEM_PROMPT,
+          messages: [{ role: 'user', content: userPrompt }],
+          tool: {
+            name: 'send_upsell',
+            description: 'Musteriye gidecek tek capraz satis mesaji.',
+            inputSchema: {
+              type: 'object',
+              properties: { message: { type: 'string' } },
+              required: ['message'],
+            },
+          },
+          maxTokens: 200,
+        });
+        const msg = typeof res.data.message === 'string' ? res.data.message.trim() : '';
+        if (msg) return msg;
+      } catch (err) {
+        logger.warn({ err: err instanceof Error ? err.message : String(err) }, 'Haiku upsell message failed');
+      }
+    }
+
     // If no AI available, use a template-based message
     if (!this.client) {
       return this.getFallbackMessage(suggestion, currentItemNames, customerName, previousCount);
     }
 
     try {
-      const userPrompt = [
-        customerName ? `Musteri: ${customerName}` : 'Musteri: Misafir',
-        `Mevcut sepet: ${currentItemNames.join(', ')}`,
-        `Onerilen urun: ${suggestion.itemName} (${suggestion.price} TL)`,
-        `Musteri bu urunu daha once ${previousCount} kez siparis etmis.`,
-        'Samimi bir capraz satis mesaji yaz.',
-      ].join('\n');
-
       const response = await this.client.chat.completions.create({
         model: this.config.openai.model,
         messages: [

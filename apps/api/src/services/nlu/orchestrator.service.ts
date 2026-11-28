@@ -1123,16 +1123,17 @@ export class NluOrchestratorService {
    * System prompt for Claude reply generation. Reuses the EXACT same menu
    * candidates / existing order / preferences prompt sections as the local
    * extraction path (exported from llm-extractor.service.ts) so both models
-   * see identical context.
+   * see identical context. Split for caching: fixed rules (stable) +
+   * menu/cart/situation (dynamic); stable + dynamic is the old single prompt.
    */
-  private buildClaudeReplySystemPrompt(opts: {
+  private buildClaudeReplySystemPromptParts(opts: {
     candidates: MenuCandidateDto[];
     optionGroups: OptionGroupsMap;
     existingOrderContext?: string;
     customerPreferencesContext?: string;
     situation: string;
-  }): string {
-    return (
+  }): { stable: string; dynamic: string } {
+    const stable =
       `Sen bir restoranin WhatsApp siparis asistanisin. Musteriye kisa, samimi ve net WhatsApp mesajlari yazarsin.
 
 KURALLAR:
@@ -1142,12 +1143,13 @@ KURALLAR:
 - Fiyatlar sabittir: indirim, pazarlik veya "size ozel yapariz" gibi seyler ASLA teklif etme.
 - ASLA musteriye "su kelimeyi yaz" gibi talimat verme; cevabin ya bilgi ya da net bir soru olsun.
 - Siparisi kendin onaylama veya olusturma; sana verilen DURUM talimatini uygula.
-- Yanitin SADECE musteriye gidecek mesaj metni olsun; baslik, aciklama veya JSON ekleme.` +
+- Yanitin SADECE musteriye gidecek mesaj metni olsun; baslik, aciklama veya JSON ekleme.`;
+    const dynamic =
       buildCandidatesPrompt(opts.candidates, opts.optionGroups) +
       buildExistingOrderPromptSection(opts.existingOrderContext) +
       (opts.customerPreferencesContext || '') +
-      `\n\nDURUM: ${opts.situation}`
-    );
+      `\n\nDURUM: ${opts.situation}`;
+    return { stable, dynamic };
   }
 
   /**
@@ -1203,15 +1205,16 @@ KURALLAR:
           ' Baska urun veya fiyat uydurma.';
       }
       situation += ' "Gorevlimiz kontrol edecek", "temsilci", "size donecegiz" gibi ifadeler ASLA kullanma.';
-      const system = this.buildClaudeReplySystemPrompt({
+      const systemParts = this.buildClaudeReplySystemPromptParts({
         candidates: opts.candidates,
         optionGroups: opts.optionGroups,
         existingOrderContext: opts.existingOrderContext,
         customerPreferencesContext: opts.customerPreferencesContext,
         situation,
       });
+      const system = systemParts.stable + systemParts.dynamic;
       const messages = this.buildClaudeMessages(opts.history, opts.userText);
-      const reply = await claudeClientService.generateReply({ choice, system, messages });
+      const reply = await claudeClientService.generateReply({ choice, system, systemParts, messages });
       if (!reply) return; // Claude failed → keep the local clarification text
 
       // Guard rails: a "staff will get back to you" promise is exactly what

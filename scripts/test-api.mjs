@@ -71,7 +71,7 @@ try {
     LOG_LEVEL: 'fatal',
     NODE_PATH: path.join(root, 'node_modules'),
   };
-  for (const k of ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'OPENAI_BASE_URL', 'AI_ROUTER_ENABLED']) delete env[k];
+  for (const k of ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'OPENAI_BASE_URL', 'AI_ROUTER_ENABLED', 'NLU_PROVIDER', 'NLU_ANTHROPIC_MODEL', 'NLU_ANTHROPIC_DAILY_USD', 'AI_MODEL_SIMPLE', 'AI_MODEL_COMPLEX']) delete env[k];
 
   // cwd = temp dir so dotenv never picks up a .env with real keys
   const r = spawnSync(process.execPath, ['--test', '--test-reporter=spec', ...outfiles], {
