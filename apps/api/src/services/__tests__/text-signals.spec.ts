@@ -563,3 +563,36 @@ test('G10 misspelt cash and personal payment questions (28.11 copy-env)', async 
   assert.ok(isPaymentQuestion('can I pay by card at the door?').asked);
   assert.ok(!hasPersonalQuestionSignal('kapıda nakit'));
 });
+
+test('sınıflama 28.11 G: more ways to ask for a person; not "insanlar beğendi"', async () => {
+  const { isHumanRequest } = await import('../nlu/flow-text-signals');
+  for (const t of ['bir yetkiliyle konuşmak istiyorum', 'lütfen bir insan yönlendirin', 'bir yetkiliye bağlayın', 'lütfen insana bağlayın',
+    'Lütfen beni bir insana aktarın.', 'insana aktarın', 'I need to talk to the owner, please connect me', 'please give us a person',
+    'please connect me to someone, urgent'])
+    assert.ok(isHumanRequest(t), t);
+  for (const t of ['insanlar çok beğeniyor', 'bunu arkadaşa aktarın lütfen sepete', 'connect the pizza to the drink deal'])
+    assert.ok(!isHumanRequest(t), t);
+});
+
+test('sınıflama 28.11: the answer layer never claims a hand-over / note / change, nor a false refusal', async () => {
+  const { claimsOrderAction } = await import('../nlu/conversation-answer.service');
+  for (const t of ['Talebinizi restoran ekibine iletiyorum.', 'Canlı destek personelimize aktarılıyorsunuz.', 'Tamam, Karışık yerine Acılı olarak not aldım.',
+    'Siparisinizi ben onaylayamiyorum.', "I'm sorry, I can't confirm the order myself.", 'We have noted that you would like to speak to someone.',
+    "Of course, I'll update it.", 'Tamam, güncelliyorum.'])
+    assert.ok(claimsOrderAction(t), t);
+  for (const t of ['Margherita 400 TL, içinde mozzarella ve fesleğen var.', 'Paket servisimiz 30-40 dakikada gelir.', 'Hangi içeceği istersiniz?'])
+    assert.ok(!claimsOrderAction(t), t);
+});
+
+test('review 28.11 (handoff): withdrawals and requests are not confused with order sentences', async () => {
+  const { isHumanRequest, isHumanRequestWithdrawn } = await import('../nlu/flow-text-signals');
+  for (const t of ['soğana gerek yok', 'çatal bıçak gerek yok', 'fatura gerek yok', 'kolayı vazgeçtim', 'kapıya gelince aramayın lütfen sipariş için', 'no need for cutlery', "it's fine, add a cola", 'never mind the cola, add fries'])
+    assert.ok(!isHumanRequestWithdrawn(t), `not a withdrawal: ${t}`);
+  for (const t of ['boşver', 'tamam gerek kalmadı', 'never mind', 'yetkiliye gerek yok artık', 'no need for a manager anymore', 'aramanıza gerek yok'])
+    assert.ok(isHumanRequestWithdrawn(t), `withdrawal: ${t}`);
+  for (const t of ['yetkiliye gerek yok', 'yetkiliye gerek kalmadı', 'operatöre gerek yok', 'operatörüm kartı reddetti, nakit ödemek istiyorum',
+    'Kartla ödemek istiyorum ama operatörüm sms göndermiyor', 'Sorumluluk sizde, iade istiyorum', 'temsilcilik nerede'])
+    assert.ok(!isHumanRequest(t), `not a request: ${t}`);
+  for (const t of ['operatöre bağlayın', 'yetkiliyle görüşmek istiyorum', 'temsilciye bağlar mısınız', 'sorumluyla konuşmak istiyorum'])
+    assert.ok(isHumanRequest(t), `request: ${t}`);
+});

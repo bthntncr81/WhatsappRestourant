@@ -1780,3 +1780,33 @@ test('manager 28.11: a person request while closed → "we are closed, we will g
   const reqs2 = writes('conversation', 'updateMany').filter((c) => c.args?.data && 'humanRequestedAt' in c.args.data);
   assert.equal(reqs2[0].args.data.humanBusyNoticeAt, null, 'busy timer set when open');
 });
+
+test('review 28.11 handoff: an NLU failure is no person request; a request with an order keeps the order going', async () => {
+  const s = setupFlow({ phase: 'IDLE', order: null });
+  const target = nluOrchestratorService as any;
+  const orig = target.processMessage;
+  target.processMessage = async () => ({ success: false, needsAgentHandoff: true, itemsExtracted: false });
+  try {
+    await send('2 karışık pizza');
+  } finally {
+    target.processMessage = orig;
+  }
+  assert.ok(said(s.sent, /bunu isleyemedim/), bodies(s.sent));
+  assert.ok(!said(s.sent, /Talebinizi restoran ekibimize ilettim/), bodies(s.sent));
+  assert.equal(writes('message', 'create').filter((c) => String(c.args?.data?.text || '').startsWith('[insan-istegi]')).length, 0);
+  resetAll();
+
+  const s2 = setupFlow({ phase: 'IDLE', order: null, candidates: [{ menuItemId: 'mi-lah', name: 'Lahmacun', score: 0.9 }] });
+  await send('2 lahmacun ve yetkiliyle görüşmek istiyorum');
+  assert.ok(said(s2.sent, /Talebinizi restoran ekibimize ilettim/), bodies(s2.sent));
+  assert.equal(s2.nluCalls.length, 1, 'the order part reached the NLU');
+});
+
+test('review 28.11 reset: "reset the address …", "start over with the drinks? …" never empty the cart', async () => {
+  for (const text of ['Please reset the address, it is Main Street 5', 'can we start over with the drinks? make it 2 colas', 'ok, start again from the payment step, I want to pay by card']) {
+    const s = setupFlow({ phase: 'PAYMENT_METHOD_SELECTION' });
+    await send(text);
+    assert.ok(!said(s.sent, /Konuşma sıfırlandı/), `${text}: ${bodies(s.sent)}`);
+    resetAll();
+  }
+});

@@ -82,7 +82,7 @@ router.get('/human-requests', async (req: Request, res: Response, next: NextFunc
  * POST /inbox/conversations/:id/human-seen
  * The request was opened in the panel: the alert stops (the badge stays until a reply)
  */
-router.post('/conversations/:id/human-seen', async (req: Request, res: Response, next: NextFunction) => {
+router.post('/conversations/:id/human-seen', requireRole(['OWNER', 'ADMIN', 'AGENT']), async (req: Request, res: Response, next: NextFunction) => {
   try {
     await humanHandoffService.markSeen(req.tenantId!, req.params.id);
     res.json({ success: true, data: null });

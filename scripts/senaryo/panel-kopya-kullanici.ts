@@ -17,7 +17,7 @@ async function main() {
   const m = await prisma.membership.findFirst({ where: { userId: user.id, tenantId: 'hf-kopya' } });
   if (!m) await prisma.membership.create({ data: { userId: user.id, tenantId: 'hf-kopya', role: 'OWNER' } });
   await prisma.tenant.update({ where: { id: 'hf-kopya' }, data: { humanBusyMinutes: 1 } });
-  writeFileSync(process.env.SINAMA_DOSYA!, `YEREL kopya panel (localhost:4200), kiracı hf-kopya\nE-posta: ${email}\nŞifre: ${sifre}\n`);
+  writeFileSync(process.env.SINAMA_DOSYA!, `YEREL kopya panel (localhost:4200), kiracı hf-kopya\nE-posta: ${email}\nŞifre: ${sifre}\n`, { mode: 0o600 });
   console.log('Sınama kullanıcısı hazır; bilgiler panel-sinama.txt dosyasında (600). humanBusyMinutes=1 (sınama için).');
   await prisma.$disconnect();
 }

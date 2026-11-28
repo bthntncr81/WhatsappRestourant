@@ -72,11 +72,15 @@ export class NotificationService {
     return ok;
   }
 
+  /** Reuses the element unlocked by the first click (Safari / iPad block new ones). */
   private async playOnceChecked(): Promise<boolean> {
     try {
-      const a = new Audio('notification.wav');
-      a.volume = 1.0;
-      await a.play();
+      if (!this.audio) {
+        this.audio = new Audio('notification.wav');
+      }
+      this.audio.volume = 1.0;
+      this.audio.currentTime = 0;
+      await this.audio.play();
       return true;
     } catch {
       return false;

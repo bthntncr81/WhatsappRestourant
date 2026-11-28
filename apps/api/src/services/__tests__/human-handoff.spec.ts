@@ -218,3 +218,27 @@ test("tenant isolation: the panel list of one tenant never returns another tenan
   const q = fake.__calls.filter((c) => c.model === 'conversation' && c.method === 'findMany' && !c.args?.where?.humanBusyNoticeAt);
   assert.ok(q.every((c) => c.args.where.tenantId === 't1'), 'the list query is tenant-scoped');
 });
+
+// ---------------------------------------------------------------- review 28.11
+
+test('review: an open request older than 23 h is closed even after its notice; a new request weeks later starts fresh', async () => {
+  const rows: Row[] = [{ id: 'c1', tenantId: 't1', humanRequestedAt: minutesAgo(30 * 60), humanBusyNoticeAt: minutesAgo(29 * 60) }];
+  table(rows);
+  capture();
+  await humanHandoffService.sendBusyNotices();
+  assert.ok(rows[0].humanClosedAt, 'closed by the sweep');
+  const rows2: Row[] = [{ id: 'c2', tenantId: 't1', humanRequestedAt: minutesAgo(30 * 24 * 60), humanBusyNoticeAt: minutesAgo(30 * 24 * 60) }];
+  table(rows2);
+  await humanHandoffService.markRequested('t1', 'c2');
+  assert.ok(Date.now() - +rows2[0].humanRequestedAt < 5_000, 'a fresh request time');
+  assert.equal(rows2[0].humanBusyNoticeAt, null, 'a fresh busy timer');
+});
+
+test('review: a worker that was down never sends a late "we could not get back right away"', async () => {
+  const rows: Row[] = [{ id: 'c1', tenantId: 't1', humanRequestedAt: minutesAgo(3 * 60) }];
+  table(rows);
+  const sent = capture();
+  assert.equal(await humanHandoffService.sendBusyNotices(), 0);
+  assert.equal(sent.length, 0);
+  assert.ok(rows[0].humanBusyNoticeAt, 'marked, so it is not reconsidered');
+});

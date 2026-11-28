@@ -236,6 +236,21 @@ interface LegacyGateHold {
   heldMessage: { id: string; text: string | null } | null;
 }
 
+
+/**
+ * A clearly stated delivery type in one message ("paket servis olsun", "gel
+ * alcam", "deliver.", "we will come and take it ourselves"), else null —
+ * never both, never "teslimat" alone ("teslimatı değiştirelim gel al" is
+ * pickup), never "evet" as "eve".
+ */
+function statedDeliveryType(raw: string): 'PICKUP' | 'DELIVERY' | null {
+  const t = ` ${foldedWords(textAfterNegation(raw) ?? raw).join(' ')} `;
+  const pickup = /( gel al\w*| gelal\w*| gelip al\w*| kendim alirim| geliyorum| gelin al| pick up| pickup| pick it up| collect it| take away| takeaway| come and get| come get it| come and take it| take it ourselves| collect it ourselves| pick it up ourselves| come by and get)( |$)/.test(t);
+  const delivery = /( paket servis\w*| paket olsun| eve gelsin| eve getirin| eve gonderin| adrese\w*| getirin| gonderin| kurye\w*| deliver\w*| delivery| bring it| bring)( |$)/.test(t);
+  if (pickup === delivery) return null;
+  return pickup ? 'PICKUP' : 'DELIVERY';
+}
+
 export class ConversationFlowService {
   /**
    * Main entry point - handle every incoming message through the state machine
@@ -381,7 +396,7 @@ export class ConversationFlowService {
       // "let's start again") — 28.11 rerun EN-192.
       const rawLower = (ctx.message.text || '').toLowerCase().replace(/[’']/g, '');
       const enResetRequest =
-        /(^|[,.!?;:]\s*|\b(please|pls|lets|let us|can we|could we|i want to|i wanna|we want to|want to|need to|id like to|wed like to)\s+)(reset|start over|start again|start from scratch|begin again)\b/.test(rawLower) &&
+        /(^|[,.!?;:]\s*|\b(please|pls|lets|let us|can we|could we|i want to|i wanna|we want to|want to|need to|id like to|wed like to)\s+)(reset|start over|start again|start from scratch|begin again)(\s+(please|pls|everything|the order|my order|from the beginning|from scratch|again))*\s*([,.!?;:]|$)/.test(rawLower) &&
         !/\b(did|was|has|had|worked|already)\b[^.?!]*\b(reset|start over|start again)\b/.test(rawLower);
       const resetCmd =
         trReset ||
@@ -450,7 +465,9 @@ export class ConversationFlowService {
       }
       if (message.kind === 'TEXT' && message.text && conversation.flowSubState !== 'SURVEY_COMMENT' && isHumanRequest(message.text)) {
         await this.handleHumanRequest(ctx, message.text);
-        return;
+        // "2 lahmacun ve yetkiliyle görüşmek istiyorum": the request is recorded
+        // AND the order part goes on through the phase handler (review 28.11)
+        if (!(await this.confirmTextNamesItem(ctx, message.text))) return;
       }
 
       // Menu request — answered in EVERY phase, before a phase handler can take
@@ -755,8 +772,12 @@ export class ConversationFlowService {
 
       // Owner decision 28.11: a person is called AND the bot keeps going
       // (the old path silenced the bot in AGENT_HANDOFF).
+      // needsAgentHandoff is set when the NLU itself failed (timeout, 429, bad
+      // JSON) — never a request for a person (review 28.11: every outage became a
+      // fake "customer wants a person" with a busy notice). Explicit requests are
+      // caught before (isHumanRequest).
       if (addResult.needsAgentHandoff) {
-        await this.handleHumanRequest(ctx, message.text || '');
+        await this.sendText(ctx, 'Kusura bakmayin, bunu isleyemedim. Ne yapmak istediginizi tekrar yazar misiniz?');
         return 'IDLE';
       }
 
@@ -801,8 +822,12 @@ export class ConversationFlowService {
       tenantId, conversationId, message.id, text,
     );
 
+    // needsAgentHandoff is set when the NLU itself failed (timeout, 429, bad
+    // JSON) — never a request for a person (review 28.11: every outage became a
+    // fake "customer wants a person" with a busy notice). Explicit requests are
+    // caught before (isHumanRequest).
     if (result.needsAgentHandoff) {
-      await this.handleHumanRequest(ctx, message.text || '');
+      await this.sendText(ctx, 'Kusura bakmayin, bunu isleyemedim. Ne yapmak istediginizi tekrar yazar misiniz?');
       return 'IDLE';
     }
 
@@ -1814,6 +1839,23 @@ export class ConversationFlowService {
     const afterNo = textAfterNegation(raw) ?? text;
     const isStepAnswer = ctx.message.kind === 'TEXT' && (this.isPickupIntent(afterNo) || this.isDeliveryIntent(afterNo));
     const explicitYes = this.matchesKeyword(text, ['ekle', 'evet']) || foldedWords(text).some((w) => ['add', 'yes', 'yep', 'yeah'].includes(w));
+    // A pin or a delivery-type answer here answers the NEXT step: the offer is
+    // not taken and the answer is applied ("PAKET OLSUN", "pickup, my husband
+    // passes by", a location — TR-020, TR-306, TR-375, EN-216, EN-390).
+    const stepPin = ctx.message.kind === 'LOCATION';
+    if (!buttonId && (stepPin || (ctx.message.kind === 'TEXT' && isStepAnswer && !explicitYes))) {
+      const order = await this.getActiveOrder(ctx);
+      if (order && upsellMeta.upsellItemId) {
+        await upsellService.logEvent(
+          tenantId, conversationId, order.id,
+          upsellMeta.upsellItemId, upsellMeta.upsellItemName,
+          false, upsellMeta.upsellSource || 'rule',
+        );
+      }
+      await prisma.conversation.update({ where: { id: conversationId }, data: { flowSubState: null, flowMetadata: null } });
+      ctx.conversation.flowSubState = null;
+      return this.handleDeliveryTypeSelection(ctx);
+    }
     // "bir büyük ayran ekleyin" names ANOTHER product: a cart change, not the
     // offer (28.11 rerun TR-228 added the offered Napolitan instead).
     let namesOther = false;
@@ -1834,9 +1876,11 @@ export class ConversationFlowService {
       ctx.conversation.flowSubState = null;
       return this.handleOrderReview(ctx);
     }
+    // "ok total?" is a question, not a yes (EN-371 added the offer)
+    const asksSomething = raw.includes('?') || (textHasQuestionSignal(raw) && !explicitYes);
     const accepted = buttonId
       ? buttonId === 'upsell_accept'
-      : !rejected && (!isStepAnswer || explicitYes) &&
+      : !rejected && !asksSomething && (!isStepAnswer || explicitYes) &&
         (this.matchesKeyword(text, ['ekle']) || foldedWords(text).includes('add') ||
           (!confirmsOrder &&
             (this.matchesKeyword(text, ['evet', 'tamam', 'olsun']) ||
@@ -2001,11 +2045,43 @@ export class ConversationFlowService {
   /**
    * Show delivery type selection buttons (Gel Al / Paket Servis)
    */
+  /** The delivery type the customer stated in this order's messages (one clear type), else null. */
+  private async deliveryTypeSaidForOrder(ctx: FlowContext, order: { createdAt?: Date | string }): Promise<'PICKUP' | 'DELIVERY' | null> {
+    try {
+      const since = order.createdAt ? new Date(new Date(order.createdAt).getTime() - 10 * 60 * 1000) : new Date(Date.now() - 60 * 60 * 1000);
+      const msgs = await prisma.message.findMany({
+        where: { tenantId: ctx.tenantId, conversationId: ctx.conversationId, direction: 'IN', kind: 'TEXT', createdAt: { gte: since } },
+        orderBy: { createdAt: 'asc' },
+        select: { text: true, payloadJson: true },
+        take: 40,
+      });
+      const types = new Set<string>();
+      for (const m of msgs as any[]) {
+        if (!m.text || m.payloadJson?.interactive) continue;
+        if (textHasQuestionSignal(m.text)) continue;
+        const t = statedDeliveryType(m.text);
+        if (t) types.add(t);
+      }
+      return types.size === 1 ? ([...types][0] as 'PICKUP' | 'DELIVERY') : null;
+    } catch {
+      return null;
+    }
+  }
+
   private async proceedToDeliveryTypeSelection(ctx: FlowContext): Promise<ConversationPhase> {
     // Sepet olusmadan verilen kurye talimati ("cocuk cikip alacak") onaylanan
     // siparise burada yazilir; tekrar cagrilirsa bir sey yapmaz (liste temizlenir).
     const onaylanan = await this.getActiveOrder(ctx);
     if (onaylanan) await this.applyPreDraftDeliveryNotes(ctx, onaylanan);
+    // The customer already said how ("2 pesto. deliver.", "gel alcam", "paket
+    // servis lütfen") while ordering: applied, never asked again (it used to be
+    // a note and the question came anyway — TR-375, TR-500, EN-216). Only one
+    // clear type across this order's messages; a question is no statement.
+    const said = onaylanan ? await this.deliveryTypeSaidForOrder(ctx, onaylanan) : null;
+    if (said) {
+      const choice = said === 'PICKUP' ? 'gel al' : 'paket servis';
+      return this.handleDeliveryTypeSelection({ ...ctx, message: { ...ctx.message, kind: 'TEXT', text: choice }, payload: {} as any });
+    }
     await whatsappService.sendInteractiveButtons(
       ctx.tenantId,
       ctx.conversationId,
@@ -2143,7 +2219,8 @@ export class ConversationFlowService {
   private isPickupIntent(text: string): boolean {
     const pickupKeywords = ['gel al', 'gelal', 'gelip', 'kendim', 'yerinde', 'gel alayim', 'geliyorum', 'gelin al',
       // English
-      'pick up', 'pickup', 'pick it up', 'collect', 'take away', 'takeaway', 'come and get', 'come get', 'come by', 'self pick'];
+      'pick up', 'pickup', 'pick it up', 'collect', 'take away', 'takeaway', 'come and get', 'come get', 'come by', 'self pick',
+      'come and take', 'take it ourselves', 'take it myself', 'passes by', 'pass by'];
     return pickupKeywords.some((kw) => text.includes(kw));
   }
 
@@ -2403,7 +2480,13 @@ export class ConversationFlowService {
         await inboxService.updateConversationPhase(ctx.tenantId, ctx.conversationId, 'DELIVERY_TYPE_SELECTION');
         ctx.conversation.phase = 'DELIVERY_TYPE_SELECTION';
         const choice = want === 'PICKUP' ? 'gel al' : 'paket servis';
-        return this.handleDeliveryTypeSelection({ ...ctx, message: { ...message, text: choice } });
+        const next = await this.handleDeliveryTypeSelection({ ...ctx, message: { ...message, text: choice } });
+        // The dispatcher writes the phase only when it differs from the phase
+        // the message arrived in (PAYMENT_METHOD_SELECTION): a switch back to
+        // the payment step must be written here, or the chat stays at the
+        // delivery-type step and "nakit" is refused (TR-008, TR-059, TR-107).
+        await inboxService.updateConversationPhase(ctx.tenantId, ctx.conversationId, next);
+        return next;
       }
     }
 
@@ -5548,10 +5631,9 @@ export class ConversationFlowService {
     if (textHasQuestionSignal(raw) && !/\b(instead|change|switch|degistir\w*|yapalim|yapin|yapar misiniz|olsun|cevir\w*|rather)\b/.test(foldTr(raw))) {
       return null;
     }
-    const t = ` ${foldedWords(textAfterNegation(raw) ?? raw).join(' ')} `;
-    const pickup = /( gel al| gelal| gelip al| gelip alirim| gelip alacagim| kendim alirim| geliyorum| gelin al| pick up| pickup| pick it up| collect it| take away| takeaway| come and get| come get it)( |$)/.test(t);
-    const delivery = /( paket servis\w*| paket olsun| eve gelsin| eve getirin| eve gonderin| adrese\w*| getirin| gonderin| kurye\w*| deliver\w*| delivery| bring it| bring)( |$)/.test(t);
-    if (pickup === delivery) return null;
+    const stated = statedDeliveryType(raw);
+    if (!stated) return null;
+    const pickup = stated === 'PICKUP';
     if (this.matchesKeyword(normalizeTr(choiceRaw), [...CASH_KEYWORDS, ...CARD_KEYWORDS])) return null;
     if (classifyAddressText(raw).kind === 'full') return null;
     if (await this.menuMatchInCurrentText(ctx, raw)) return null;
@@ -6394,6 +6476,10 @@ export class ConversationFlowService {
     const ws = t.split(' ');
     const bare = ws.some((w) => /^(iptal|vazgec|cancel)/.test(w)) && ws.every((w) => CANCEL.test(w) || FILL.has(w));
     if (!wholePhrase && !bare) return false;
+    // An explicit whole-order phrase decides on its own ("iptal hepsi boşaltın
+    // sepeti": the menu matcher took a word for a product — TR-192), unless it
+    // keeps something ("hepsini iptal et kola hariç").
+    if (wholePhrase) return !/\b(haric|except|disinda|but keep|kalsin)\b/.test(t);
     return !(await this.confirmTextNamesItem(ctx, raw));
   }
 

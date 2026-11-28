@@ -1489,6 +1489,7 @@ export class InboxComponent implements OnInit, OnDestroy {
           if (response.success && response.data) {
             this.conversations.set(response.data.conversations);
             this.openPending();
+            this.markOpenConversationSeen();
           }
           this.loading.set(false);
         },
@@ -1580,10 +1581,28 @@ export class InboxComponent implements OnInit, OnDestroy {
 
   private openPending(): void {
     const id = this.pendingOpenId;
-    const conv = id ? this.conversations().find((c) => c.id === id) : null;
+    if (!id) return;
+    this.pendingOpenId = null;
+    const conv = this.conversations().find((c) => c.id === id);
     if (conv) {
-      this.pendingOpenId = null;
       this.selectConversation(conv);
+      return;
+    }
+    // Not in the loaded page (filter / search / older): opened directly (review 28.11)
+    this.inboxService.getConversation(id).subscribe({
+      next: (res) => {
+        if (res.success && res.data) this.selectConversation(res.data);
+      },
+      error: () => undefined,
+    });
+  }
+
+  /** A request that arrives while its conversation is already open counts as seen. */
+  private markOpenConversationSeen(): void {
+    const id = this.selectedConversationId();
+    const conv = id ? this.conversations().find((c) => c.id === id) : null;
+    if (conv?.humanWaitingSince && !conv.humanSeen) {
+      this.inboxService.markHumanSeen(conv.id).subscribe({ error: () => undefined });
     }
   }
 

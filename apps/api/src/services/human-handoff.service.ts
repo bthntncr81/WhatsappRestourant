@@ -74,7 +74,13 @@ class HumanHandoffService {
       where: {
         id: conversationId,
         tenantId,
-        OR: [{ humanRequestedAt: null }, { humanRepliedAt: { not: null } }, { humanClosedAt: { not: null } }],
+        // a request older than 23 h is over (weeks later a new one starts fresh)
+        OR: [
+          { humanRequestedAt: null },
+          { humanRepliedAt: { not: null } },
+          { humanClosedAt: { not: null } },
+          { humanRequestedAt: { lte: new Date(now.getTime() - STALE_MS) } },
+        ],
       },
       data: {
         humanRequestedAt: now,
@@ -151,12 +157,20 @@ class HumanHandoffService {
   async sendBusyNotices(now = new Date()): Promise<number> {
     // Older than 23 h (worker was down): WhatsApp's 24 h window may be closed
     // — closed without a message, never a late "we are busy".
+    // Every open request older than 23 h is over (with or without a notice —
+    // review 28.11: answered by phone, it stayed open and on top for ever).
     await prisma.conversation.updateMany({
-      where: { ...OPEN, humanBusyNoticeAt: null, humanRequestedAt: { lte: new Date(now.getTime() - STALE_MS) } },
+      where: { ...OPEN, humanRequestedAt: { lte: new Date(now.getTime() - STALE_MS) } },
       data: { humanClosedAt: now },
     });
     const candidates = await prisma.conversation.findMany({
-      where: { ...OPEN, humanBusyNoticeAt: null, humanRequestedAt: { lte: new Date(now.getTime() - 60_000) } },
+      where: {
+        ...OPEN,
+        humanBusyNoticeAt: null,
+        humanRequestedAt: { lte: new Date(now.getTime() - 60_000) },
+        tenant: { humanBusyMinutes: { gt: 0 } },
+      },
+      orderBy: { humanRequestedAt: 'asc' },
       take: 100,
       select: { id: true, tenantId: true, humanRequestedAt: true, tenant: { select: { humanBusyMinutes: true } } },
     });
@@ -166,6 +180,16 @@ class HumanHandoffService {
       if (!minutes || minutes <= 0) continue;
       const due = new Date(now.getTime() - minutes * 60_000);
       if ((c.humanRequestedAt as Date) > due) continue;
+      // A worker that was down: "we could not get back to you right away" hours
+      // later is wrong — the notice is skipped (marked), never sent late.
+      const late = (c.humanRequestedAt as Date).getTime() < now.getTime() - (minutes + 15) * 60_000;
+      if (late) {
+        await prisma.conversation.updateMany({
+          where: { id: c.id, tenantId: c.tenantId, ...OPEN, humanBusyNoticeAt: null },
+          data: { humanBusyNoticeAt: now },
+        });
+        continue;
+      }
       // Claim: only the process whose write changed the row sends.
       const claimed = await prisma.conversation.updateMany({
         where: { id: c.id, tenantId: c.tenantId, ...OPEN, humanBusyNoticeAt: null, humanRequestedAt: { lte: due } },

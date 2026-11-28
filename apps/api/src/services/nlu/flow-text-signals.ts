@@ -1188,16 +1188,33 @@ export function isBareMenuMention(raw: string): boolean {
 
 // "mudur" alone is the question particle "-mudur" folded ("Kola soğuk mudur?"):
 // only the inflected forms count. "personel" needs a talking verb (below).
-const HUMAN_REQUEST_TR = /\b(destek|insan|insanla|bot degil|yetkili\w*|temsilci\w*|mudurle|mudurunuz|mudurunuzle|muduru|sorumlu\w*|personel(le|iniz|inizle)?|canli destek|operator\w*|gercek (bir )?(kisi|insan)|insanla|bir insan|biriyle gorus|biriyle konus|telefonla (gorus|konus)|beni arayin|beni arasin)\b/;
-const HUMAN_REQUEST_EN = /\b(human|real person|real human|manager|supervisor|representative|staff member|talk to (someone|somebody|a person|staff)|speak (to|with) (someone|somebody|a person|staff|the owner)|call me( back)?|customer service|live support)\b/;
+// Case endings only (review 28.11): "yetkiliyle", "temsilciye", "insana";
+// never "sorumluluk", "temsilcilik", "operatörüm" (an operator is counted only
+// with a connect / talk verb, below).
+const HUMAN_REQUEST_TR = /\b(destek|insan|insanla|insana|insani|insanin|insanlarla|bir insan|yetkili biri\w*|bot degil|yetkili(ye|yle|le|yi|niz|nizle|lerle|lerden|den)?|temsilci(ye|yle|le|yi|niz|nizle|den)?|mudurle|mudurunuz|mudurunuzle|muduru|muduruyle|sorumlu(ya|yla|su|suyla|nuz|nuzla)?|personel(le|iniz|inizle)?|canli destek|gercek (bir )?(kisi|insan)|biriyle gorus|biriyle konus|telefonla (gorus|konus)|beni arayin|beni arasin)\b/;
+const OPERATOR_REQUEST = /\boperator(e|le|la|u|un)?\b.*\b(bagla\w*|aktar\w*|konus\w*|gorus\w*|yonlendir\w*)|\b(bagla\w*|aktar\w*) .*\boperator/;
+const HUMAN_REQUEST_EN = /\b(human|real person|real human|manager|supervisor|representative|staff member|(talk|speak) (to|with) (someone|somebody|a person|staff|the owner|the manager|a manager|an employee)|call me( back)?|customer service|live support|connect me( to (someone|somebody|a person|staff|the owner|a manager))?|transfer me|put me through|(give|get) (me|us) (a|an|some) (person|human|employee)|someone real|need to talk to the owner)\b/;
 
 /**
  * The customer withdraws a request for a person: "boşver gerek kalmadı",
  * "tamam yetkiliye gerek yok", "never mind", "no need anymore".
  */
 export function isHumanRequestWithdrawn(raw: string): boolean {
-  const t = ` ${foldTr(raw).replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim()} `;
-  return /( bosver\w*| gerek (kalmadi|yok)| vazgectim| ihtiyac (kalmadi|yok)| aramayin| aramaniza gerek| never ?mind| no need| not needed| forget about it| don t (need|bother)| dont (need|bother)| it s fine| its fine| all good)( |$)/.test(t);
+  const t = foldTr(raw).replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
+  // Only a bare withdrawal ("boşver", "tamam gerek kalmadı", "never mind") or one
+  // that names the person ("yetkiliye gerek yok", "no need for staff"); "soğana
+  // gerek yok", "kolayı vazgeçtim", "it's fine, add a cola" are about the order
+  // (review 28.11).
+  if (COURIER_CALL.test(` ${t} `)) return false;
+  // bare: only withdrawal / filler words ("tamam boşver gerek kalmadı", "never mind thanks")
+  const FILL = new Set(['tamam', 'ok', 'okay', 'peki', 'yok', 'artik', 'anymore', 'thanks', 'thank', 'you', 'tesekkurler', 'sagol', 'ya', 'abi',
+    'bosver', 'bosverin', 'gerek', 'kalmadi', 'vazgectim', 'ihtiyac', 'never', 'mind', 'nevermind', 'no', 'need', 'not', 'needed', 'its', 'it', 's', 'fine', 'all', 'good', 'forget']);
+  const ws = t.split(' ').filter(Boolean);
+  const bare = ws.length > 0 && ws.length <= 8 && ws.every((w) => FILL.has(w)) &&
+    /\b(bosver\w*|gerek kalmadi|gerek yok|vazgectim|ihtiyac kalmadi|never ?mind|no need|not needed|its fine|it s fine|all good|forget it)\b/.test(t);
+  const person = /\b(yetkili\w*|insan\w*|temsilci\w*|mudur\w*|personel\w*|aramaniz\w*|someone|somebody|staff|manager|person|human)\b/.test(t);
+  const withdraw = /\b(gerek (yok|kalmadi)|vazgectim|bosver\w*|istemiyorum|never ?mind|no need|not needed|dont need|don t need|forget it|cancel)\b/.test(t);
+  return bare || (person && withdraw);
 }
 
 /** "kapıya gelince beni arayın", "call me when you arrive": a delivery note, not a request for a person. */
@@ -1213,15 +1230,18 @@ const COURIER_CALL = /\b(gelince|gelmeden|geldiginde|kapiya|kapida|kurye|varinca
 export function isHumanRequest(raw: string): boolean {
   const t = ` ${foldTr(raw).replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim()} `;
   if (COURIER_CALL.test(t) && /\b(call me|beni ara\w*|arayin|arasin)\b/.test(t)) return false;
+  // "yetkiliye gerek yok", "no need for a manager": a withdrawal, never a request
+  if (/\b(gerek (yok|kalmadi)|istemiyorum|istemem|lazim degil|no need|not needed|dont need|don t need)\b/.test(t)) return false;
   if (HUMAN_REQUEST_EN.test(t)) return true;
+  if (OPERATOR_REQUEST.test(t)) return true;
   if (!HUMAN_REQUEST_TR.test(t)) return false;
   const ws = t.trim().split(' ');
   const talkVerb =
-    /\b(gorus\w*|konus\w*|bagla\w*|ara|arayin|arasin|arar misiniz|ister|istiyorum|istiyoruz|lazim|verin|yazsin|ilgilensin)\b/.test(t) ||
+    /\b(gorus\w*|konus\w*|bagla\w*|aktar\w*|yonlendir\w*|ara|arayin|arasin|arar misiniz|ister|istiyorum|istiyoruz|lazim|verin|yazsin|ilgilensin)\b/.test(t) ||
     // "yetkili var mı", "insan olsun" — only right after the request word
     // ("personel indirimi var mı", "yetkili servis gibi hızlı olsun" are not requests)
     /\b(yetkili|insan|temsilci|mudur\w*|sorumlu|destek) (var mi|olsun)\b/.test(t);
   // a bare request word ("yetkili", "canlı destek lütfen"), never "personel …" alone
-  const onlyStaffWord = /\bpersonel\w*\b/.test(t) && !/\b(destek|insan|yetkili|temsilci|mudur\w*|sorumlu|operator)\b/.test(t);
+  const onlyStaffWord = /\bpersonel\w*\b/.test(t) && !/\b(destek|insan|yetkili|temsilci|mudur\w*|sorumlu)\b/.test(t);
   return talkVerb || (ws.length <= 3 && !onlyStaffWord);
 }

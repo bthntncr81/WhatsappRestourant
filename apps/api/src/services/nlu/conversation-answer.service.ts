@@ -529,7 +529,18 @@ export function claimsOrderAction(text: string): boolean {
     /siparis\w* (aldim|alindi|onayladim|onaylandi|olusturuldu|olusturdum|iptal ettim|iptal edildi|guncelledim|guncellendi)(?![a-z])/.test(t) ||
     /(sepet\w*|siparis\w*) (e |a )?(ekledim|eklendi|cikardim|cikarildi)(?![a-z])/.test(t) ||
     /(^|[.!] )(i('| ha)ve|i) (placed|confirmed|cancel+ed|updated|added|removed|changed)\b/.test(t) ||
-    /(^|[.!] )(your )?order (is|has been) (placed|confirmed|cancel+ed|updated)\b/.test(t)
+    /(^|[.!] )(your )?order (is|has been) (placed|confirmed|cancel+ed|updated)\b/.test(t) ||
+    // A hand-over / note / change the layer did not make ("talebinizi ilettim",
+    // "aktarılıyorsunuz", "not aldım", "güncelliyorum", "I've noted", "I'll
+    // pass it on") and refusals that are false ("siparişi onaylayamam", "I
+    // can't confirm the order") — sınıflama 28.11: 16 söz↔kayıt çelişkisi.
+    /\b(ilet(iyorum|tim|ildi|ecegim|ilecek)|aktar(iyorum|dim|iliyorsunuz|ilacaksiniz|ildiniz)|yonlendir(iyorum|dim|ileceksiniz|iliyorsunuz))\b/.test(t) ||
+    /\bnot (aldim|ettim|ediyorum|aliyorum|edeyim|alayim)\b/.test(t) ||
+    /\b(guncelli(yorum|yeyim)|degistir(dim|iyorum)|ekli(yorum|yeyim)|cikari(yorum|yorum))\b/.test(t) ||
+    /\b(onaylayam|onaylayam|degistirem|degistiremi|iptal edem|iptal edemi|aktaram|aktarami|baglayam|baglayami)\w*/.test(t) ||
+    /\b(i('| wi)ll|i have|i've|we have|we've) (noted|pass(ed)?( it)? on|forward(ed)?|transfer(red)?|connect(ed)?|updat(e|ed)|chang(e|ed)|add(ed)?|not(e|ed))\b/.test(t) ||
+    /\b(you are being|you'll be|you will be) (transferred|connected|forwarded)\b/.test(t) ||
+    /\bi (can't|cannot|can not|am unable to) (confirm|cancel|change|update|modify|transfer|connect)\b/.test(t)
   );
 }
 
