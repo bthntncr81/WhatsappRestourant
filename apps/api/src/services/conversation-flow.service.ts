@@ -11,6 +11,8 @@ import {
   hasDeleteVerb,
   hasNegation,
   hasQuestionSignal as textHasQuestionSignal,
+  misspeltPaymentChoice,
+  hasPersonalQuestionSignal,
   isAddressConfirmReply,
   isAddressRejectReply,
   isAddressWaitReply,
@@ -72,6 +74,7 @@ import { createLogger } from '../logger';
 import { customerLanguageService } from './customer-language.service';
 import { whatsappConfigService } from './whatsapp-config.service';
 import { whatsappProviderService } from './whatsapp-provider.service';
+import { parseConfiguredOptionSwap, type SwapLine } from './nlu/option-swap';
 import { parseOptionPicks, parseOptionEdit, isSameAgainAnswer, isQuestionNotPick, isYouChooseAnswer } from './nlu/option-answer';
 import { haikuGatewayService } from './ai/haiku-gateway.service';
 import {
@@ -1467,6 +1470,9 @@ export class ConversationFlowService {
       return 'IDLE';
     }
 
+    // A choice changed inside a configured pack ("meat five yerine hifaii olsun")
+    if (await this.tryConfiguredOptionSwap(ctx, message.text || '')) return 'ORDER_REVIEW';
+
     // "X iptal" / "kolayi cikar" / "ayrani kaldir" — item-level removal goes to
     // the NLU. REMOVE_KEYWORDS is included because 'cikar' and 'kaldir' used to
     // be swallowed by the edit-template dead-end below. 'sil' only as the
@@ -1811,6 +1817,20 @@ export class ConversationFlowService {
       if (ctx.message.kind === 'TEXT' && (this.isPickupIntent(choice) || this.isDeliveryIntent(choice))) {
         return this.handleDeliveryTypeSelection(ctx);
       }
+      // A cart change written instead of an answer ("wait, make the ayran two",
+      // "pepsiyi çıkar", "change the cazip to margherita") is handled as at the
+      // summary: it used to be dropped and the delivery question came next
+      // (28.11 copy-env: 10 scenarios). The logged refusal keeps the offer
+      // from coming back on the next confirm.
+      if (
+        ctx.message.kind === 'TEXT' &&
+        raw.trim() &&
+        ((await this.confirmTextNamesItem(ctx, raw)) ||
+          this.matchesKeyword(text, REMOVE_KEYWORDS) ||
+          this.matchesCancelKeyword(text))
+      ) {
+        return this.handleOrderReview(ctx);
+      }
       return this.proceedToDeliveryTypeSelection(ctx);
     }
 
@@ -1991,10 +2011,20 @@ export class ConversationFlowService {
 
     const isDelivery = buttonId === 'delivery_type_delivery' || this.isDeliveryIntent(choiceText);
     if (isDelivery) {
-      // Paket Servis selected
+      // Paket Servis selected. A pickup discount from an earlier Gel Al choice
+      // does not carry over to delivery (back from pickup at the payment step).
+      const pickupDiscount =
+        (order as any).deliveryType === 'PICKUP' && order.discountPercent && Number(order.discountAmount) > 0
+          ? Number(order.discountAmount)
+          : 0;
       await prisma.order.update({
         where: { id: order.id },
-        data: { deliveryType: 'DELIVERY' },
+        data: {
+          deliveryType: 'DELIVERY',
+          ...(pickupDiscount
+            ? { discountPercent: null, discountAmount: null, totalPrice: Number(order.totalPrice) + pickupDiscount }
+            : {}),
+        },
       });
       // Continue to address flow
       return this.proceedToAddressFlow(ctx);
@@ -2278,6 +2308,20 @@ export class ConversationFlowService {
       if (answered) return answered;
     }
 
+    // "can you deliver instead?" / "yok ya gel al yapalım": a delivery-type
+    // change at the payment step. It used to re-send the payment buttons
+    // (28.11 copy-env: 9 scenarios). The choice is re-run at the delivery-type
+    // step, which applies it (pickup → payment at the counter, delivery → pin).
+    if (!buttonId && message.kind === 'TEXT' && raw) {
+      const want = await this.typedDeliveryTypeChange(ctx, raw, paymentChoiceText(raw));
+      if (want) {
+        await inboxService.updateConversationPhase(ctx.tenantId, ctx.conversationId, 'DELIVERY_TYPE_SELECTION');
+        ctx.conversation.phase = 'DELIVERY_TYPE_SELECTION';
+        const choice = want === 'PICKUP' ? 'gel al' : 'paket servis';
+        return this.handleDeliveryTypeSelection({ ...ctx, message: { ...message, text: choice } });
+      }
+    }
+
     // The typed choice: only what follows the last "no" word ("nakit istemiyorum"
     // placed a CASH order, "nakit değil kartla" too), and never 'kart' of "menü
     // kartı" (it started an online card payment). Same rule as SuperPersonel.
@@ -2291,7 +2335,7 @@ export class ConversationFlowService {
       return this.handleCardDoorPayment(ctx);
     }
 
-    if (buttonId === 'pay_cash' || this.matchesKeyword(choiceText, CASH_KEYWORDS)) {
+    if (buttonId === 'pay_cash' || this.matchesKeyword(choiceText, CASH_KEYWORDS) || (!buttonId && misspeltPaymentChoice(choiceText) === 'CASH')) {
       return this.handleCashPayment(ctx);
     }
 
@@ -4089,6 +4133,74 @@ export class ConversationFlowService {
   }
 
   /**
+   * A choice changed inside a configured pack after the summary ("swap the
+   * cazip for a margherita", "ikinci menüde su yerine ayran olsun"). Applied
+   * here, deterministically: through the NLU the pack came back as `keep`,
+   * which never applies option selections, and the reply said "noted" while
+   * the cart stayed the same (28.11.2026 copy-env runs, 55 scenarios).
+   * Returns true when the cart changed and the new summary was sent.
+   */
+  private async tryConfiguredOptionSwap(ctx: FlowContext, raw: string): Promise<boolean> {
+    if (ctx.message.kind !== 'TEXT' || !raw.trim()) return false;
+    try {
+      const order = await this.getDraftOrder(ctx);
+      const items = (order?.items ?? []) as any[];
+      if (!order || items.length === 0 || !items.some((i) => Array.isArray(i.optionsJson) && i.optionsJson.length > 0)) {
+        return false;
+      }
+      const menus = new Map<string, any>();
+      for (const it of items) {
+        if (!menus.has(it.menuItemId)) {
+          menus.set(
+            it.menuItemId,
+            await prisma.menuItem.findUnique({
+              where: { id: it.menuItemId },
+              include: { optionGroups: { include: { group: { include: { options: true } } } } },
+            }),
+          );
+        }
+      }
+      const lines: SwapLine[] = items.map((it) => ({
+        options: Array.isArray(it.optionsJson) ? (it.optionsJson as any[]) : [],
+        groups: ((menus.get(it.menuItemId)?.optionGroups ?? []) as any[]).map((og) => ({
+          name: og.group.name,
+          options: (og.group.options ?? []).map((o: any) => ({ name: o.name, priceDelta: Number(o.priceDelta) || 0 })),
+        })),
+      }));
+      const swaps = parseConfiguredOptionSwap(raw, lines);
+      if (!swaps) return false;
+
+      const byLine = new Map<number, typeof swaps>();
+      for (const sw of swaps) byLine.set(sw.lineIdx, [...(byLine.get(sw.lineIdx) ?? []), sw]);
+      for (const [idx, list] of byLine) {
+        const it = items[idx];
+        const opts = [...(it.optionsJson as any[])].map((o) => ({ ...o }));
+        let unit = Number(it.unitPrice);
+        for (const sw of list) {
+          const prev = opts[sw.optionIdx];
+          unit += sw.to.priceDelta - (Number(prev?.priceDelta) || 0);
+          opts[sw.optionIdx] = { ...prev, groupName: sw.groupName, optionName: sw.to.name, priceDelta: sw.to.priceDelta };
+        }
+        await prisma.orderItem.update({ where: { id: it.id }, data: { optionsJson: opts, unitPrice: unit } });
+        it.optionsJson = opts;
+        it.unitPrice = unit;
+      }
+      const total = items.reduce((sum, it) => sum + Number(it.unitPrice) * it.qty, 0);
+      await prisma.order.update({ where: { id: order.id }, data: { totalPrice: total } });
+      (order as any).totalPrice = total;
+      logger.info(
+        { tenantId: ctx.tenantId, conversationId: ctx.conversationId, swaps: swaps.map((x) => `${x.from}>${x.to.name}`) },
+        'Pack choice changed after summary',
+      );
+      await this.sendOrderConfirmButtons(ctx, `Guncellendi! Guncel siparisiniz:\n\n${this.buildOrderSummary(order)}`);
+      return true;
+    } catch (err) {
+      logger.warn({ err, conversationId: ctx.conversationId }, 'Pack choice change failed — falling back to NLU');
+      return false;
+    }
+  }
+
+  /**
    * Current draft order, looked up by conversation rather than by the possibly
    * stale activeOrderId snapshot on ctx.conversation. Used by the answer layer
    * and the flow-order guards, which run right after the NLU may have created
@@ -5001,7 +5113,7 @@ export class ConversationFlowService {
     // At the payment step "nakit" / "kapida kart" still select a method; only a real question is answered.
     if (
       (phase === 'PAYMENT_METHOD_SELECTION' || phase === 'PAYMENT_PENDING') &&
-      !q.bankTransfer && !q.amount && !textHasQuestionSignal(rawText)
+      !q.bankTransfer && !q.amount && !hasPersonalQuestionSignal(rawText)
     ) {
       return null;
     }
@@ -5220,6 +5332,27 @@ export class ConversationFlowService {
    * A word starting iptal/vazgec counts in a short text, unless it is an address
    * ("Vazgecmez Sok. 4"), a refusal or names a menu item ("kolayi iptal" is a removal).
    */
+  /**
+   * A typed change of the delivery type after it was chosen: the type the
+   * customer now wants when it differs from the order's, else null. Strong
+   * words only ("teslimatı değiştirelim gel al yapalım" is pickup: "teslimat"
+   * alone is not a delivery request; "evet" is never "eve"). Never with a
+   * cash / card word ("kapıda nakit"), a product or a full address.
+   */
+  private async typedDeliveryTypeChange(ctx: FlowContext, raw: string, choiceRaw: string): Promise<'PICKUP' | 'DELIVERY' | null> {
+    const t = ` ${foldedWords(textAfterNegation(raw) ?? raw).join(' ')} `;
+    const pickup = /( gel al| gelal| gelip al| gelip alirim| gelip alacagim| kendim alirim| geliyorum| gelin al| pick up| pickup| pick it up| collect it| take away| takeaway| come and get| come get it)( |$)/.test(t);
+    const delivery = /( paket servis\w*| paket olsun| eve gelsin| eve getirin| eve gonderin| adrese\w*| getirin| gonderin| kurye\w*| deliver\w*| delivery| bring it| bring)( |$)/.test(t);
+    if (pickup === delivery) return null;
+    if (this.matchesKeyword(normalizeTr(choiceRaw), [...CASH_KEYWORDS, ...CARD_KEYWORDS])) return null;
+    if (classifyAddressText(raw).kind === 'full') return null;
+    if (await this.menuMatchInCurrentText(ctx, raw)) return null;
+    const order = await this.getActiveOrder(ctx);
+    const current = (order as any)?.deliveryType ?? null;
+    const want = pickup ? 'PICKUP' : 'DELIVERY';
+    return current && current !== want ? want : null;
+  }
+
   /** A typed switch to Gel Al at the address steps: pickup words, no full address, no product, no refusal of pickup. */
   private async typedPickupSwitch(ctx: FlowContext, raw: string): Promise<boolean> {
     const choice = textAfterNegation(raw) ?? normalizeTr(raw);
@@ -5847,6 +5980,24 @@ export class ConversationFlowService {
     // Any "onay…" word alone or with politeness ("onay", "onaylıyoruz", "onaylarım abi")
     if (words.length > 0 && words.length <= 4 && words.some((w) => w.startsWith('onay')) &&
         words.every((w) => w.startsWith('onay') || ['abi', 'abla', 'lutfen', 'tamam', 'evet', 'hocam', 'kardesim', 'veriyorum', 'verdim', 'ok'].includes(w))) {
+      return true;
+    }
+
+    // A confirm VERB in a short sentence is a yes ("tamam ikimiz de
+    // onaylıyoruz", "Please confirm the order dear.", "oha pahalı ya neyse
+    // onayla" — 28.11 copy-env: 5 scenarios stayed at the summary). Never a
+    // question, a negative verb ("onaylamadan", "onaylamayın") or a condition
+    // ("ama", "after", "önce"); the caller also rules out a no word, a cancel
+    // word and a product name.
+    if (
+      words.length <= 8 &&
+      !text.includes('?') &&
+      words.some((w) => (w.startsWith('onayl') && !/^onayla(ma|mi|mı)/.test(w)) || w === 'onay' || w === 'confirm' || w === 'confirmed') &&
+      !words.some((w) => /^onayla(ma|mi|mı)/.test(w)) &&
+      !words.some((w) =>
+        ['ama', 'fakat', 'ancak', 'but', 'after', 'sonra', 'once', 'önce', 'before', 'until', 'degil', 'not', 'eger', 'if', 'mi', 'mu', 'miyim', 'misiniz', 'musunuz', 'can', 'could', 'will', 'should', 'dont', "don't", 'wait', 'bekle'].includes(w),
+      )
+    ) {
       return true;
     }
 

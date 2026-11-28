@@ -393,6 +393,14 @@ const METHOD_PHRASES = [
   'pos cihaz',
   'kapida kart',
   'kapida odeme',
+  'odemeyi kapida',
+  'kapida mi',
+  'nakit mi',
+  'kartla mi',
+  'kart ile mi',
+  'can i pay',
+  'do you accept card',
+  'do you take card',
   'yemek karti',
   'multinet',
   'sodexo',
@@ -418,6 +426,36 @@ const METHOD_PHRASES = [
  * Payment question detector. "margherita ne kadar" stays false (no amount
  * phrase) so item-price questions keep reaching the answer layer.
  */
+/**
+ * A misspelt payment choice ("cahs", "nkt", "nakid"): one letter off "nakit" /
+ * "cash", or a known short form. Card is left alone ("cart" is English).
+ */
+export function misspeltPaymentChoice(raw: string): 'CASH' | null {
+  const ws = words(raw);
+  if (ws.length === 0 || ws.length > 4) return null;
+  const near = (a: string, b: string) => {
+    if (Math.abs(a.length - b.length) > 1) return false;
+    const dp = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+    for (let j = 1; j <= b.length; j++) dp[0][j] = j;
+    for (let i = 1; i <= a.length; i++) {
+      for (let j = 1; j <= b.length; j++) {
+        dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+        // a swap of two neighbouring letters ("cahs") is one slip
+        if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) dp[i][j] = Math.min(dp[i][j], dp[i - 2][j - 2] + 1);
+      }
+    }
+    return dp[a.length][b.length] <= 1;
+  };
+  const short = ['nkt', 'nakt', 'nakid', 'nakıt', 'nkit', 'csh', 'kesh', 'kash'];
+  return ws.some((w) => short.includes(w) || (w.length >= 4 && (near(w, 'nakit') || near(w, 'cash')))) ? 'CASH' : null;
+}
+
+/** hasQuestionSignal plus the personal question particles ("yapabilir miyim", "geçer misiniz"). */
+export function hasPersonalQuestionSignal(raw: string): boolean {
+  if (hasQuestionSignal(raw)) return true;
+  return words(raw).some((w) => ['miyim', 'misin', 'misiniz', 'musun', 'musunuz', 'muyum', 'miyiz', 'muyuz'].includes(w));
+}
+
 export function isPaymentQuestion(raw: string): {
   asked: boolean;
   bankTransfer: boolean;

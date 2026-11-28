@@ -1472,3 +1472,123 @@ test('L2 ORDER_COLLECTING: "doğru değil" / "tamam değil" are not the confirm 
     resetAll();
   }
 });
+
+test('G1 ORDER_REVIEW: a pack choice change after the summary is applied to the cart (no NLU), price delta included', async () => {
+  const PACK = {
+    id: 'oi-pack',
+    menuItemId: 'mi-gurme',
+    menuItemName: "2'li Gurme Pizza + İçecek",
+    qty: 1,
+    unitPrice: 760,
+    optionsJson: [
+      { groupName: 'Gurme Pizza Seçimi', optionName: 'Pepperoni', priceDelta: 0 },
+      { groupName: 'Gurme Pizza Seçimi', optionName: 'Acılı', priceDelta: 0 },
+      { groupName: 'İçecek', optionName: 'Ayran', priceDelta: 0 },
+      { groupName: 'İçecek', optionName: 'Su', priceDelta: 0 },
+    ],
+    extrasJson: null,
+    notes: null,
+  };
+  const s = setupFlow({ phase: 'ORDER_REVIEW', order: draftOrder({ items: [{ ...PACK }], totalPrice: 760 }) });
+  const opts = (names: string[], delta: Record<string, number> = {}) =>
+    names.map((name) => ({ name, priceDelta: delta[name] ?? 0 }));
+  fake.__handlers.menuItem = {
+    findUnique: async () => ({
+      id: 'mi-gurme',
+      optionGroups: [
+        { group: { name: 'Gurme Pizza Seçimi', required: true, minSelect: 2, maxSelect: 2, options: opts(['Pepperoni', 'Acılı', 'Karışık']) } },
+        { group: { name: 'İçecek', required: true, minSelect: 2, maxSelect: 2, options: opts(['Ayran', 'Büyük Ayran', 'Su', 'Pepsi'], { 'Büyük Ayran': 20 }) } },
+      ],
+    }),
+  };
+  const itemUpdates: any[] = [];
+  fake.__handlers.orderItem = {
+    update: async (a: any) => {
+      itemUpdates.push(a);
+      return a.data;
+    },
+  };
+
+  await send('acılıyı karışık yapın');
+  assert.equal(s.nluCalls.length, 0, bodies(s.sent));
+  assert.equal(itemUpdates.length, 1);
+  assert.deepEqual(itemUpdates[0].data.optionsJson.map((o: any) => o.optionName), ['Pepperoni', 'Karışık', 'Ayran', 'Su']);
+  assert.ok(said(s.sent, /Guncellendi! Guncel siparisiniz:[\s\S]*Karışık/), bodies(s.sent));
+  assert.ok(s.sent.some(hasButton('confirm_order')), bodies(s.sent));
+  assert.equal(s.conv.phase, 'ORDER_REVIEW');
+
+  itemUpdates.length = 0;
+  await send('ayran yerine büyük ayran olsun');
+  assert.equal(itemUpdates[0].data.unitPrice, 780);
+  assert.equal(s.nluCalls.length, 0);
+
+  // a plain product order still goes to the NLU
+  await send('bir de pepsi ekle');
+  assert.equal(s.nluCalls.length, 1, bodies(s.sent));
+});
+
+test('G9 UPSELL_OFFERED: a cart change instead of an answer is handled like at the summary (NLU), not dropped', async () => {
+  const s = setupFlow({
+    phase: 'ORDER_REVIEW',
+    conv: { ...UPSELL_CONV },
+    candidates: [{ menuItemId: 'mi-ayran', name: 'Ayran', score: 0.9 }],
+  });
+  await send('wait, make the ayran two');
+  assert.equal(s.nluCalls.length, 1, bodies(s.sent));
+  assert.equal(s.upsellEvents.length, 1); // the offer is logged as not taken
+  assert.ok(!s.sent.some(hasButton('delivery_type_pickup')), bodies(s.sent));
+  assert.equal(s.conv.flowSubState, null);
+});
+
+test('G8 PAYMENT_METHOD_SELECTION: a typed delivery-type change is applied (pickup ↔ delivery); cash words never switch', async () => {
+  for (const text of ['can you deliver instead?', 'yok dur yağmur başladı paket servise çevirin', 'delivery again sorry']) {
+    const s = setupFlow({ phase: 'PAYMENT_METHOD_SELECTION', order: draftOrder({ deliveryType: 'PICKUP', discountPercent: 10, discountAmount: 106, totalPrice: 954 }) });
+    await send(text);
+    assert.equal(s.order.deliveryType, 'DELIVERY', `${text}: ${bodies(s.sent)}`);
+    assert.equal(s.order.totalPrice, 1060, text); // the pickup discount is taken back
+    assert.equal(s.cashPayments.length + s.statusChanges.length, 0, text);
+    resetAll();
+  }
+  for (const text of ['aslında teslimatı değiştirelim gel al yapalım', 'yok ya geliyorum ben gel al yapın']) {
+    const s = setupFlow({ phase: 'PAYMENT_METHOD_SELECTION', order: draftOrder({ deliveryType: 'DELIVERY' }) });
+    await send(text);
+    assert.equal(s.order.deliveryType, 'PICKUP', `${text}: ${bodies(s.sent)}`);
+    resetAll();
+  }
+  for (const text of ['kapıda nakit', 'evet nakit', 'cash on delivery']) {
+    const s = setupFlow({ phase: 'PAYMENT_METHOD_SELECTION', order: draftOrder({ deliveryType: 'PICKUP' }) });
+    await send(text);
+    assert.equal(s.order.deliveryType, 'PICKUP', text);
+    resetAll();
+  }
+});
+
+test('G10 PAYMENT_METHOD_SELECTION: a misspelt "cahs" / "nkt" pays cash; "ödemeyi kapıda mı yapıyorum" places no order', async () => {
+  for (const text of ['cahs', 'nkt']) {
+    const s = setupFlow({ phase: 'PAYMENT_METHOD_SELECTION' });
+    await send(text);
+    assert.equal(s.cashPayments.length + s.statusChanges.length > 0, true, `${text}: ${bodies(s.sent)}`);
+    resetAll();
+  }
+  for (const text of ['ödemeyi kapıda mı yapıyorum', 'ödemeyi kapıda kartla yapabilir miyim önce söyleyin']) {
+    const s = setupFlow({ phase: 'PAYMENT_METHOD_SELECTION' });
+    await send(text);
+    assert.equal(s.cashPayments.length + s.cardPayments.length + s.statusChanges.length, 0, `${text}: ${bodies(s.sent)}`);
+    resetAll();
+  }
+});
+
+test('G11 ORDER_REVIEW: a confirm verb in a short sentence confirms; questions / conditions / negative verbs do not', async () => {
+  for (const text of ['tamam ikimiz de onaylıyoruz', 'Please confirm the order dear.', 'oha pahalı ya neyse onayla', 'Mate: yes. confirm from both of us']) {
+    const s = setupFlow({ phase: 'ORDER_REVIEW' });
+    await send(text);
+    assert.ok(s.sent.some(hasButton('delivery_type_pickup')), `${text}: ${bodies(s.sent)}`);
+    resetAll();
+  }
+  for (const text of ['onaylamadan önce bir şey soracağım', 'confirm after I check with my wife', 'onaylamayın bekleyin']) {
+    const s = setupFlow({ phase: 'ORDER_REVIEW' });
+    await send(text);
+    assert.ok(!s.sent.some(hasButton('delivery_type_pickup')), `${text}: ${bodies(s.sent)}`);
+    resetAll();
+  }
+});
