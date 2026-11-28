@@ -3,7 +3,7 @@
  * Kopya ortam komutları — YALNIZ yerel sınama yığınında çalışır.
  *
  *   node scripts/senaryo/calistir.mjs kopya-kur <menu.json>
- *   node scripts/senaryo/calistir.mjs kos <tr.json,en.json> [--id OT-TR-001,...] [--limit N] [--paralel 4] [--cikti dizin]
+ *   node scripts/senaryo/calistir.mjs kos <tr.json,en.json> [--id OT-TR-001,...] [--limit N] [--paralel 4] [--cikti dizin] [--onbellek dizin]
  *
  * Yalıtım (canlıdan ayrı):
  *  - Alt süreç TEMİZ bir ortamla başlar (process.env aktarılmaz): yalnız yerel
@@ -23,7 +23,11 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const [cmd, ...args] = process.argv.slice(2);
+const [cmd, ...argv] = process.argv.slice(2);
+// --onbellek <dizin>: model yanıt önbelleği, YALNIZ döngü koşularında (son ölçüm önbelleksiz).
+const ob = argv.indexOf('--onbellek');
+const onbellek = ob >= 0 ? path.resolve(argv[ob + 1] || '') : null;
+const args = ob >= 0 ? argv.filter((_, i) => i !== ob && i !== ob + 1) : argv;
 const entries = { 'kopya-kur': 'scripts/senaryo/kopya-kur.ts', kos: 'scripts/senaryo/kosucu.ts', aday: 'scripts/senaryo/aday.ts' };
 if (!entries[cmd]) {
   console.error('Kullanım: calistir.mjs kopya-kur <menu.json> | kos <senaryo.json[,..]> [secenekler]');
@@ -66,6 +70,10 @@ const env = {
   NLU_ANTHROPIC_DAILY_USD: process.env.NLU_ANTHROPIC_DAILY_USD || '25',
   AI_ROUTER_ENABLED: process.env.AI_ROUTER_ENABLED || 'true',
 };
+if (onbellek) {
+  env.NLU_YANIT_ONBELLEGI_DIZIN = onbellek;
+  console.error(`ÖNBELLEK AÇIK: ${onbellek} — bu koşu SON ÖLÇÜM sayılmaz`);
+}
 if (cmd === 'kos' || cmd === 'aday') {
   const key = anthropicKey();
   if (!key) {

@@ -322,3 +322,45 @@ test('hybrid reply rewrite on Haiku: haiku-5-5 for both routes, guarded text cal
   assert.equal(bodies[1].model, 'claude-sonnet-5-5');
   assert.equal(bodies[1].output_config, undefined);
 });
+
+test('loop-run response cache: the identical request is answered free, a changed one goes to the model', async () => {
+  enable();
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const dir = mkdtempSync(require('node:path').join(tmpdir(), 'gw-onbellek-'));
+  process.env.NLU_YANIT_ONBELLEGI_DIZIN = dir;
+  restores.push(() => {
+    delete process.env.NLU_YANIT_ONBELLEGI_DIZIN;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const bodies = fakeClient(() => toolMessage('t', { ok: 1 }));
+  const req = { feature: 'extract', stableSystem: 'kural', messages: [{ role: 'user' as const, content: '2 ayran' }], tool: { name: 't', description: 'd', inputSchema: { type: 'object' } } };
+  const a = await haikuGatewayService.structured<{ ok: number }>(req);
+  const b = await haikuGatewayService.structured<{ ok: number }>(req);
+  assert.equal(bodies.length, 1);
+  assert.deepEqual(b.data, a.data);
+  assert.ok(a.costMicroUsd > 0);
+  assert.equal(b.costMicroUsd, 0);
+  await haikuGatewayService.structured({ ...req, messages: [{ role: 'user', content: '3 ayran' }] });
+  assert.equal(bodies.length, 2);
+  const t = haikuGatewayService.getTotals()._all;
+  assert.equal(t.calls, 3);
+  assert.equal(t.responseCacheHits, 1);
+});
+
+test('loop-run response cache is never used outside NODE_ENV=test', async () => {
+  enable();
+  const env = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'production';
+  process.env.NLU_YANIT_ONBELLEGI_DIZIN = '/nonexistent-should-not-be-written';
+  restores.push(() => {
+    process.env.NODE_ENV = env;
+    delete process.env.NLU_YANIT_ONBELLEGI_DIZIN;
+  });
+  const bodies = fakeClient(() => toolMessage('t', { ok: 1 }));
+  const req = { feature: 'extract', stableSystem: 'kural', messages: [{ role: 'user' as const, content: 'x' }], tool: { name: 't', description: 'd', inputSchema: { type: 'object' } } };
+  await haikuGatewayService.structured(req);
+  await haikuGatewayService.structured(req);
+  assert.equal(bodies.length, 2);
+  assert.equal(haikuGatewayService.getTotals()._all.responseCacheHits, 0);
+});

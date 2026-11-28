@@ -1,6 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { createLogger } from '../../logger';
 import redis from '../../db/redis';
+import { readCached, responseCacheDir, responseCacheKey, writeCached } from './response-cache';
 
 const logger = createLogger();
 
@@ -103,10 +104,12 @@ interface Totals extends HaikuUsage {
   calls: number;
   failures: number;
   costMicroUsd: number;
+  /** Answered from the loop-run response cache (free); 0 outside scenario loops. */
+  responseCacheHits: number;
 }
 
 function emptyTotals(): Totals {
-  return { calls: 0, failures: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costMicroUsd: 0 };
+  return { calls: 0, failures: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costMicroUsd: 0, responseCacheHits: 0 };
 }
 
 /** Istanbul calendar day (UTC+3, no DST) — the spend cap resets at local midnight. */
@@ -205,6 +208,24 @@ export class HaikuGatewayService {
     }
   }
 
+  /**
+   * messages.create, or — in scenario loop runs only (see response-cache.ts) —
+   * the stored answer to the identical request, with zero usage (free).
+   */
+  private async create(params: Anthropic.MessageCreateParamsNonStreaming): Promise<{ resp: Anthropic.Message; cacheHit: boolean }> {
+    const dir = responseCacheDir();
+    if (!dir) return { resp: await this.getClient().messages.create(params), cacheHit: false };
+    const key = responseCacheKey(params);
+    const hit = readCached<Anthropic.Message>(dir, key);
+    if (hit) {
+      const usage = { ...hit.usage, input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
+      return { resp: { ...hit, usage } as Anthropic.Message, cacheHit: true };
+    }
+    const resp = await this.getClient().messages.create(params);
+    writeCached(dir, key, resp);
+    return { resp, cacheHit: false };
+  }
+
   getTotals(): Record<string, Totals> {
     return Object.fromEntries([...this.totals.entries()].map(([k, v]) => [k, { ...v }]));
   }
@@ -213,10 +234,11 @@ export class HaikuGatewayService {
     this.totals.clear();
   }
 
-  private addTotals(feature: string, usage: HaikuUsage | null, cost: number, failed: boolean): void {
+  private addTotals(feature: string, usage: HaikuUsage | null, cost: number, failed: boolean, cacheHit = false): void {
     for (const key of [feature, '_all']) {
       const t = this.totals.get(key) ?? emptyTotals();
       t.calls += 1;
+      if (cacheHit) t.responseCacheHits += 1;
       if (failed) t.failures += 1;
       if (usage) {
         t.inputTokens += usage.inputTokens;
@@ -255,8 +277,9 @@ export class HaikuGatewayService {
     const messages = normalizeMessages(req.messages);
     const started = Date.now();
     let resp: Anthropic.Message;
+    let cacheHit = false;
     try {
-      resp = await this.getClient().messages.create({
+      ({ resp, cacheHit } = await this.create({
         model,
         max_tokens: req.maxTokens ?? 1024,
         system,
@@ -270,7 +293,7 @@ export class HaikuGatewayService {
         ],
         // Forced tool call: Haiku 5.5 accepts it and skips thinking (cheap, fast).
         tool_choice: { type: 'tool', name: req.tool.name },
-      });
+      }));
     } catch (error) {
       this.addTotals(req.feature, null, 0, true);
       const timeout = error instanceof Anthropic.APIConnectionTimeoutError;
@@ -298,7 +321,7 @@ export class HaikuGatewayService {
     const durationMs = Date.now() - started;
 
     const fail = (reason: HaikuUnavailableError['reason']) => {
-      this.addTotals(req.feature, usage, cost, true);
+      this.addTotals(req.feature, usage, cost, true, cacheHit);
       logger.warn({ feature: req.feature, model, stopReason: resp.stop_reason, durationMs }, `Haiku returned no usable tool call (${reason}), falling back`);
       return new HaikuUnavailableError(reason);
     };
@@ -309,7 +332,7 @@ export class HaikuGatewayService {
     );
     if (!block || typeof block.input !== 'object' || block.input === null) throw fail('no_tool');
 
-    this.addTotals(req.feature, usage, cost, false);
+    this.addTotals(req.feature, usage, cost, false, cacheHit);
     logger.info(
       { feature: req.feature, model, tenantId: req.tenantId, durationMs, ...usage, costMicroUsd: cost },
       'Haiku call completed',
@@ -333,7 +356,7 @@ export class HaikuGatewayService {
     if (req.dynamicSystem && req.dynamicSystem.trim()) system.push({ type: 'text', text: req.dynamicSystem });
     const started = Date.now();
     try {
-      const resp = await this.getClient().messages.create({
+      const { resp, cacheHit } = await this.create({
         model,
         max_tokens: req.maxTokens ?? 1024,
         system,
@@ -355,7 +378,7 @@ export class HaikuGatewayService {
         .join('')
         .trim();
       const ok = resp.stop_reason !== 'refusal' && resp.stop_reason !== 'max_tokens' && !!text;
-      this.addTotals(req.feature, usage, cost, !ok);
+      this.addTotals(req.feature, usage, cost, !ok, cacheHit);
       logger.info(
         { feature: req.feature, model, durationMs: Date.now() - started, ...usage, costMicroUsd: cost, stopReason: resp.stop_reason },
         'Haiku text call completed',
