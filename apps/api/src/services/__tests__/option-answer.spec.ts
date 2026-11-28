@@ -180,7 +180,44 @@ test('flow OPTION_SELECTION: "fark etmez sen seç" stores nothing and asks the s
   const f = setupOptionFlow();
   await send('fark etmez sen seç');
   assert.deepEqual(f.line.optionsJson, []);
-  assert.match(f.sent.map((m) => m.body).join('\n'), /anlayamadım/);
+  const out = f.sent.map((m) => m.body).join('\n');
+  assert.match(out, /Seçimi size bırakıyoruz/);
+  assert.ok(!/anlayamadım/.test(out), out);
+});
+
+test('flow OPTION_SELECTION: "o zaman pesto olmasın napolitan yazın" takes Pesto back and adds Napolitan', async () => {
+  const f = setupOptionFlow();
+  await send('pesto pesto');
+  await send('o zaman pesto olmasın napolitan yazın');
+  assert.deepEqual(f.line.optionsJson.map((o: any) => o.optionName), ['Pesto', 'Napolitan']);
+});
+
+test('flow OPTION_SELECTION: a question about an option is not stored as the pick', async () => {
+  const f = setupOptionFlow();
+  await send('arabiatta çok acı mıdır');
+  assert.deepEqual(f.line.optionsJson, []);
+});
+
+test('flow OPTION_SELECTION: "onaylıyorum" / "nakit" while a pick is open → "önce seçimi tamamlayalım", nothing stored', async () => {
+  const f = setupOptionFlow();
+  await send('onaylıyorum');
+  await send('nakit');
+  assert.deepEqual(f.line.optionsJson, []);
+  const out = f.sent.map((m) => m.body).join('\n');
+  assert.match(out, /Önce paketteki seçimi tamamlayalım/);
+  assert.ok(!/anlayamadım/.test(out), out);
+});
+
+test('option text helpers: take-backs, questions, you-choose', async () => {
+  const { parseOptionEdit, isQuestionNotPick, isYouChooseAnswer } = await import('../nlu/option-answer');
+  assert.deepEqual(parseOptionEdit('pesto yerine köri', MAKARNA), { add: ['Köri'], remove: ['Pesto'] });
+  assert.deepEqual(parseOptionEdit('no pesto, napolitan instead', MAKARNA), { add: ['Napolitan'], remove: ['Pesto'] });
+  assert.ok(isQuestionNotPick('arabiatta çok acı mıdır'));
+  assert.ok(isQuestionNotPick("what's in the pesto?"));
+  assert.ok(!isQuestionNotPick('pesto olsun mu? evet pesto olsun'));
+  assert.ok(!isQuestionNotPick('pesto'));
+  assert.ok(isYouChooseAnswer('fark etmez sen seç'));
+  assert.ok(isYouChooseAnswer('whatever you choose'));
 });
 
 // ---------------------------------------------------------------- candidate ranking
@@ -270,4 +307,37 @@ test('createDraftOrder: never more picks than the group allows (2\'li got 4 pizz
     groups as any,
   );
   assert.deepEqual(created.items.create[0].optionsJson.map((o: any) => o.optionName), ['Pepperoni', 'Akdeniz']);
+});
+
+test('createDraftOrder: action "set" is the new TOTAL quantity (2 → "3 yapın" = 3, not 5)', async () => {
+  const { nluOrchestratorService } = await import('../nlu/orchestrator.service');
+  const existing = { id: 'o1', notes: null, items: [{ menuItemId: 'pep', menuItemName: 'Pepperoni', qty: 2, unitPrice: 500, optionsJson: null, extrasJson: null, notes: null }] };
+  let updated: any = null;
+  fake.__handlers.orderItem = { deleteMany: async () => ({ count: 1 }) };
+  fake.__handlers.order = { update: async (a: any) => (updated = a.data, {}), findUnique: async () => ({ id: 'o1', items: updated.items.create }) };
+  await nluOrchestratorService.createDraftOrder(
+    't1', 'c1',
+    { items: [{ menuItemId: 'pep', qty: 3, action: 'set', optionSelections: [], extras: [], notes: null, itemConfidence: 0.9 }], missingFields: [], clarificationQuestion: null, confidence: 0.9, orderNotes: null },
+    [{ menuItemId: 'pep', name: 'Pepperoni', basePrice: 500 }],
+    new Map() as any,
+    existing,
+  );
+  assert.equal(updated.items.create[0].qty, 3);
+  assert.equal(Number(updated.totalPrice), 1500);
+});
+
+test('createDraftOrder: an option named with its price ("ekstra cheddar +60TL") is found and priced', async () => {
+  const { nluOrchestratorService } = await import('../nlu/orchestrator.service');
+  let created: any = null;
+  fake.__handlers.order = { create: async (a: any) => (created = a.data, { id: 'o9', ...a.data, items: a.data.items.create }) };
+  const groups = new Map<string, any>([['marg', [{ id: 'g', name: 'Margherita Seçenekleri', type: 'MULTI', required: false, minSelect: 0, maxSelect: 1,
+    options: [{ id: 'x', name: 'ekstra cheddar', priceDelta: 60, isDefault: false }] }]]]);
+  await nluOrchestratorService.createDraftOrder(
+    't1', 'c1',
+    { items: [{ menuItemId: 'marg', qty: 1, action: 'add', optionSelections: [{ groupName: 'Margherita Seçenekleri', optionName: 'ekstra cheddar +60TL' }], extras: [], notes: null, itemConfidence: 0.9 }], missingFields: [], clarificationQuestion: null, confidence: 0.9, orderNotes: null },
+    [{ menuItemId: 'marg', name: 'Margherita', basePrice: 450 }],
+    groups as any,
+  );
+  assert.equal(created.items.create[0].optionsJson[0].optionName, 'ekstra cheddar');
+  assert.equal(Number(created.items.create[0].unitPrice), 510);
 });

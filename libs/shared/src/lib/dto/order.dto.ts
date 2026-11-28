@@ -150,7 +150,8 @@ export interface LlmExtractedItem {
   optionSelections: { groupName: string; optionName: string }[];
   extras: { name: string; qty: number }[];
   notes: string | null;
-  action: 'add' | 'remove' | 'keep';
+  /** 'set' = new TOTAL quantity of an existing line (Haiku path only) */
+  action: 'add' | 'remove' | 'keep' | 'set';
   itemConfidence: number;
 }
 

@@ -477,6 +477,47 @@ test('UPSELL_OFFERED: "tamam menüyü göster" adds NOTHING — menu, then the o
   assert.ok(!said(s.sent, /sepete eklendi/));
 });
 
+test('ORDER_REVIEW: "Onaylıyorum." (punctuation) and "onay" confirm the order', async () => {
+  for (const t of ['Onaylıyorum.', 'onay', 'onaylıyoruz abi']) {
+    const s = setupFlow({ phase: 'ORDER_REVIEW' });
+    stub(upsellService, 'getSuggestion', async () => null);
+    await send(t);
+    assert.ok(s.sent.some(hasButton('delivery_type_pickup')), `${t}: ${bodies(s.sent)}`);
+    restores.pop()!();
+    while (restores.length) restores.pop()!();
+    fake.__reset();
+  }
+});
+
+test('ORDER_REVIEW: "evet iptal" / "anne geldi lan yok iptal et" cancel the order, never confirm it', async () => {
+  for (const t of ['evet iptal', 'anne geldi lan yok iptal et']) {
+    const s = setupFlow({ phase: 'ORDER_REVIEW' });
+    await send(t);
+    assert.ok(said(s.sent, /iptal edildi/), `${t}: ${bodies(s.sent)}`);
+    assert.ok(!s.sent.some(hasButton('delivery_type_pickup')));
+    while (restores.length) restores.pop()!();
+    fake.__reset();
+  }
+});
+
+test('ORDER_REVIEW: "gel al" at the summary confirms and chooses Gel Al at once', async () => {
+  const s = setupFlow({ phase: 'ORDER_REVIEW' });
+  stub(upsellService, 'getSuggestion', async () => null);
+  await send('gel al');
+  assert.equal(s.order.deliveryType, 'PICKUP', bodies(s.sent));
+});
+
+test('ORDER_CONFIRMED: "abi maç ertelendi siparişi iptal et" cancels the order waiting for the restaurant (activeOrderId already cleared)', async () => {
+  const s = setupFlow({ phase: 'ORDER_CONFIRMED', order: null, conv: { activeOrderId: null } });
+  const placed: any = { id: 'o7', status: 'PENDING_CONFIRMATION', items: [] };
+  fake.__handlers.order = {
+    findFirst: async (a: any) => (a?.where?.status?.notIn ? placed : null),
+    update: async (a: any) => Object.assign(placed, a.data),
+  };
+  await send('abi maç ertelendi siparişi iptal et');
+  assert.equal(placed.status, 'CANCELLED', bodies(s.sent));
+});
+
 const UPSELL_CONV = {
   flowSubState: 'UPSELL_OFFERED',
   flowMetadata: JSON.stringify({ upsellItemId: 'mi-kola', upsellItemName: 'Kola', upsellPrice: 50, upsellSource: 'rule' }),

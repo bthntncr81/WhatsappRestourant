@@ -461,6 +461,10 @@ export class NluOrchestratorService {
         for (const c of candidates) {
           if (!directMatchIds.has(c.menuItemId)) continue;
           if (!multiPackAsked && isMultiPackName(c.name)) continue;
+          // Only a product the customer actually NAMED is force-added: any digit
+          // counted as a pack cue, so "fabrikadan 3 pizza", "iki kişilik Gurme
+          // Pizza menüsü", "tam saat 20.30'da" opened a 2'li Efsane (28.11 run).
+          if (!menuCandidateService.nameFullyInText(c.name, userText)) continue;
           const groups = optionGroups.get(c.menuItemId);
           if (groups?.some(g => g.required)) {
             extraction.items.push({
@@ -482,7 +486,8 @@ export class NluOrchestratorService {
       // nothing: no add, no remove, no new note. That is a QUESTION about the
       // cart, not an edit to it. Note changes ("az tuz olsun") are explicitly
       // excluded so they still update — and still re-show — the order.
-      const hasRemoveAction = extraction.items.some((i) => i.action === 'remove');
+      // 'set' (new total qty, Haiku path) changes the cart like a removal does.
+      const hasRemoveAction = extraction.items.some((i) => i.action === 'remove' || i.action === 'set');
       const hasNoteChange =
         !!extraction.orderNotes || extraction.items.some((i) => !!i.notes);
       const isNoOpKeep =
@@ -1347,7 +1352,10 @@ KURALLAR:
     const missing: Array<{ itemName: string; groupName: string; minSelect: number; maxSelect: number | null; selectedCount: number; options: Array<{ name: string; priceDelta: number }> }> = [];
 
     for (const item of items) {
-      if (item.action === 'remove') continue;
+      // 'keep' is a line already in the cart: its steps were asked when it was
+      // added. Echoed back without options it opened a phantom "1. Eko Pizza
+      // Seçimi" for a finished 4'lü pack and every later message was lost.
+      if (item.action === 'remove' || item.action === 'keep' || item.action === 'set') continue;
       const groups = optionGroups.get(item.menuItemId);
       if (!groups) continue;
 
@@ -1395,10 +1403,15 @@ KURALLAR:
     }
 
     const perGroup = new Map<string, number>();
+    // The prompt renders options as "ekstra cheddar +60TL": the model copied the
+    // price into the name, the option was not found and the +60 TL was lost.
+    const plain = (n: string) =>
+      foldTr(n).replace(/\(?\s*\+\s*\d+(?:[.,]\d+)?\s*tl\s*\)?/g, ' ').replace(/\s*\(varsayilan\)/g, ' ').replace(/\s+/g, ' ').trim();
     for (const selection of item.optionSelections) {
-      const group = groups.find(
-        (g) => g.name.toLowerCase() === selection.groupName.toLowerCase()
-      );
+      const group =
+        groups.find((g) => g.name.toLowerCase() === selection.groupName.toLowerCase()) ??
+        groups.find((g) => plain(g.name) === plain(selection.groupName)) ??
+        groups.find((g) => g.options.some((o) => plain(o.name) === plain(selection.optionName)));
       if (group) {
         // Never more picks than the group allows (a 2'li got 4 pizzas: the
         // model repeated choices already on the line, 28.11 copy-env run).
@@ -1406,9 +1419,9 @@ KURALLAR:
         const used = perGroup.get(group.name) ?? 0;
         if (cap > 0 && used >= cap) continue;
         perGroup.set(group.name, used + 1);
-        const option = group.options.find(
-          (o) => o.name.toLowerCase() === selection.optionName.toLowerCase()
-        );
+        const option =
+          group.options.find((o) => o.name.toLowerCase() === selection.optionName.toLowerCase()) ??
+          group.options.find((o) => plain(o.name) === plain(selection.optionName));
         if (option) {
           totalDelta += option.priceDelta;
           resolvedOptions.push({
@@ -1585,6 +1598,25 @@ KURALLAR:
             menuItemId: item.menuItemId,
             menuItemName: candidate.name,
             qty: item.qty,
+            unitPrice,
+            optionsJson,
+            extrasJson,
+            notes: item.notes === '__CLEAR__' ? null : this.mergeNotes(null, item.notes),
+          });
+        }
+      } else if (action === 'set') {
+        // New TOTAL quantity of a cart line ("pepperoniyi 3 yapın": 3, not 2 + 3).
+        const existing =
+          existingItemsMap.get(key) ?? [...existingItemsMap.values()].find((v) => v.menuItemId === item.menuItemId);
+        if (existing) {
+          existing.qty = Math.max(1, item.qty);
+          if (item.notes === '__CLEAR__') existing.notes = null;
+          else if (item.notes) existing.notes = this.mergeNotes(existing.notes, item.notes);
+        } else {
+          existingItemsMap.set(key, {
+            menuItemId: item.menuItemId,
+            menuItemName: candidate.name,
+            qty: Math.max(1, item.qty),
             unitPrice,
             optionsJson,
             extrasJson,

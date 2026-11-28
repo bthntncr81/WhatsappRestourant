@@ -229,6 +229,10 @@ export class ConversationAnswerService {
 
     const text = this.sanitize(parsed.reply);
     if (!text) return null;
+    // This layer never places, confirms, changes or cancels an order. A reply
+    // claiming it did ("Siparisinizi aldim", "iptal ettim", "I've updated your
+    // cart") misled customers (28.11 copy-env run) → caller's own fallback.
+    if (claimsOrderAction(text)) return null;
 
     return { text, kind: 'answer' };
   }
@@ -501,6 +505,19 @@ CIKTI: Sadece {"scope": "...", "reply": "..."} JSON'u dondur. Baska hicbir sey y
       ? `${clean.substring(0, MAX_REPLY_CHARS).trimEnd()}...`
       : clean;
   }
+}
+
+/** A free-text reply that claims an order action this layer cannot perform. */
+export function claimsOrderAction(text: string): boolean {
+  const t = text
+    .toLocaleLowerCase('tr')
+    .replace(/ı/g, 'i').replace(/ğ/g, 'g').replace(/ü/g, 'u').replace(/ş/g, 's').replace(/ö/g, 'o').replace(/ç/g, 'c');
+  return (
+    /siparis\w* (aldim|alindi|onayladim|onaylandi|olusturuldu|olusturdum|iptal ettim|iptal edildi|guncelledim|guncellendi)/.test(t) ||
+    /(sepet\w*|siparis\w*) (e |a )?(ekledim|eklendi|cikardim|cikarildi)/.test(t) ||
+    /\b(i('| ha)ve|i) (placed|confirmed|cancel+ed|updated|added|removed|changed)\b/.test(t) ||
+    /\b(your )?order (is|has been) (placed|confirmed|cancel+ed|updated)\b/.test(t)
+  );
 }
 
 /** Remove emoji / pictographs / variation selectors from bot output. */

@@ -1,7 +1,7 @@
 import prisma from '../db/prisma';
 import { inboxService } from './inbox.service';
 import { whatsappService } from './whatsapp.service';
-import { nluOrchestratorService, OptionSelectionRequest } from './nlu/orchestrator.service';
+import { nluOrchestratorService, OptionSelectionRequest, isInformationalQuestion } from './nlu/orchestrator.service';
 import { menuCandidateService } from './nlu/menu-candidate.service';
 import {
   foldTr,
@@ -68,7 +68,7 @@ type MenuItemWithGroups = Prisma.MenuItemGetPayload<{
 }>;
 import { WHATSAPP_KVKK_MESSAGE, WHATSAPP_KVKK_ACCEPTED, WHATSAPP_MARKETING_ASK, WHATSAPP_MARKETING_ACCEPTED, WHATSAPP_MARKETING_DECLINED } from './legal-texts';
 import { createLogger } from '../logger';
-import { parseOptionPicks, isSameAgainAnswer } from './nlu/option-answer';
+import { parseOptionPicks, parseOptionEdit, isSameAgainAnswer, isQuestionNotPick, isYouChooseAnswer } from './nlu/option-answer';
 import { haikuGatewayService } from './ai/haiku-gateway.service';
 import {
   WhatsAppWebhookPayload,
@@ -877,7 +877,11 @@ export class ConversationFlowService {
       // re-sending the option list forever instead of cancelling.
       const cancelText = normalizeTr(selectedOption);
 
-      if (this.isFullCancelIntent(text) || this.matchesCancelKeyword(cancelText)) {
+      // A list reply titled "İptal", or a WHOLE-order cancel. "akdenizi iptal
+      // edin onun yerine karışık" is a change of one pick, not the order
+      // (it used to delete the whole order).
+      const listCancel = !!listReplyTitle && this.matchesCancelKeyword(cancelText);
+      if (listCancel || this.isFullCancelIntent(text) || (!listReplyTitle && (await this.isWholeOrderCancel(ctx, selectedOption)))) {
         await this.cancelActiveOrder(ctx);
         await prisma.conversation.update({
           where: { id: conversationId },
@@ -927,8 +931,14 @@ export class ConversationFlowService {
             const allOptions = menuItem.optionGroups.flatMap((og) => og.group.options.map((o) => ({ og, o })));
             const exact = allOptions.find(({ o }) => normalizeTr(o.name) === normalizeTr(selectedOption));
             let picks: string[] = exact ? [exact.o.name] : [];
-            if (picks.length === 0 && !listReplyTitle && message.kind === 'TEXT') {
-              picks = parseOptionPicks(selectedOption, allOptions.map(({ o }) => ({ name: o.name })));
+            let takeBacks: string[] = [];
+            // A question about an option ("arabiatta çok acı mıdır") is answered,
+            // never stored as a pick (it used to fill the step with Arabiatta).
+            const typedQuestion = !listReplyTitle && message.kind === 'TEXT' && !exact && isQuestionNotPick(selectedOption);
+            if (picks.length === 0 && !listReplyTitle && message.kind === 'TEXT' && !typedQuestion) {
+              const edit = parseOptionEdit(selectedOption, allOptions.map(({ o }) => ({ name: o.name })));
+              picks = edit.add;
+              takeBacks = edit.remove;
             }
             // "aynısından olsun" / "the same": the last pick of the open group again
             if (picks.length === 0 && !listReplyTitle && message.kind === 'TEXT' && isSameAgainAnswer(selectedOption)) {
@@ -940,10 +950,19 @@ export class ConversationFlowService {
               const last = [...currentOptions].reverse().find((co: any) => co.groupName === openGroup?.group.name);
               if (last) picks = [last.optionName];
             }
-            if (picks.length === 0 && !listReplyTitle && message.kind === 'TEXT' && haikuGatewayService.isEnabled()) {
+            if (picks.length === 0 && takeBacks.length === 0 && !typedQuestion && !listReplyTitle && message.kind === 'TEXT' &&
+                !isYouChooseAnswer(selectedOption) && haikuGatewayService.isEnabled()) {
               picks = await this.haikuOptionPicks(menuItem, currentOptions, selectedOption);
             }
             let deltaSum = 0;
+            // Take-backs first ("pesto olmasın napolitan yazın"): the last such pick leaves the line.
+            for (const name of takeBacks) {
+              const idx = currentOptions.map((co: any) => co.optionName).lastIndexOf(name);
+              if (idx < 0) continue;
+              deltaSum -= Number(currentOptions[idx].priceDelta || 0);
+              matchedGroupName = currentOptions[idx].groupName;
+              currentOptions.splice(idx, 1);
+            }
             for (const pick of picks) {
               for (const og of menuItem.optionGroups) {
                 const opt = og.group.options.find((o) => o.name === pick);
@@ -1086,6 +1105,32 @@ export class ConversationFlowService {
       ) {
         await this.resendOptionSelectionList(ctx);
         return 'ORDER_COLLECTING';
+      }
+      if (message.kind === 'TEXT' && !listReplyTitle && message.text) {
+        const rawOpt = message.text;
+        // "fark etmez sen seç" — never pick for the customer; ask once more, kindly.
+        if (isYouChooseAnswer(rawOpt)) {
+          await this.sendText(ctx, 'Seçimi size bırakıyoruz ki tam istediğiniz gelsin. Listeden hangisini istersiniz?');
+          await this.resendOptionSelectionList(ctx);
+          return 'ORDER_COLLECTING';
+        }
+        // A next-step word while a pick is still open (onay, gel al, nakit…):
+        // say what is missing instead of "anlayamadım" on every message.
+        const nextStepWord =
+          this.isConfirmIntent(deaccentTr(text)) || isOrderDonePhrase(text) || this.isPickupIntent(text) ||
+          this.isDeliveryIntent(text) || this.matchesKeyword(text, CASH_KEYWORDS) || this.matchesKeyword(text, CARD_KEYWORDS) ||
+          classifyAddressText(rawOpt).kind === 'full';
+        if (nextStepWord) {
+          await this.sendText(ctx, 'Önce paketteki seçimi tamamlayalım, hemen ardından devam ediyoruz.');
+          await this.resendOptionSelectionList(ctx);
+          return 'ORDER_COLLECTING';
+        }
+        // A question or a note ("arabiatta acı mı", "çocuklar için ketçap koyar mısınız"):
+        // answer it, then the same step again.
+        if (await this.answerConversationally(ctx, rawOpt, { answerOnly: true })) {
+          await this.resendOptionSelectionList(ctx);
+          return 'ORDER_COLLECTING';
+        }
       }
       await this.sendText(ctx, 'Seçiminizi anlayamadım. Lütfen listeden bir seçenek seçin veya iptal etmek için "iptal" yazın.');
       await this.resendOptionSelectionList(ctx);
@@ -1324,9 +1369,32 @@ export class ConversationFlowService {
     const typedYes =
       this.isConfirmIntent(deaccentTr(text)) &&
       !hasNegation(message.text || '') &&
+      !this.matchesCancelKeyword(text) &&
       !(await this.confirmTextNamesItem(ctx, message.text || ''));
     if (buttonId === 'confirm_order' || typedYes || (message.kind === 'TEXT' && isOrderDonePhrase(text))) {
       return this.handleOrderConfirm(ctx);
+    }
+
+    // "gel al" / "paket servis olsun" / "pick up" at the summary: the customer
+    // has moved on to the next step — that is the yes. The choice is applied
+    // at once (it used to be written as a note and the order never confirmed).
+    {
+      const rawReview = message.text || '';
+      const shortChoice = message.kind === 'TEXT' && foldedWords(rawReview).length <= 6 && !rawReview.includes('?');
+      if (
+        shortChoice &&
+        !hasNegation(rawReview) &&
+        !this.matchesCancelKeyword(text) &&
+        (this.isPickupIntent(text) || this.isDeliveryIntent(text)) &&
+        !isInformationalQuestion(rawReview) &&
+        !(await this.confirmTextNamesItem(ctx, rawReview))
+      ) {
+        const next = await this.handleOrderConfirm(ctx);
+        if (next !== 'DELIVERY_TYPE_SELECTION') return next;
+        await inboxService.updateConversationPhase(tenantId, conversationId, 'DELIVERY_TYPE_SELECTION');
+        ctx.conversation.phase = 'DELIVERY_TYPE_SELECTION';
+        return this.handleDeliveryTypeSelection(ctx);
+      }
     }
 
     // Handle cancel button
@@ -1358,7 +1426,7 @@ export class ConversationFlowService {
     }
 
     // Cancel — only full order cancel; "X iptal" goes to NLU for item removal
-    if (this.isFullCancelIntent(text)) {
+    if (this.isFullCancelIntent(text) || (await this.isWholeOrderCancel(ctx, message.text || ''))) {
       await this.cancelActiveOrder(ctx);
       await this.sendText(ctx, TEMPLATES.orderCancelled);
       return 'IDLE';
@@ -2316,12 +2384,18 @@ export class ConversationFlowService {
     const text = normalizeTr(message.text || '');
 
     // If customer tries to cancel — check order status first
-    if (text && this.isFullCancelIntent(text)) {
+    if (text && (this.isFullCancelIntent(text) || (await this.isWholeOrderCancel(ctx, message.text || '')))) {
+      // The payment step clears activeOrderId when the order is placed, so the
+      // order waiting for the restaurant is looked up by conversation too —
+      // "iptal et" right after Onayla found nothing and was never applied.
       const order = conversation.activeOrderId
         ? await prisma.order.findFirst({
             where: { id: conversation.activeOrderId, tenantId },
           })
-        : null;
+        : await prisma.order.findFirst({
+            where: { tenantId, conversationId, status: { notIn: ['DRAFT', 'CANCELLED'] } },
+            orderBy: { createdAt: 'desc' },
+          });
 
       if (order) {
         const cancelableStatuses = ['PENDING_CONFIRMATION'];
@@ -5661,7 +5735,13 @@ export class ConversationFlowService {
    * like "tuzu az olsun" (let the salt be low).
    */
   private isConfirmIntent(text: string): boolean {
-    const words = text.split(/\s+/).filter(Boolean);
+    // Punctuation / emoji are not words: "Onaylıyorum." and "onaylıyorum ✅" are a yes.
+    const words = text.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+    // Any "onay…" word alone or with politeness ("onay", "onaylıyoruz", "onaylarım abi")
+    if (words.length > 0 && words.length <= 4 && words.some((w) => w.startsWith('onay')) &&
+        words.every((w) => w.startsWith('onay') || ['abi', 'abla', 'lutfen', 'tamam', 'evet', 'hocam', 'kardesim', 'veriyorum', 'verdim', 'ok'].includes(w))) {
+      return true;
+    }
 
     // 4+ words → never a simple confirmation (too long)
     if (words.length >= 4) return false;
@@ -5724,6 +5804,30 @@ export class ConversationFlowService {
    * "iptal", "siparis iptal", "siparisi iptal et", "vazgec" → full cancel
    * "salata iptal", "kolayi sil", "1 ayrani cikar", "bunun icinden X iptal" → item removal (NOT full cancel)
    */
+  /**
+   * The whole order is cancelled: the short phrases of isFullCancelIntent, OR
+   * a cancel word together with an order-level word ("abi maç ertelendi
+   * siparişi iptal et", "cancel the whole order"), OR a sentence that ENDS in
+   * a cancel phrase and names no product ("anne geldi lan yok iptal et").
+   * A sentence naming a product stays an item removal ("kolayı iptal et").
+   * 28.11 copy-env run: these long sentences were read as item removals and
+   * the order was never cancelled.
+   */
+  private async isWholeOrderCancel(ctx: FlowContext, raw: string): Promise<boolean> {
+    const t = deaccentTr(raw).replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
+    if (!t) return false;
+    if (this.isFullCancelIntent(t)) return true;
+    if (!this.matchesCancelKeyword(t)) return false;
+    const ws = t.split(' ');
+    const orderLevel =
+      ws.some((w) => /^(siparis|hepsi|tumu|tum|komple|order|everything|whole)/.test(w)) || t.includes('her sey');
+    const endsWithCancel = /(^| )(iptal|iptal et|iptal edin|iptal ediyorum|iptal edelim|vazgectim|vazgectik|cancel|cancel it|cancel that)$/.test(
+      ws.slice(-3).join(' '),
+    );
+    if (!orderLevel && !endsWithCancel) return false;
+    return !(await this.confirmTextNamesItem(ctx, raw));
+  }
+
   private isFullCancelIntent(rawText: string): boolean {
     // Fold Turkish accents: "siparişi iptal et" and "vazgeçtim" must match the
     // ASCII phrase lists below.
@@ -5761,6 +5865,9 @@ export class ConversationFlowService {
       'siparis sil', 'hepsini iptal', 'hepsini sil',
       'tum siparisi iptal', 'her seyi iptal',
       'iptal et', 'iptal edelim', 'iptal ediyorum',
+      // English
+      'cancel', 'cancel it', 'cancel order', 'cancel the order', 'cancel my order', 'cancel everything',
+      'cancel all', 'forget it', 'forget the order',
     ];
 
     // Check if text exactly matches a full cancel phrase

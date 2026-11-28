@@ -261,7 +261,25 @@ CIKTI (record_order_extraction araci):
 - Musteri bir secimi bu mesajda soylemediyse optionSelections bos kalsin; secim UYDURMA, varsayilan secme.
 - notes ve orderNotes: yoksa null. qty en az 1. itemConfidence ve confidence 0 ile 1 arasi.
 - Musteri hangi dilde yazarsa yazsin (Ingilizce dahil) kurallar aynidir; clarificationQuestion'i musterinin dilinde yaz.
+
+ADET DEGISTIRME (action "set", COK ONEMLI):
+- Musteri SEPETTEKI bir urunun adedini degistiriyorsa ("3 tane olsun", "2 yapin", "bir tane azaltin", "make it 3", "only one"):
+  o urun icin action:"set" ve qty = YENI TOPLAM adet. ASLA "add" kullanma (add mevcut adede EKLER: 2 + 3 = 5 olur).
+  Ornek: sepette 2x Pepperoni, musteri "pepperoniyi 3 yapin" → {action:"set", qty:3}. "bir tane azaltin" → {action:"set", qty:1}.
+- "bir tane daha", "one more", "bir de X" → action:"add", qty = eklenen adet.
+URUN DEGISTIRME:
+- "X yerine Y", "yok X olmasin Y olsun", "aslinda Y", "make it Y instead": X icin action:"remove", Y icin action:"add". Ikisini birden sepette birakma.
+- Sorulan ama istenmeyen urun ("Y nasil, acili mi?") EKLENMEZ.
 `;
+
+/** LLM_EXTRACTION_SCHEMA with the Haiku-only "set" action (absolute quantity). */
+const HAIKU_EXTRACTION_SCHEMA: Record<string, unknown> = (() => {
+  const schema = JSON.parse(JSON.stringify(LLM_EXTRACTION_SCHEMA));
+  schema.properties.items.items.properties.action.enum = ['add', 'remove', 'keep', 'set'];
+  schema.properties.items.items.properties.action.description =
+    'add = new item or more of it, remove = take it out, keep = no change, set = new TOTAL qty of an item already in the cart';
+  return schema;
+})();
 
 const clamp01 = (v: unknown, d: number): number => {
   const n = typeof v === 'number' ? v : Number(v);
@@ -290,7 +308,7 @@ export function normalizeExtraction(raw: unknown): LlmExtractionResponse {
           .filter((e: any) => e && typeof e.name === 'string')
           .map((e: any) => ({ name: e.name, qty: Math.max(1, Math.round(Number(e.qty)) || 1) })),
         notes: strOrNull(i.notes),
-        action: (['add', 'remove', 'keep'].includes(i.action) ? i.action : 'add') as 'add' | 'remove' | 'keep',
+        action: (['add', 'remove', 'keep', 'set'].includes(i.action) ? i.action : 'add') as 'add' | 'remove' | 'keep' | 'set',
         itemConfidence: clamp01(i.itemConfidence, 0.8),
       };
     });
@@ -380,7 +398,7 @@ export class LlmOrderExtractorService {
           tool: {
             name: 'record_order_extraction',
             description: 'Musterinin son mesajindan cikarilan siparis degisikliklerini kaydet.',
-            inputSchema: LLM_EXTRACTION_SCHEMA as unknown as Record<string, unknown>,
+            inputSchema: HAIKU_EXTRACTION_SCHEMA,
           },
           maxTokens: 1024,
         });

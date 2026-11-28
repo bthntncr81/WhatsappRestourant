@@ -98,3 +98,66 @@ export function isSameAgainAnswer(text: string): boolean {
   const ws = tokens(text);
   return ws.some((w) => w.startsWith('ayni')) || /\bsame\b/.test(foldTr(text));
 }
+
+const NEG_AFTER = new Set(['olmasin', 'olmayacak', 'istemiyorum', 'istemiyoruz', 'degil', 'iptal', 'cikar', 'cikarin', 'cikarir', 'kaldir', 'kaldirin', 'yerine', 'vazgectim', 'sil', 'silin']);
+const NEG_BEFORE = new Set(['no', 'not', 'without', 'instead', 'remove', 'cancel', 'drop']);
+
+/**
+ * Picks AND take-backs in one answer: "o zaman pesto olmasın napolitan yazın"
+ * → remove Pesto, add Napolitan; "pesto yerine köri" → remove Pesto, add Köri;
+ * "no pesto, napolitan instead" → remove Pesto, add Napolitan.
+ */
+export function parseOptionEdit(text: string, options: OpenOption[]): { add: string[]; remove: string[] } {
+  const ts = tokens(text);
+  const names = parseOptionPicks(text, options);
+  if (names.length === 0) return { add: [], remove: [] };
+  // Locate each pick again to read the words around it (same longest-first order).
+  const opts = options.map((o) => ({ name: o.name, ws: tokens(o.name) })).filter((o) => o.ws.length > 0)
+    .sort((a, b) => b.ws.length - a.ws.length);
+  const used = new Array(ts.length).fill(false);
+  const found: Array<{ at: number; end: number; name: string }> = [];
+  for (const o of opts) {
+    for (let i = 0; i + o.ws.length <= ts.length; i++) {
+      if (used.slice(i, i + o.ws.length).some(Boolean)) continue;
+      if (!o.ws.every((w, k) => wordMatches(ts[i + k], w))) continue;
+      if (o.ws.length === 1 && o.ws[0].length <= 3 && ts[i] !== o.ws[0]) continue;
+      for (let k = 0; k < o.ws.length; k++) used[i + k] = true;
+      found.push({ at: i, end: i + o.ws.length, name: o.name });
+    }
+  }
+  found.sort((a, b) => a.at - b.at);
+  const add: string[] = [];
+  const remove: string[] = [];
+  const negated = (f: { at: number; end: number }) =>
+    ts.slice(f.end, f.end + 2).some((w) => NEG_AFTER.has(w) || w.startsWith('istemi') || w.startsWith('olmasi')) ||
+    NEG_BEFORE.has(ts[f.at - 1] ?? '') ||
+    (ts[f.at - 2] === 'instead' && ts[f.at - 1] === 'of');
+  for (const f of found) (negated(f) ? remove : add).push(f.name);
+  // repeats ("2 pesto") come from parseOptionPicks; keep its multiplicity for added names
+  const counts = new Map<string, number>();
+  for (const n of names) counts.set(n, (counts.get(n) ?? 0) + 1);
+  const addOut = add.flatMap((n) => {
+    const c = counts.get(n) ?? 1;
+    counts.set(n, 0);
+    return new Array(Math.max(0, c)).fill(n);
+  });
+  return { add: addOut, remove };
+}
+
+const PICK_VERBS = /\b(olsun|alayim|alalim|alirim|yaz|yazin|yazar|istiyorum|isterim|sec|secelim|sectim|koy|koyun|take|want|ill|have|choose|pick|go with|give me|make it)\b/;
+const QUESTION_WORDS = new Set(['mi', 'mu', 'midir', 'mudur', 'misin', 'musun', 'misiniz', 'musunuz', 'mi?']);
+const QUESTION_STARTS = new Set(['what', 'how', 'is', 'are', 'does', 'do', 'can', 'which', 'whats', 'ne', 'nasil', 'kac', 'hangi', 'hangisi', 'acaba', 'neden', 'niye']);
+
+/** "arabiatta çok acı mıdır", "what's in the anadolu?" — a question, not a pick (unless it also picks). */
+export function isQuestionNotPick(text: string): boolean {
+  const ts = tokens(text);
+  if (ts.length === 0) return false;
+  const q = text.includes('?') || ts.some((w) => QUESTION_WORDS.has(w)) || QUESTION_STARTS.has(ts[0]);
+  return q && !PICK_VERBS.test(foldTr(text));
+}
+
+/** "fark etmez sen seç", "you choose", "whatever" — the customer leaves the pick to us. */
+export function isYouChooseAnswer(text: string): boolean {
+  const t = foldTr(text);
+  return /(fark etmez|farketmez|sen sec|siz secin|siz sec|ne olursa|hangisi olursa|you choose|you pick|your choice|whatever|surprise me|any is fine|doesnt matter|does not matter)/.test(t);
+}
