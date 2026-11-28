@@ -15,6 +15,9 @@ import {
   pickPendingPack,
   foreignDishNextToProduct,
   fixUnspokenQuantities,
+  inheritReplacedQuantity,
+  planPluralSwap,
+  unnamedCartReAdds,
 } from '../nlu/orchestrator.service';
 import { menuCandidateService } from '../nlu/menu-candidate.service';
 
@@ -206,4 +209,63 @@ test('D: "karışık pide" is not the Karışık pizza; the menu\'s own dishes p
 test('D: a Turkish number word names an "N\'li" pack only next to a pack word (TR-128)', () => {
   assert.ok(menuCandidateService.nameFullyInText("2'li Tam Sandviç + İçecek", 'tam sandviçten iki tane içecekli menü') > 0);
   assert.equal(menuCandidateService.nameFullyInText("2'li Gurme Pizza", 'iki gurme pizza'), 0);
+});
+
+// ---------------------------------------------------------------- 28.11 tur 3 gerilemeleri
+
+test('tur3: a changed line keeps the replaced quantity when none is said (TR-497, EN-162, EN-385)', () => {
+  const run = (text: string, items: Array<[string, string, number, string]>, cart: Array<[string, number, string]>) => {
+    const view = items.map(([menuItemId, action, qty, category]) => ({ menuItemId, action, qty, category, isPack: false }));
+    inheritReplacedQuantity({ userText: text, items: view, cart: cart.map(([menuItemId, qty, category]) => ({ menuItemId, qty, category })), productNames: ['Seven Up', 'Pepsi Zero', 'Damla Su'] });
+    return view.filter((v) => v.action === 'add').map((v) => v.qty).join(',');
+  };
+  assert.equal(run('arkadaş diyor pepsi değil seven up olsun', [['pepsi', 'remove', 2, 'İçecek'], ['seven', 'add', 1, 'İçecek']], [['napolitan', 2, 'Makarna'], ['pepsi', 2, 'İçecek']]), '2');
+  assert.equal(run('wait, can I get the pepsi zero version instead?', [['pepsi', 'remove', 2, 'İçecek'], ['zero', 'add', 1, 'İçecek']], [['pepsi', 2, 'İçecek']]), '2');
+  assert.equal(run('no, regular su is fine, switch back', [['damla', 'remove', 2, 'İçecek'], ['su', 'add', 1, 'İçecek']], [['damla', 2, 'İçecek']]), '2');
+  // a said quantity, an addition, another family: unchanged
+  assert.equal(run('pepsi değil 1 seven up olsun', [['pepsi', 'remove', 2, 'İçecek'], ['seven', 'add', 1, 'İçecek']], [['pepsi', 2, 'İçecek']]), '1');
+  assert.equal(run('pepsiyi çıkar bir de ayran ekle', [['pepsi', 'remove', 2, 'İçecek'], ['ayran', 'add', 1, 'İçecek']], [['pepsi', 2, 'İçecek']]), '1');
+  assert.equal(run('pepperoni yerine ayran', [['pep', 'remove', 2, 'Gurme Pizzalar'], ['ayran', 'add', 1, 'İçecek']], [['pep', 2, 'Gurme Pizzalar']]), '1');
+});
+
+test('tur3: a change message keeps the model qty for fixUnspokenQuantities (TR-497)', () => {
+  const items = [{ action: 'add', qty: 2, packSize: null }];
+  fixUnspokenQuantities('arkadaş diyor pepsi değil seven up olsun', items, ['Seven Up'], true);
+  assert.equal(items[0].qty, 2);
+});
+
+const pl = (text: string, cart: Array<[string, string, number, string]>, fresh: Array<[string, string, string, boolean]>) =>
+  planPluralSwap({
+    userText: text,
+    cart: cart.map(([menuItemId, name, qty, category]) => ({ menuItemId, name, qty, category, isPack: false })),
+    fresh: fresh.map(([menuItemId, name, category, fullyNamed]) => ({ menuItemId, name, category, fullyNamed, isPack: false })),
+  });
+
+test('tur3: "ayranları büyük ayran yapın" changes every unit (TR-496, TR-488, TR-415)', () => {
+  const cart: Array<[string, string, number, string]> = [['kar', 'Karışık', 2, 'Gurme Pizzalar'], ['ayran', 'Ayran', 2, 'İçecek']];
+  const fresh: Array<[string, string, string, boolean]> = [['ayran', 'Ayran', 'İçecek', true], ['buyuk', 'Büyük Ayran', 'İçecek', true]];
+  assert.deepEqual(pl('aslında ayranları büyük ayran yapın', cart, fresh), { removeId: 'ayran', addId: 'buyuk', qty: 2 });
+  assert.deepEqual(pl('eşim diyor ayranlar büyük ayran olsun', cart, fresh), { removeId: 'ayran', addId: 'buyuk', qty: 2 });
+  assert.deepEqual(
+    pl('füme cheddar tamları yarım yapın', [['ft', 'Füme Cheddar Tam', 2, 'Sandviç'], ['cp', 'Calzopeppe', 1, 'Calzone']], [['fy', 'Füme Cheddar Yarım', 'Sandviç', true], ['ft', 'Füme Cheddar Tam', 'Sandviç', true]]),
+    { removeId: 'ft', addId: 'fy', qty: 2 },
+  );
+  // not a plural swap: a question, an addition, a singular, nothing new named
+  assert.equal(pl('ayranları büyük ayran yapar mısınız?', cart, fresh), null);
+  assert.equal(pl('ayranlara bir de büyük ayran ekleyin', cart, fresh), null);
+  assert.equal(pl('ayranı büyük ayran yapın', cart, fresh), null);
+  assert.equal(pl('ayranlar soğuk olsun', cart, [['ayran', 'Ayran', 'İçecek', true]]), null);
+});
+
+test('tur3: an unnamed cart product is not added again (EN-228)', () => {
+  const cart = new Set(['napolitan', 'ayran']);
+  const named = (ids: string[]) => (id: string) => ids.includes(id);
+  const items = [{ menuItemId: 'ayran', action: 'add' }, { menuItemId: 'su', action: 'add' }];
+  assert.deepEqual(unnamedCartReAdds('hmm add a water too then. 440 ok', items, cart, named(['su'])), [0]);
+  // named again, "one more", "bir tane daha", "aynısından": a real add
+  assert.deepEqual(unnamedCartReAdds('1 ayran daha', items, cart, named(['ayran'])), []);
+  assert.deepEqual(unnamedCartReAdds('one more please', [{ menuItemId: 'ayran', action: 'add' }], cart, named([])), []);
+  assert.deepEqual(unnamedCartReAdds('aynısından bir tane', [{ menuItemId: 'ayran', action: 'add' }], cart, named([])), []);
+  // not in the cart → untouched
+  assert.deepEqual(unnamedCartReAdds('and a drink', [{ menuItemId: 'pepsi', action: 'add' }], cart, named([])), []);
 });

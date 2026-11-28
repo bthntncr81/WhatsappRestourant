@@ -353,6 +353,13 @@ const INFO_QUESTION_RE = /\b(var mi|mi var|mu var|ne kadar|kac|kaca|how much|is 
 const REQUEST_RE = /\b(ekle\w*|koy\w*|add|put|yapar\w*|yapin|olsun|please|pls|lutfen|misiniz|musunuz|can you|could you|yes|evet)\b/;
 const ONE_OF_RE = /\b(one of|birine|birisine|bir tanesine|tanesine|birinde)\b/;
 
+/** The first two words of a product name with a suffix on the second ("meat fiveı", "high fiveye"). */
+function mentionsFirstTwo(words: string[], name: string): boolean {
+  const nw = fold(name).split(' ').filter(Boolean);
+  if (nw.length < 2) return false;
+  return words.some((w, i) => w === nw[0] && !!words[i + 1] && words[i + 1].startsWith(nw[1]) && words[i + 1].length - nw[1].length <= 4);
+}
+
 function isInfoQuestion(raw: string): boolean {
   const t = fold(raw);
   if (INFO_QUESTION_RE.test(t)) return true;
@@ -378,6 +385,9 @@ export function parseOptionalToggle(
   for (const [re, to] of EXTRA_ALIASES) text = text.replace(re, to);
   // "1 high five cheddar daha ekle", "bir de füme cheddar sandviç": a product order, not an extra
   if (/\b(\d+|bir|iki|uc|one|two|three|daha|another|more of)\b/.test(text) && !/\bekstra\b/.test(text)) return null;
+  // a quantity change in the same message ("meat fiveı 2 yapayım ikisine de
+  // ekstra cheddar", "make it 2 with extra cheddar"): the NLU sets the qty (TR-040)
+  if (/\b(\d+|iki|uc|dort|two|three|four)\s+(yap\w*|olsun|olacak|tane yap\w*)\b|\bmake (it|that|them) (\d+|two|three|four)\b/.test(text)) return null;
   const words = text.split(' ').filter(Boolean);
   const optionNames = [...new Set(lines.flatMap((l) => l.optionalGroups.flatMap((g) => g.options.map((o) => o.name))))];
   let ms = mentioned(words, optionNames);
@@ -431,16 +441,23 @@ export function parseOptionalToggle(
     const longest = new Set(mentioned(words, holders.map(({ l }) => l.name)).map((m) => m.name));
     const full = named.filter(({ l }) => longest.has(l.name));
     let cands = full.length > 0 ? full : named;
-    if (cands.length === 0) {
-      // "extra cheddar on the cheddar one": a name word of the line outside the
-      // option's own words (EN-475)
+    // "meat fiveı 2 yapayım ikisine de ekstra cheddar": the line named is one
+    // that already has it (or any non-holder) → not another line (TR-040)
+    const namesOther = lines.some(
+      (l, i) => !holders.some((h) => h.i === i) && (findMentions(words, l.name).length > 0 || mentionsFirstTwo(words, l.name)),
+    );
+    if (cands.length === 0 && !namesOther) {
+      // "extra cheddar on the cheddar one": a word of the line's name outside
+      // the option's own words, that no other cart line has (EN-475)
       const optSpan = new Set(ms.flatMap((m) => Array.from({ length: m.end - m.start }, (_x, k) => m.start + k)));
       const rest = words.filter((_w, k) => !optSpan.has(k));
-      cands = holders.filter(({ l }) =>
-        fold(l.name)
+      const otherWords = (idx: number) => new Set(lines.filter((_l, k) => k !== idx).flatMap((l) => fold(l.name).split(' ')));
+      cands = holders.filter(({ l, i }) => {
+        const others = otherWords(i);
+        return fold(l.name)
           .split(' ')
-          .some((nw) => nw.length >= 4 && rest.some((w) => w === nw || (w.startsWith(nw) && w.length - nw.length <= 3))),
-      );
+          .some((nw) => nw.length >= 4 && !others.has(nw) && rest.some((w) => w === nw || (w.startsWith(nw) && w.length - nw.length <= 3)));
+      });
     }
     if (cands.length === 1) pick = cands[0];
   }

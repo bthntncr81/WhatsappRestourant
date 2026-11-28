@@ -354,6 +354,104 @@ export function pickPendingPack(opts: {
 }
 
 /**
+ * Indices of 'add' items for a product already in the cart that this message
+ * does not name: "ok add 1 ayran" → "hmm add a water too then" added the Ayran
+ * again (EN-228). Not for "one more / bir tane daha / aynısından / again".
+ */
+export function unnamedCartReAdds(
+  userText: string,
+  items: Array<{ menuItemId: string; action: string; optionSelections?: unknown[] }>,
+  cartIds: Set<string>,
+  isNamed: (menuItemId: string) => boolean,
+): number[] {
+  if (/\b(daha|more|again|another|same|ayni\w*|tekrar|double|iki kati)\b/.test(foldTr(userText))) return [];
+  return items
+    .map((i, k) => (i.action === 'add' && cartIds.has(i.menuItemId) && !isNamed(i.menuItemId) && !(i.optionSelections?.length) ? k : -1))
+    .filter((k) => k >= 0);
+}
+
+/** Number words / digits the customer wrote, with menu names ("Choco Five", "Seven Up") taken out. */
+function spokenNumbers(userText: string, productNames: string[]): { t: string; numberTokens: string[] } {
+  let t = ` ${foldTr(userText).replace(/[^\p{L}\p{N}']+/gu, ' ').replace(/\s+/g, ' ')} `;
+  for (const n of productNames) {
+    const nw = foldTr(n).replace(/[^\p{L}\p{N}]+/gu, ' ').trim().split(' ').filter(Boolean);
+    if (nw.length === 0 || /^\d/.test(nw[0])) continue; // "2'li …": its number is the pack size
+    // the whole name or a 2+ word prefix of it ("choco five" for "Choco Five Tam")
+    for (let k = nw.length; k >= 2; k--) t = t.split(` ${nw.slice(0, k).join(' ')} `).join('  ');
+  }
+  const numberTokens = t.match(/\d+|\b(bir|iki|uc|dort|bes|alti|yedi|sekiz|dokuz|on|one|two|three|four|five|six|seven|eight|nine|ten|tane|adet|couple|dozen|pair)\b/g) ?? [];
+  return { t, numberTokens };
+}
+
+/**
+ * A changed cart line keeps its quantity when the customer said none
+ * ("arkadaş diyor pepsi değil seven up olsun" with 2 Pepsi → 2 Seven Up;
+ * "can I get the pepsi zero version instead?"; "no, regular su is fine,
+ * switch back" with 2 Damla Su). 28.11 tur 3 gerilemesi: TR-497, EN-162, EN-385.
+ * One product added (no pack), the removed cart lines of the same category
+ * family give the qty. Mutates the added item. Returns true when it changed.
+ */
+export function inheritReplacedQuantity(opts: {
+  userText: string;
+  items: Array<{ menuItemId: string; action: string; qty: number; category: string; isPack: boolean }>;
+  cart: Array<{ menuItemId: string; qty: number; category: string }>;
+  productNames?: string[];
+}): boolean {
+  const t = ` ${foldTr(opts.userText).replace(/[^\p{L}\p{N}']+/gu, ' ').replace(/\s+/g, ' ').trim()} `;
+  if (REPLACE_ADD_RE.test(t.replace(/\bdaha (iyi|guzel)\b/g, ' '))) return false;
+  if (spokenNumbers(opts.userText, opts.productNames ?? []).numberTokens.length > 0) return false;
+  const adds = opts.items.filter((i) => i.action === 'add');
+  if (new Set(adds.map((i) => i.menuItemId)).size !== 1 || adds.length !== 1) return false;
+  const add = adds[0];
+  if (add.isPack || !add.category) return false;
+  const removedIds = new Set(
+    opts.items
+      .filter((i) => i.action === 'remove' && i.menuItemId !== add.menuItemId && sameCategoryFamily(i.category, add.category))
+      .map((i) => i.menuItemId),
+  );
+  const qty = opts.cart.filter((c) => removedIds.has(c.menuItemId)).reduce((s, c) => s + c.qty, 0);
+  if (qty <= 0 || qty === add.qty) return false;
+  add.qty = Math.min(qty, 50);
+  return true;
+}
+
+/**
+ * "ayranları büyük ayran yapın", "füme cheddar tamları yarım yapın": the
+ * plural of a cart line + a change verb + one other product of the same family
+ * named in full = every unit of that line becomes the new product (28.11 tur
+ * 3: TR-496, TR-415, TR-488). The model asked "kaç adet?" or added one unit
+ * with a note.
+ */
+export function planPluralSwap(opts: {
+  userText: string;
+  cart: Array<{ menuItemId: string; name: string; qty: number; category: string; isPack: boolean }>;
+  fresh: Array<{ menuItemId: string; name: string; category: string; fullyNamed: boolean; isPack: boolean }>;
+}): { removeId: string; addId: string; qty: number } | null {
+  const t = foldTr(opts.userText);
+  if (/\?/.test(t) || /\b(mi|mu|mı|mü)\b/.test(t)) return null;
+  if (!/\b(yap\w*|olsun|olsunlar|yerine|degistir\w*|cevir\w*|make|change|swap|switch|turn|instead)\b/.test(t)) return null;
+  if (REPLACE_ADD_RE.test(t.replace(/\bdaha (iyi|guzel)\b/g, ' '))) return null;
+  const ws = t.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const plural = (stem: string) =>
+    ws.some((w) => w.startsWith(stem) && /^(lar|ler)(i|in|a|e|da|de)?$|^s$/.test(w.slice(stem.length)));
+  const lines = [...new Map(opts.cart.filter((c) => !c.isPack).map((c) => [c.menuItemId, c] as const)).values()];
+  const olds = lines.filter((c) => {
+    const last = foldTr(c.name).split(/[^\p{L}\p{N}]+/u).filter(Boolean).pop() ?? '';
+    return last.length >= 3 && plural(last);
+  });
+  if (olds.length !== 1) return null;
+  const old = olds[0];
+  const qty = opts.cart.filter((c) => c.menuItemId === old.menuItemId).reduce((s, c) => s + c.qty, 0);
+  const news = opts.fresh.filter(
+    (f) => f.fullyNamed && !f.isPack && f.menuItemId !== old.menuItemId && !lines.some((c) => c.menuItemId === f.menuItemId) && sameCategoryFamily(f.category, old.category),
+  );
+  // "büyük ayran" also fully names "Ayran" (in the cart, excluded): the longest new name
+  const longest = news.filter((n) => !news.some((o) => o !== n && foldTr(o.name).includes(foldTr(n.name))));
+  if (longest.length !== 1 || qty <= 0) return null;
+  return { removeId: old.menuItemId, addId: longest[0].menuItemId, qty };
+}
+
+/**
  * Quantities the customer did not say (28.11 sınıflama E):
  * - no number anywhere ("bi de choco five yarım" after "2 ice tea", "calzomixi
  *   de ekleyin ikisi olsun" = both) → an added line is 1, not the previous line's qty;
@@ -365,15 +463,11 @@ export function fixUnspokenQuantities(
   items: Array<{ action: string; qty: number; packSize: number | null }>,
   /** menu names in play: their number words ("Choco Five", "Seven Up") are not quantities */
   productNames: string[] = [],
+  /** a change of a cart line ("pepsi değil seven up olsun"): its qty is decided by inheritReplacedQuantity */
+  isChange = false,
 ): void {
-  let t = ` ${foldTr(userText).replace(/[^\p{L}\p{N}']+/gu, ' ').replace(/\s+/g, ' ')} `;
-  for (const n of productNames) {
-    const nw = foldTr(n).replace(/[^\p{L}\p{N}]+/gu, ' ').trim().split(' ').filter(Boolean);
-    if (nw.length === 0 || /^\d/.test(nw[0])) continue; // "2'li …": its number is the pack size
-    // the whole name or a 2+ word prefix of it ("choco five" for "Choco Five Tam")
-    for (let k = nw.length; k >= 2; k--) t = t.split(` ${nw.slice(0, k).join(' ')} `).join('  ');
-  }
-  const numberTokens = t.match(/\d+|\b(bir|iki|uc|dort|bes|alti|yedi|sekiz|dokuz|on|one|two|three|four|five|six|seven|eight|nine|ten|tane|adet|couple|dozen|pair)\b/g) ?? [];
+  if (isChange) return;
+  const { t, numberTokens } = spokenNumbers(userText, productNames);
   const collective = /\s(birer|ikiser|ucer|herkes\w*|her biri\w*|each|both|all|everyone|same|ayni\w*|kisi\w*|people|person)\s/.test(t);
   for (const it of items) {
     if (it.action !== 'add' || it.qty <= 1) continue;
@@ -618,7 +712,7 @@ export class NluOrchestratorService {
       if (isQuestionTurn) {
         extraction.items = extraction.items.filter((i) => i.action !== 'add');
       }
-      await this.applyDeterministicItemGuards({
+      const guards = await this.applyDeterministicItemGuards({
         tenantId,
         userText,
         extraction,
@@ -654,7 +748,8 @@ export class NluOrchestratorService {
       // PENDING_AGENT, which silences the bot; nobody answered and real orders
       // were lost (High Five, 12.09). A restrictive request is now written onto
       // the order (kitchen ticket + summary) and the order flow always continues.
-      const specialRequest = hasConstraintSignal
+      // A plural change ("ayranları büyük ayran yapın") is the whole message: no note.
+      const specialRequest = hasConstraintSignal && !guards.pluralSwap
         ? deriveSpecialRequest(
             userText,
             intentAnalysis?.negativeConstraintText,
@@ -1233,7 +1328,7 @@ export class NluOrchestratorService {
     optionGroups: OptionGroupsMap;
     existingDraft: { items: Array<{ menuItemId: string; menuItemName: string }> } | null;
     history: Array<{ role: 'user' | 'assistant'; content: string }>;
-  }): Promise<void> {
+  }): Promise<{ pluralSwap?: boolean }> {
     const { extraction, userText, candidates, freshCandidates } = o;
     const candOf = (id: string) => candidates.find((c) => c.menuItemId === id);
     const cartIds = new Set((o.existingDraft?.items ?? []).map((i) => i.menuItemId));
@@ -1268,13 +1363,69 @@ export class NluOrchestratorService {
       const m = c && isMultiPackName(c.name) ? /^\s*(\d+)/.exec(c.name) : null;
       return { action: i.action, qty: i.qty, packSize: m ? Number(m[1]) : null };
     });
-    fixUnspokenQuantities(userText, qtyView, names);
+    const ft = foldTr(userText);
+    const isChange =
+      cartIds.size > 0 && (STRONG_REPLACE_RE.test(ft) || SOFT_REPLACE_RE.test(ft) || /^\s*(no|nope|hayir|yok)\b/.test(ft));
+    fixUnspokenQuantities(userText, qtyView, names, isChange);
     qtyView.forEach((v, k) => {
       if (extraction.items[k].qty !== v.qty) {
         logger.info({ from: extraction.items[k].qty, to: v.qty }, 'Unspoken quantity set to what the customer said');
         extraction.items[k].qty = v.qty;
       }
     });
+
+    // E3. An add of a cart product this message does not name ("hmm add a
+    // water too then" re-added the Ayran of the previous turn, EN-228) is a keep.
+    const isNamed = (id: string) => {
+      const c = candOf(id);
+      if (o.directMatchIds.has(id) || (c && menuCandidateService.nameFullyInText(c.name, userText) > 0)) return true;
+      return !!c && (c.synonymsMatched?.length ?? 0) > 0 && freshCandidates.some((f) => f.menuItemId === id);
+    };
+    for (const k of unnamedCartReAdds(userText, extraction.items, cartIds, isNamed)) {
+      logger.info({ item: candOf(extraction.items[k].menuItemId)?.name }, 'Cart product not named in this message — kept, not added again');
+      extraction.items[k].action = 'keep';
+    }
+
+    // E4. "ayranları büyük ayran yapın": every unit of the plural line changes.
+    if (cartIds.size > 0) {
+      try {
+        const cartItems = o.existingDraft?.items ?? [];
+        const rows = await prisma.menuItem.findMany({
+          where: { id: { in: [...cartIds] }, tenantId: o.tenantId },
+          select: { id: true, category: true },
+        });
+        const catOf = new Map(rows.map((r) => [r.id, r.category]));
+        const swap = planPluralSwap({
+          userText,
+          cart: cartItems.map((c) => ({
+            menuItemId: c.menuItemId,
+            name: c.menuItemName,
+            qty: (c as any).qty ?? 1,
+            category: catOf.get(c.menuItemId) ?? '',
+            isPack: isMultiPackName(c.menuItemName),
+          })),
+          fresh: freshCandidates.map((f) => ({
+            menuItemId: f.menuItemId,
+            name: f.name,
+            category: f.category,
+            fullyNamed: menuCandidateService.nameFullyInText(f.name, userText) > 0,
+            isPack: isMultiPackName(f.name),
+          })),
+        });
+        if (swap) {
+          extraction.items = extraction.items.filter((i) => i.menuItemId !== swap.removeId && i.menuItemId !== swap.addId);
+          const base = { optionSelections: [], extras: [], notes: null, itemConfidence: 0.9 };
+          extraction.items.push({ ...base, menuItemId: swap.removeId, qty: swap.qty, action: 'remove' } as LlmExtractedItem);
+          extraction.items.push({ ...base, menuItemId: swap.addId, qty: swap.qty, action: 'add' } as LlmExtractedItem);
+          extraction.clarificationQuestion = null;
+          extraction.confidence = Math.max(extraction.confidence, CONFIDENCE_THRESHOLD);
+          logger.info({ qty: swap.qty }, 'Plural cart line changed to the named product');
+          return { pluralSwap: true };
+        }
+      } catch (err) {
+        logger.warn({ err }, 'Plural swap check failed — extraction kept');
+      }
+    }
 
     // D4. "karışık pide" when the menu has no pide: ask, do not add Karışık pizza.
     const adds = extraction.items.filter((i) => i.action === 'add');
@@ -1292,23 +1443,23 @@ export class NluOrchestratorService {
         });
         extraction.clarificationQuestion = `Menümüzde ${hit[0].dish} bulunmuyor. ${offer.join(', ')} ister mısınız?`;
         logger.info({ dish: hit[0].dish }, 'Dish not on the menu — asked instead of adding a look-alike');
-        return;
+        return {};
       }
     }
 
     // D2. Pending pack: names right after we priced / listed one pack.
     const singleAdds = extraction.items.filter((i) => i.action === 'add');
-    if (singleAdds.length === 0 || singleAdds.some((i) => isPackId(i.menuItemId) || o.optionGroups.get(i.menuItemId)?.some((g) => g.required))) return;
-    if (extraction.items.some((i) => i.action === 'remove' || i.action === 'set')) return;
+    if (singleAdds.length === 0 || singleAdds.some((i) => isPackId(i.menuItemId) || o.optionGroups.get(i.menuItemId)?.some((g) => g.required))) return {};
+    if (extraction.items.some((i) => i.action === 'remove' || i.action === 'set')) return {};
     // A menu listing (many prices, "Menüler: …") offers singles too: picking
     // from it is not choosing for one pack.
     const recentAssistant = this.recentAssistantMessages(o.history, userText).filter(
       (m) => (m.match(/\d[\d.,]*\s*TL/gi) ?? []).length < 5 && !/men(ü|u)ler:|menus:/i.test(m),
     );
-    if (!recentAssistant.some((m) => /\d\s*'?\s*(li|lu)\b/.test(foldTr(m)))) return;
+    if (!recentAssistant.some((m) => /\d\s*'?\s*(li|lu)\b/.test(foldTr(m)))) return {};
     try {
       const packs = await menuCandidateService.findMultiPacksNamedIn(o.tenantId, recentAssistant.join('\n'));
-      if (packs.length === 0) return;
+      if (packs.length === 0) return {};
       const groups = await menuCandidateService.getOptionGroupsForItems(o.tenantId, packs.map((p) => p.menuItemId));
       const pick = pickPendingPack({
         userText,
@@ -1321,7 +1472,7 @@ export class NluOrchestratorService {
         adds: singleAdds.map((i) => ({ menuItemId: i.menuItemId, name: candOf(i.menuItemId)?.name ?? '', qty: i.qty, isPack: false })),
         cartIds,
       });
-      if (!pick) return;
+      if (!pick) return {};
       const pack = packs.find((p) => p.menuItemId === pick.packId)!;
       const notes = singleAdds.map((i) => i.notes).filter((n): n is string => !!n && n !== '__CLEAR__').join(', ');
       extraction.items = extraction.items.filter((i) => i.action !== 'add');
@@ -1340,6 +1491,7 @@ export class NluOrchestratorService {
     } catch (err) {
       logger.warn({ err }, 'Pending pack lookup failed — items kept as extracted');
     }
+    return {};
   }
 
   /** Our messages since the customer's message two turns ago (the current one excluded). */
@@ -1373,7 +1525,9 @@ export class NluOrchestratorService {
     if (cart.length === 0) return;
     const t = foldTr(o.userText);
     const cue = STRONG_REPLACE_RE.test(t) || SOFT_REPLACE_RE.test(t) || /^\s*(no|nope|hayir|yok)\b/.test(t);
-    if (!cue || !o.extraction.items.some((i) => i.action === 'add' || i.action === 'set')) return;
+    const hasAdd = o.extraction.items.some((i) => i.action === 'add' || i.action === 'set');
+    const modelSwap = hasAdd && o.extraction.items.some((i) => i.action === 'remove');
+    if (!hasAdd || (!cue && !modelSwap)) return;
     try {
       const ids = [...new Set([...cart.map((c) => c.menuItemId), ...o.extraction.items.map((i) => i.menuItemId)])];
       const rows = await prisma.menuItem.findMany({ where: { id: { in: ids }, tenantId: o.tenantId }, select: { id: true, name: true, category: true } });
@@ -1389,8 +1543,7 @@ export class NluOrchestratorService {
         items: o.extraction.items.map((i) => ({ menuItemId: i.menuItemId, action: i.action, category: catOf(i.menuItemId), isPack: isMultiPackName(nameOf(i.menuItemId)) })),
         cart: cart.map((c) => ({ menuItemId: c.menuItemId, category: catOf(c.menuItemId), isPack: isMultiPackName(c.menuItemName) })),
         namedIds: o.directMatchIds,
-      });
-      if (!remove) return;
+      }) ?? [];
       for (const id of remove) {
         const line = cart.find((c) => c.menuItemId === id)!;
         o.extraction.items = o.extraction.items.filter((i) => !(i.menuItemId === id && i.action === 'keep'));
@@ -1404,7 +1557,25 @@ export class NluOrchestratorService {
           itemConfidence: 0.9,
         } as LlmExtractedItem);
       }
-      logger.info({ removed: remove.map(nameOf) }, 'Change applied: the replaced cart line is removed');
+      if (remove.length > 0) logger.info({ removed: remove.map(nameOf) }, 'Change applied: the replaced cart line is removed');
+      // The new line keeps the replaced line's quantity when none was said (TR-497, EN-162, EN-385)
+      const view = o.extraction.items.map((i) => ({
+        menuItemId: i.menuItemId,
+        action: i.action,
+        qty: i.qty,
+        category: catOf(i.menuItemId),
+        isPack: isMultiPackName(nameOf(i.menuItemId)),
+      }));
+      const cartQty = [...cart.reduce((m, c) => m.set(c.menuItemId, (m.get(c.menuItemId) ?? 0) + c.qty), new Map<string, number>())]
+        .map(([menuItemId, qty]) => ({ menuItemId, qty, category: catOf(menuItemId) }));
+      if (inheritReplacedQuantity({ userText: o.userText, items: view, cart: cartQty, productNames: [...o.candidates.map((c) => c.name), ...cart.map((c) => c.menuItemName)] })) {
+        view.forEach((v, k) => {
+          if (o.extraction.items[k].qty !== v.qty) {
+            logger.info({ item: nameOf(v.menuItemId), from: o.extraction.items[k].qty, to: v.qty }, 'Changed line keeps the replaced quantity');
+            o.extraction.items[k].qty = v.qty;
+          }
+        });
+      }
     } catch (err) {
       logger.warn({ err }, 'Replacement check failed — extraction kept');
     }

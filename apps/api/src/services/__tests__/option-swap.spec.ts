@@ -217,3 +217,13 @@ test('E: "ekstra olmasın" removes the one extra the cart has; "-sız" words are
   // polite question forms are not removals
   assert.equal(parseOptionalToggle('margheritaya ekstra cheddar koyar mısınız', [tl('Margherita')])?.mode, 'add');
 });
+
+test('tur3: the extra goes on the named line only; a qty change goes to the NLU (TR-040)', () => {
+  const cart = [tl('High Five Özel'), tl('Anadolu'), tl('Meat Five', 1, true)];
+  assert.equal(parseOptionalToggle('meat fiveı 2 yapayım ikisine de ekstra cheddar', cart, { allowSplit: true }), null);
+  assert.equal(parseOptionalToggle('ikisine de ekstra cheddar meat fivelara', cart, { allowSplit: true }), null);
+  // a shared word ("five") does not name High Five Özel
+  assert.equal(parseOptionalToggle('five olana ekstra cheddar koyun', [tl('High Five Özel'), tl('Meat Five')]), null);
+  // a distinctive word still does (EN-475)
+  assert.equal(tg(parseOptionalToggle('extra cheddar on the cheddar one? yes pls', [tl('High Five Cheddar'), tl('Meat Five')])), '0:add:ekstra cheddar:60');
+});
