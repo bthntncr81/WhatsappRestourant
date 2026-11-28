@@ -1765,3 +1765,18 @@ test('rerun EN-192: "wait wait, start over please, I forgot my friends are comin
     resetAll();
   }
 });
+
+test('manager 28.11: a person request while closed → "we are closed, we will get back when we open"; no busy timer; open → "ilettim"', async () => {
+  const s = setupFlow({ phase: 'IDLE', order: null });
+  closedToday();
+  await send('yetkiliyle görüşmek istiyorum');
+  assert.ok(said(s.sent, /Su an kapaliyiz; acildigimizda ekibimiz size donecek/), bodies(s.sent));
+  const reqs = writes('conversation', 'updateMany').filter((c) => c.args?.data && 'humanRequestedAt' in c.args.data);
+  assert.ok(reqs.length >= 1 && reqs[0].args.data.humanBusyNoticeAt instanceof Date, 'busy timer not set when closed');
+  resetAll();
+  const s2 = setupFlow({ phase: 'IDLE', order: null });
+  await send('yetkiliyle görüşmek istiyorum');
+  assert.ok(said(s2.sent, /Talebinizi restoran ekibimize ilettim\. Bu arada/), bodies(s2.sent));
+  const reqs2 = writes('conversation', 'updateMany').filter((c) => c.args?.data && 'humanRequestedAt' in c.args.data);
+  assert.equal(reqs2[0].args.data.humanBusyNoticeAt, null, 'busy timer set when open');
+});

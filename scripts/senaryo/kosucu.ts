@@ -222,10 +222,33 @@ async function sonDurumOku(tenantId: string, conversationId: string, taslakGorul
   // Devir + onaylı sipariş: sipariş yine de ONAYLANDI sayılır (mutfağa gitti); devir ayrıca işaretlenir
   // Devir: susturan eski yol (PENDING_AGENT / AGENT_HANDOFF) ya da 28.11 kararıyla
   // botu susturmayan insan isteği işareti (personelin gördüğü SYSTEM mesajı).
-  const insanIstegi = await prisma.message.count({
+  // 28.11 (yönetici): "insan istedi" beklentisi = (a) istek kaydı açıldı,
+  // (b) müşteriye "ilettim" yanıtı gitti, (c) akış sürdü (bot susmadı; istekten
+  // sonra gelen müşteri mesajları cevaplandı). Yoğunluk mesajı burada değil,
+  // human-handoff birim testlerinde sınanır (koşucu saat bekletmez).
+  const istekMesaji = await prisma.message.findFirst({
     where: { tenantId, conversationId, kind: 'SYSTEM', text: { startsWith: '[insan-istegi]' } },
+    orderBy: { createdAt: 'asc' },
   });
-  const devir = conv?.status === 'PENDING_AGENT' || conv?.phase === 'AGENT_HANDOFF' || insanIstegi > 0;
+  const kayit = !!(conv as any)?.humanRequestedAt || !!istekMesaji;
+  const ilettim = await prisma.message.count({
+    where: { tenantId, conversationId, direction: 'OUT', text: { contains: 'Talebinizi restoran ekibimize ilettim' } },
+  });
+  let surdu = conv?.status !== 'PENDING_AGENT' && conv?.phase !== 'AGENT_HANDOFF';
+  if (surdu && istekMesaji) {
+    const sonrakiGelen = await prisma.message.findMany({
+      where: { tenantId, conversationId, direction: 'IN', createdAt: { gt: istekMesaji.createdAt } },
+      orderBy: { createdAt: 'asc' },
+      select: { createdAt: true },
+    });
+    for (const g of sonrakiGelen) {
+      const cevap = await prisma.message.count({
+        where: { tenantId, conversationId, direction: 'OUT', senderUserId: null, kind: { not: 'SYSTEM' }, createdAt: { gt: g.createdAt } },
+      });
+      if (cevap === 0) surdu = false;
+    }
+  }
+  const devir = kayit && ilettim > 0 && surdu;
   if (sonDurum === 'INSANA_DEVIR' && aktif && aktif.status !== 'DRAFT') sonDurum = 'ONAYLANDI';
 
   const kalemler: GercekKalem[] = (aktif?.items ?? []).map((i) => ({
@@ -277,8 +300,13 @@ function karsilastir(s: Senaryo, g: Sonuc['gercek']): { kusurlar: string[]; uyar
   const kusurlar: string[] = [];
   const uyarilar: string[] = [];
   const b = s.beklenen;
-  const devirTuttu = b.sonDurum === 'INSANA_DEVIR' && g.devir;
-  if (b.sonDurum !== g.sonDurum && !devirTuttu) kusurlar.push(`durum: beklenen ${b.sonDurum}, gerçek ${g.sonDurum}`);
+  // "İnsan istedi": eski susturan yol (gerçek INSANA_DEVIR) artık geçmez; geçen,
+  // kayıt + "ilettim" + akışın sürmesi (g.devir).
+  if (b.sonDurum === 'INSANA_DEVIR') {
+    if (!g.devir) kusurlar.push(`durum: beklenen INSANA_DEVIR (kayıt + ilettim + akış sürdü), gerçek ${g.sonDurum}`);
+  } else if (b.sonDurum !== g.sonDurum) {
+    kusurlar.push(`durum: beklenen ${b.sonDurum}, gerçek ${g.sonDurum}`);
+  }
 
   // Kalem karşılaştırması yalnız sepetin anlamlı olduğu durumlarda
   if (['ONAY_BEKLIYOR', 'ONAYLANDI'].includes(b.sonDurum)) {

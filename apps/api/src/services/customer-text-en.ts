@@ -183,6 +183,7 @@ const PHRASES: Array<[string, string]> = [
   ['Hangi urunu cikaralim? Lutfen urun adini yazin.', 'Which item should I remove? Please type its name.'],
   ['Bu urunu siparisinize ekleyemedim. Eklemek istediginiz urunun adini yazar misiniz?', 'I could not add this item to your order. Could you type the name of the item you want to add?'],
   ['Sepetiniz aynen korundu.', 'Your cart is unchanged.'],
+  ['Talebinizi restoran ekibimize ilettim. Su an kapaliyiz; acildigimizda ekibimiz size donecek. Bu arada siparisinizle ilgili sorularinizi yanitlayabilirim.', 'I have passed your request to our restaurant team. We are closed right now; our team will get back to you when we open. Meanwhile I can answer questions about your order.'],
   ['Su an yogunluk nedeniyle ekibimiz hemen donemedi; en kisa surede size donecegiz. Bu arada siparisinizle ilgilenmeye devam edebilirim.', 'Our team is very busy right now and could not get back to you yet; we will contact you as soon as possible. Meanwhile I can keep helping with your order.'],
   ['En yakin sube', 'Nearest branch'],
   ['Az once yazdiginiz siparise devam edelim.', 'Let us continue with the order you just wrote.'],

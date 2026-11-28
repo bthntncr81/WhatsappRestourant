@@ -21,6 +21,31 @@ export const HUMAN_BUSY_NOTICE =
 
 const STALE_MS = 23 * 60 * 60 * 1000;
 
+/** Sent instead of "ilettim" when the restaurant is closed: no busy timer then. */
+export const HUMAN_CLOSED_REPLY =
+  'Talebinizi restoran ekibimize ilettim. Su an kapaliyiz; acildigimizda ekibimiz size donecek. Bu arada siparisinizle ilgili sorularinizi yanitlayabilirim.';
+
+/**
+ * Is the restaurant closed right now by its working hours (Europe/Istanbul)?
+ * Same rules as the flow's closed-hours reply: a closed day (top-level
+ * `closed: string[]` or per-day `closed: true`), outside open–close (overnight
+ * ranges span midnight); all-day (allDay or open === close) is open.
+ */
+export function isClosedByWorkingHours(workingHours: unknown, now = new Date()): boolean {
+  const wh = workingHours as any;
+  if (!wh || typeof wh !== 'object') return false;
+  const tr = new Date(now.toLocaleString('en-US', { timeZone: 'Europe/Istanbul' }));
+  const today = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'][tr.getDay()];
+  const hm = `${String(tr.getHours()).padStart(2, '0')}:${String(tr.getMinutes()).padStart(2, '0')}`;
+  const closedDays: string[] = Array.isArray(wh.closed) ? wh.closed : [];
+  const day = wh[today];
+  if (closedDays.includes(today) || day?.closed === true) return true;
+  const allDay = day?.allDay === true || (!!day?.open && day.open === day.close);
+  if (allDay || !day?.open || !day?.close) return false;
+  const openNow = day.open < day.close ? hm >= day.open && hm < day.close : hm >= day.open || hm < day.close;
+  return !openNow;
+}
+
 /** An open request: asked, not replied, not closed. */
 const OPEN = { humanRequestedAt: { not: null }, humanRepliedAt: null, humanClosedAt: null } as const;
 
@@ -39,15 +64,25 @@ class HumanHandoffService {
    * is not restarted by the customer repeating it); a replied / closed one
    * starts over.
    */
-  async markRequested(tenantId: string, conversationId: string): Promise<void> {
+  async markRequested(tenantId: string, conversationId: string, opts: { closed?: boolean } = {}): Promise<void> {
     const now = new Date();
+    // One cycle per request: while a request is open (not replied / closed)
+    // a repeat opens no new cycle and never a second busy notice. When the
+    // restaurant is closed the busy timer is not set (the notice is marked
+    // as not needed); the staff notice and the panel alert still happen.
     const reopened = await prisma.conversation.updateMany({
       where: {
         id: conversationId,
         tenantId,
         OR: [{ humanRequestedAt: null }, { humanRepliedAt: { not: null } }, { humanClosedAt: { not: null } }],
       },
-      data: { humanRequestedAt: now, humanSeenAt: null, humanRepliedAt: null, humanBusyNoticeAt: null, humanClosedAt: null },
+      data: {
+        humanRequestedAt: now,
+        humanSeenAt: null,
+        humanRepliedAt: null,
+        humanBusyNoticeAt: opts.closed ? now : null,
+        humanClosedAt: null,
+      },
     });
     if (reopened.count === 0) {
       // still open: ring again in the panel (someone may have opened and left it)

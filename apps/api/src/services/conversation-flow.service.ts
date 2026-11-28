@@ -74,7 +74,7 @@ type MenuItemWithGroups = Prisma.MenuItemGetPayload<{
 import { WHATSAPP_KVKK_MESSAGE, WHATSAPP_KVKK_ACCEPTED, WHATSAPP_MARKETING_ASK, WHATSAPP_MARKETING_ACCEPTED, WHATSAPP_MARKETING_DECLINED } from './legal-texts';
 import { createLogger } from '../logger';
 import { customerLanguageService } from './customer-language.service';
-import { humanHandoffService } from './human-handoff.service';
+import { humanHandoffService, isClosedByWorkingHours, HUMAN_CLOSED_REPLY } from './human-handoff.service';
 import { parseConfiguredOptionSwap, parseOptionalToggle, type SwapLine, type ToggleLine } from './nlu/option-swap';
 import { findPackSwitch } from './nlu/pack-switch';
 import { computeEffectivePrice } from './nlu/orchestrator.service';
@@ -6129,8 +6129,17 @@ export class ConversationFlowService {
       where: { tenantId, conversationId, kind: 'SYSTEM', text: { startsWith: ConversationFlowService.HUMAN_REQUEST_MARKER }, createdAt: { gt: since } },
       select: { id: true },
     });
+    // Closed now (working hours or every store closed): "we are closed, we
+    // will get back to you when we open" and no busy timer (manager 28.11).
+    let closedNow = false;
+    try {
+      const t = await prisma.tenant.findUnique({ where: { id: tenantId }, select: { workingHours: true } });
+      closedNow = isClosedByWorkingHours(t?.workingHours) || (await storeService.areAllStoresClosed(tenantId));
+    } catch {
+      closedNow = false;
+    }
     // Panel alert + busy-notice timer (human-handoff.service)
-    await humanHandoffService.markRequested(tenantId, conversationId).catch((error) =>
+    await humanHandoffService.markRequested(tenantId, conversationId, { closed: closedNow }).catch((error) =>
       logger.warn({ error, tenantId, conversationId }, 'Could not record the person request'),
     );
     if (!recent) {
@@ -6150,7 +6159,9 @@ export class ConversationFlowService {
     }
     await this.sendText(
       ctx,
-      'Talebinizi restoran ekibimize ilettim. Bu arada siparisinizle ilgilenmeye devam edebilirim; ne yapmak istersiniz?',
+      closedNow
+        ? HUMAN_CLOSED_REPLY
+        : 'Talebinizi restoran ekibimize ilettim. Bu arada siparisinizle ilgilenmeye devam edebilirim; ne yapmak istersiniz?',
     );
   }
 

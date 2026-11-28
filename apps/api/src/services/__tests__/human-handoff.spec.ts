@@ -145,3 +145,76 @@ test('the busy notice goes out in English to an English-writing customer (send l
   const { toEnglish } = await import('../customer-text-en');
   assert.match(toEnglish(HUMAN_BUSY_NOTICE), /^Our team is very busy right now/);
 });
+
+// ---------------------------------------------------------------- manager additions 28.11
+
+test('a repeated request while one is open opens no new cycle: no second busy notice; a new cycle only after a reply', async () => {
+  const rows: Row[] = [{ id: 'c1', tenantId: 't1' }];
+  table(rows);
+  const sent = capture();
+  await humanHandoffService.markRequested('t1', 'c1');
+  rows[0].humanRequestedAt = minutesAgo(5);
+  assert.equal(await humanHandoffService.sendBusyNotices(), 1);
+  await humanHandoffService.markRequested('t1', 'c1'); // "yetkili nerede??"
+  rows[0].humanRequestedAt = minutesAgo(10);
+  assert.equal(await humanHandoffService.sendBusyNotices(), 0);
+  assert.equal(sent.length, 1);
+  await humanHandoffService.markReplied('t1', 'c1');
+  await humanHandoffService.markRequested('t1', 'c1'); // a new request after the staff reply
+  rows[0].humanRequestedAt = minutesAgo(5);
+  assert.equal(await humanHandoffService.sendBusyNotices(), 1, 'the new cycle gets its own single notice');
+  assert.equal(sent.length, 2);
+});
+
+test('seen is not replied: opened in the panel but nobody wrote → the busy notice still goes', async () => {
+  const rows: Row[] = [{ id: 'c1', tenantId: 't1' }];
+  table(rows);
+  const sent = capture();
+  await humanHandoffService.markRequested('t1', 'c1');
+  await humanHandoffService.markSeen('t1', 'c1');
+  rows[0].humanRequestedAt = minutesAgo(4);
+  assert.equal(await humanHandoffService.sendBusyNotices(), 1);
+  assert.deepEqual(sent, [HUMAN_BUSY_NOTICE]);
+});
+
+test('closed at request time: no busy timer (the request is still open for the panel)', async () => {
+  const rows: Row[] = [{ id: 'c1', tenantId: 't1' }];
+  table(rows);
+  const sent = capture();
+  await humanHandoffService.markRequested('t1', 'c1', { closed: true });
+  rows[0].humanRequestedAt = minutesAgo(30);
+  assert.equal(await humanHandoffService.sendBusyNotices(), 0);
+  assert.equal(sent.length, 0);
+  assert.equal(await humanHandoffService.isOpen('t1', 'c1'), true);
+});
+
+test('isClosedByWorkingHours: closed day, outside hours, overnight, all day, no schedule', async () => {
+  const { isClosedByWorkingHours } = await import('../human-handoff.service');
+  // 2026-11-28 is a Saturday; 12:00 Istanbul = 09:00 UTC
+  const noon = new Date('2026-11-28T09:00:00Z');
+  const night = new Date('2026-11-28T23:30:00Z'); // 02:30 Sunday Istanbul
+  assert.equal(isClosedByWorkingHours({ closed: ['sat'] }, noon), true);
+  assert.equal(isClosedByWorkingHours({ sat: { closed: true } }, noon), true);
+  assert.equal(isClosedByWorkingHours({ sat: { open: '14:00', close: '23:00' } }, noon), true);
+  assert.equal(isClosedByWorkingHours({ sat: { open: '10:00', close: '23:00' } }, noon), false);
+  assert.equal(isClosedByWorkingHours({ sun: { open: '18:00', close: '03:00' } }, night), false);
+  assert.equal(isClosedByWorkingHours({ sat: { allDay: true } }, noon), false);
+  assert.equal(isClosedByWorkingHours(null, noon), false);
+});
+
+test("tenant isolation: the panel list of one tenant never returns another tenant's request", async () => {
+  const rows: Row[] = [
+    { id: 'c1', tenantId: 't1', humanRequestedAt: minutesAgo(2), customerPhone: '1' },
+    { id: 'c2', tenantId: 't2', humanRequestedAt: minutesAgo(2), customerPhone: '2' },
+  ];
+  table(rows);
+  const t1 = await humanHandoffService.listOpen('t1');
+  assert.deepEqual(t1.map((r) => r.conversationId), ['c1']);
+  // marking seen / replied with the wrong tenant changes nothing
+  await humanHandoffService.markSeen('t2', 'c1');
+  await humanHandoffService.markReplied('t2', 'c1');
+  assert.equal(rows[0].humanSeenAt, undefined);
+  assert.equal(rows[0].humanRepliedAt, undefined);
+  const q = fake.__calls.filter((c) => c.model === 'conversation' && c.method === 'findMany' && !c.args?.where?.humanBusyNoticeAt);
+  assert.ok(q.every((c) => c.args.where.tenantId === 't1'), 'the list query is tenant-scoped');
+});
