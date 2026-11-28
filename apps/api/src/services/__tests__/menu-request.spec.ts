@@ -1734,3 +1734,19 @@ test('rerun 28.11 ORDER_CONFIRMED: everyday cancel sentences after the order was
     resetAll();
   }
 });
+
+test('rerun 28.11 IDLE: after a question the chat is IDLE — a cancel of the order placed minutes ago still goes to the reject path', async () => {
+  const s = setupFlow({ phase: 'IDLE', order: null, conv: { activeOrderId: null } });
+  const placed: any = { id: 'o9', tenantId: 't1', conversationId: 'c1', orderNumber: 9, status: 'PENDING_CONFIRMATION', externalOrderId: null,
+    createdAt: new Date(Date.now() - 10 * 60 * 1000), items: [], orderPayments: [], conversation: {} };
+  const queries: any[] = [];
+  fake.__handlers.order = {
+    findFirst: async (a: any) => (queries.push(a), a?.where?.status?.notIn || a?.where?.id === 'o9' ? placed : null),
+    findFirstOrThrow: async () => placed,
+    updateMany: async (a: any) => (Object.assign(placed, a.data), { count: 1 }),
+  };
+  stub(orderService, 'notifyStaff', async () => 1);
+  await send('bu kadar bekleyemem siparişi iptal ediyorum');
+  assert.equal(placed.status, 'CANCELLED', bodies(s.sent));
+  assert.ok(queries.some((q) => q.where?.createdAt?.gte), 'only a recent order (3 h)');
+});

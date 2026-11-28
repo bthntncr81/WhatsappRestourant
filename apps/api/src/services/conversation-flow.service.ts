@@ -593,6 +593,13 @@ export class ConversationFlowService {
     const { tenantId, conversationId, message } = ctx;
     const text = normalizeTr(message.text || '');
 
+    // A placed order of the last 3 hours is still cancellable from IDLE (a
+    // question after the order moves the chat here).
+    if (message.kind === 'TEXT' && text) {
+      const cancelled = await this.tryCancelPlacedOrder(ctx, { maxAgeMs: 3 * 60 * 60 * 1000 });
+      if (cancelled) return cancelled;
+    }
+
     // Adim 10: Faz-mesaj turu uyumsuzlugu - IDLE'da TEXT olmayan mesajlar
     if (message.kind !== 'TEXT' || !text) {
       // Voice messages: try transcription with Whisper
@@ -2539,32 +2546,8 @@ export class ConversationFlowService {
     // restaurant. It used to set CANCELLED directly (no refund, no POS).
     // The payment step clears activeOrderId, so the order is also found by
     // conversation.
-    if (text && (await this.isPostConfirmCancel(ctx, message.text || ''))) {
-      const order = conversation.activeOrderId
-        ? await prisma.order.findFirst({ where: { id: conversation.activeOrderId, tenantId } })
-        : await prisma.order.findFirst({
-            where: { tenantId, conversationId, status: { notIn: ['DRAFT', 'CANCELLED'] } },
-            orderBy: { createdAt: 'desc' },
-          });
-      if (order && order.status !== 'DRAFT' && order.status !== 'CANCELLED') {
-        if (order.status === 'PENDING_CONFIRMATION' && !order.externalOrderId) {
-          try {
-            await orderService.rejectOrder(tenantId, order.id, 'Musteri sohbetten iptal etti', { byCustomer: true });
-            await inboxService.updateConversationPhase(tenantId, conversationId, 'IDLE', null);
-            return 'IDLE';
-          } catch (error) {
-            logger.warn({ error, tenantId, orderId: order.id }, 'Customer cancel via reject path failed');
-          }
-        }
-        await this.sendText(
-          ctx,
-          order.status === 'PENDING_CONFIRMATION'
-            ? 'Siparisiniz restorana iletildi; buradan iptal edemiyorum. Iptal icin lutfen restoranimizi arayin.'
-            : 'Siparisiniz hazirlaniyor; bu asamada buradan iptal edilemiyor. Iptal icin lutfen restoranimizi arayin.',
-        );
-        return 'ORDER_CONFIRMED';
-      }
-    }
+    const cancelled = text ? await this.tryCancelPlacedOrder(ctx) : null;
+    if (cancelled) return cancelled;
 
     // Otherwise reset to IDLE and process as new order / greeting
     await inboxService.updateConversationPhase(tenantId, conversationId, 'IDLE', null);
@@ -6285,6 +6268,49 @@ export class ConversationFlowService {
    * 28.11 copy-env run: these long sentences were read as item removals and
    * the order was never cancelled.
    */
+  /**
+   * The customer cancels a PLACED order from the chat (owner decision 28.11).
+   * Also from IDLE: a question after the order ("ne kadar sürer") moves the
+   * chat to IDLE, and the cancel that followed was lost (28.11 rerun) — so a
+   * placed order of the last 3 hours still counts there.
+   */
+  private async tryCancelPlacedOrder(ctx: FlowContext, opts: { maxAgeMs?: number } = {}): Promise<ConversationPhase | null> {
+    const { tenantId, conversationId, conversation } = ctx;
+    if (await this.isPostConfirmCancel(ctx, ctx.message.text || '')) {
+      const order = conversation.activeOrderId && !opts.maxAgeMs
+        ? await prisma.order.findFirst({ where: { id: conversation.activeOrderId, tenantId } })
+        : await prisma.order.findFirst({
+            where: {
+              tenantId,
+              conversationId,
+              status: { notIn: ['DRAFT', 'CANCELLED'] },
+              ...(opts.maxAgeMs ? { createdAt: { gte: new Date(Date.now() - opts.maxAgeMs) } } : {}),
+            },
+            orderBy: { createdAt: 'desc' },
+          });
+      if (order && order.status !== 'DRAFT' && order.status !== 'CANCELLED') {
+        if (order.status === 'PENDING_CONFIRMATION' && !order.externalOrderId) {
+          try {
+            await orderService.rejectOrder(tenantId, order.id, 'Musteri sohbetten iptal etti', { byCustomer: true });
+            await inboxService.updateConversationPhase(tenantId, conversationId, 'IDLE', null);
+            return 'IDLE';
+          } catch (error) {
+            logger.warn({ error, tenantId, orderId: order.id }, 'Customer cancel via reject path failed');
+          }
+        }
+        await this.sendText(
+          ctx,
+          order.status === 'PENDING_CONFIRMATION'
+            ? 'Siparisiniz restorana iletildi; buradan iptal edemiyorum. Iptal icin lutfen restoranimizi arayin.'
+            : 'Siparisiniz hazirlaniyor; bu asamada buradan iptal edilemiyor. Iptal icin lutfen restoranimizi arayin.',
+        );
+        return 'ORDER_CONFIRMED';
+      }
+    }
+
+    return null;
+  }
+
   /**
    * Cancel of a PLACED order (ORDER_CONFIRMED). There is no cart to edit any
    * more, so an explicit phrase decides even with other words around it ("ok
