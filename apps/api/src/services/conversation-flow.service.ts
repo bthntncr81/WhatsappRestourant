@@ -62,6 +62,10 @@ import {
   stripTypedAddressNote as stripTypedAddressFlag,
 } from './message-templates';
 import { Prisma } from '@prisma/client';
+
+type MenuItemWithGroups = Prisma.MenuItemGetPayload<{
+  include: { optionGroups: { include: { group: { include: { options: true } } } } };
+}>;
 import { WHATSAPP_KVKK_MESSAGE, WHATSAPP_KVKK_ACCEPTED, WHATSAPP_MARKETING_ASK, WHATSAPP_MARKETING_ACCEPTED, WHATSAPP_MARKETING_DECLINED } from './legal-texts';
 import { createLogger } from '../logger';
 import { parseOptionPicks } from './nlu/option-answer';
@@ -886,24 +890,32 @@ export class ConversationFlowService {
       // Add selected option directly to draft order item's optionsJson
       const orderId = conversation.activeOrderId;
       if (orderId) {
-        const orderItem = await prisma.orderItem.findFirst({
-          where: { orderId },
-          orderBy: { createdAt: 'desc' },
-        });
+        // The line being configured: the first one with a required step still
+        // open (two "3'lü Makarna + İçecek" are two lines, filled in turn),
+        // else the newest line as before.
+        const target = await this.findLineNeedingOptions(orderId);
+        const orderItem =
+          target?.orderItem ??
+          (await prisma.orderItem.findFirst({
+            where: { orderId },
+            orderBy: { createdAt: 'desc' },
+          }));
 
         if (orderItem) {
           const currentOptions = (orderItem.optionsJson as any[]) || [];
           // Find which option group this selection belongs to
-          const menuItem = await prisma.menuItem.findUnique({
-            where: { id: orderItem.menuItemId },
-            include: {
-              optionGroups: {
-                include: {
-                  group: { include: { options: true } },
+          const menuItem =
+            target?.menuItem ??
+            (await prisma.menuItem.findUnique({
+              where: { id: orderItem.menuItemId },
+              include: {
+                optionGroups: {
+                  include: {
+                    group: { include: { options: true } },
+                  },
                 },
               },
-            },
-          });
+            }));
 
           // Picks in this message: one exact option name (as before), else every
           // open option named in the text ("pesto pesto köri", "evet o işte
@@ -989,6 +1001,18 @@ export class ConversationFlowService {
                   groupName: cleanName,
                   stepNumber: stepNum,
                   options: nextMissing.options,
+                });
+                return 'ORDER_COLLECTING';
+              }
+
+              // This line is complete — another bundle line may still need its steps
+              const next = await this.findLineNeedingOptions(orderId);
+              if (next && next.orderItem.id !== orderItem.id && next.missing) {
+                await this.sendOptionSelectionList(ctx, {
+                  itemName: `${next.menuItem.name} (${next.position}. ürün)`,
+                  groupName: next.missing.groupName.replace(/ \(\d+x\)/, ''),
+                  stepNumber: next.missing.selected + 1,
+                  options: next.missing.options,
                 });
                 return 'ORDER_COLLECTING';
               }
@@ -3468,15 +3492,20 @@ export class ConversationFlowService {
     try {
       const orderId = ctx.conversation.activeOrderId;
       if (!orderId) return false;
-      const orderItem = await prisma.orderItem.findFirst({
-        where: { orderId },
-        orderBy: { createdAt: 'desc' },
-      });
+      const target = await this.findLineNeedingOptions(orderId);
+      const orderItem =
+        target?.orderItem ??
+        (await prisma.orderItem.findFirst({
+          where: { orderId },
+          orderBy: { createdAt: 'desc' },
+        }));
       if (!orderItem) return false;
-      const menuItem = await prisma.menuItem.findUnique({
-        where: { id: orderItem.menuItemId },
-        include: { optionGroups: { include: { group: { include: { options: true } } } } },
-      });
+      const menuItem =
+        target?.menuItem ??
+        (await prisma.menuItem.findUnique({
+          where: { id: orderItem.menuItemId },
+          include: { optionGroups: { include: { group: { include: { options: true } } } } },
+        }));
       if (!menuItem) return false;
       const text = normalizeTr(ctx.message.text || '');
       const current = (orderItem.optionsJson as any[]) || [];
@@ -4295,19 +4324,82 @@ export class ConversationFlowService {
   }
 
   /** Re-send the option list for the bundle line that still misses a required option. */
+  /**
+   * The first order line (in cart order) whose required option steps are not
+   * all chosen yet, with its menu item, its 1-based position among the lines
+   * of the same product and the first open step. Null when every line is
+   * complete or the lines cannot be read (callers then use the newest line).
+   */
+  private async findLineNeedingOptions(orderId: string): Promise<{
+    orderItem: Prisma.OrderItemGetPayload<object>;
+    menuItem: MenuItemWithGroups;
+    position: number;
+    missing: { groupName: string; selected: number; options: Array<{ id: string; name: string; priceDelta: number }> } | null;
+  } | null> {
+    try {
+      const lines = await prisma.orderItem.findMany({ where: { orderId }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
+      if (!Array.isArray(lines) || lines.length === 0) return null;
+      const menus = new Map<string, MenuItemWithGroups | null>();
+      const seen = new Map<string, number>();
+      for (const line of lines) {
+        seen.set(line.menuItemId, (seen.get(line.menuItemId) ?? 0) + 1);
+        if (!menus.has(line.menuItemId)) {
+          menus.set(
+            line.menuItemId,
+            await prisma.menuItem.findUnique({
+              where: { id: line.menuItemId },
+              include: { optionGroups: { include: { group: { include: { options: true } } } } },
+            }),
+          );
+        }
+        const menuItem = menus.get(line.menuItemId);
+        if (!menuItem?.optionGroups) continue;
+        const current = (line.optionsJson as any[]) || [];
+        for (const og of menuItem.optionGroups) {
+          if (!og.group.required) continue;
+          const selected = current.filter((co: any) => co.groupName === og.group.name).length;
+          if (selected < (og.group.minSelect || 1)) {
+            return {
+              orderItem: line,
+              menuItem,
+              position: seen.get(line.menuItemId)!,
+              missing: {
+                groupName: og.group.name,
+                selected,
+                options: og.group.options.map((o) => ({
+                  id: `opt_${o.name.substring(0, 20).replace(/\s/g, '_')}`,
+                  name: o.name,
+                  priceDelta: Number(o.priceDelta),
+                })),
+              },
+            };
+          }
+        }
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
   private async resendOptionSelectionList(ctx: FlowContext): Promise<boolean> {
     try {
       const orderId = ctx.conversation.activeOrderId;
       if (!orderId) return false;
-      const orderItem = await prisma.orderItem.findFirst({
-        where: { orderId },
-        orderBy: { createdAt: 'desc' },
-      });
+      const target = await this.findLineNeedingOptions(orderId);
+      const orderItem =
+        target?.orderItem ??
+        (await prisma.orderItem.findFirst({
+          where: { orderId },
+          orderBy: { createdAt: 'desc' },
+        }));
       if (!orderItem) return false;
-      const menuItem = await prisma.menuItem.findUnique({
-        where: { id: orderItem.menuItemId },
-        include: { optionGroups: { include: { group: { include: { options: true } } } } },
-      });
+      const menuItem =
+        target?.menuItem ??
+        (await prisma.menuItem.findUnique({
+          where: { id: orderItem.menuItemId },
+          include: { optionGroups: { include: { group: { include: { options: true } } } } },
+        }));
       if (!menuItem) return false;
       const current = (orderItem.optionsJson as any[]) || [];
       for (const og of menuItem.optionGroups) {
@@ -5544,6 +5636,8 @@ export class ConversationFlowService {
       'evet', 'onayla', 'tamamla', 'onayliyorum',
       'harika', 'super', 'aynen', 'kesinlikle',
       'dogru', 'mukemmel', 'mükemmel',
+      // English (28.11 copy-env run: "yes confirm" stayed at the summary)
+      'yes', 'confirm', 'confirmed', 'approve', 'yep', 'yeah',
     ];
 
     return strongConfirmKeywords.some((kw) => words.includes(kw));

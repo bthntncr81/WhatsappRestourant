@@ -1619,8 +1619,17 @@ KURALLAR:
       }
     }
 
-    // Build final order items array
-    const finalItems = Array.from(existingItemsMap.values());
+    // Build final order items array. A bundle with required steps ordered N
+    // times and not configured yet becomes N lines of 1: each pack gets its own
+    // choices ("3'lü makarna menüden iki tane ama ikisi farklı" — one 2x line
+    // took both packs' picks, 28.11 copy-env run).
+    const finalItems = Array.from(existingItemsMap.values()).flatMap((it) => {
+      const needsSteps = optionGroups.get(it.menuItemId)?.some((g) => g.required);
+      const configured = Array.isArray(it.optionsJson) && it.optionsJson.length > 0;
+      return needsSteps && !configured && it.qty > 1
+        ? Array.from({ length: Math.min(it.qty, 10) }, () => ({ ...it, qty: 1 }))
+        : [it];
+    });
 
     if (finalItems.length === 0) {
       // All items removed → delete draft if exists

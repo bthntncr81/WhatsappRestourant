@@ -707,11 +707,15 @@ export function hasDeleteVerb(raw: string): boolean {
   return words(raw).some((w) => DELETE_VERB.test(w));
 }
 
-const DONE_FILLER = new Set(['tamam', 'evet', 'lutfen', 'tesekkurler', 'tesekkur', 'ederim', 'olur', 'peki', 'abi', 'hocam', 'simdilik', 'o', 'zaman']);
+const DONE_FILLER = new Set(['tamam', 'evet', 'lutfen', 'tesekkurler', 'tesekkur', 'ederim', 'olur', 'peki', 'abi', 'hocam', 'simdilik', 'o', 'zaman',
+  'ok', 'okay', 'yes', 'thanks', 'thank', 'you', 'please', 'pls', 'thx', 'for', 'now', 'so']);
 const DONE_PHRASES = new Set([
   'baska bir sey istemiyorum', 'baska sey istemiyorum', 'baska istemiyorum', 'baska bir sey yok', 'baska yok',
   'bu kadar', 'bu kadar yeter', 'bu kadar yeterli', 'sadece bu', 'sadece bu kadar', 'sadece bunlar', 'hepsi bu',
   'hepsi bu kadar', 'bu yeterli', 'yeterli', 'bunlar yeterli', 'bunlar', 'bu kadari yeter', 'baska bir sey almayacagim',
+  // English ("THATS IT" stayed at the summary, 28.11 copy-env run)
+  'thats it', 'that s it', 'thats all', 'that s all', 'that is all', 'that is it', 'nothing else', 'nothing more',
+  'thats everything', 'that s everything', 'all good', 'done', 'im done', 'i m done', 'no more',
 ]);
 
 /** "tamam baska bir sey istemiyorum", "sadece bu kadar": the customer is done ordering (show the summary). */

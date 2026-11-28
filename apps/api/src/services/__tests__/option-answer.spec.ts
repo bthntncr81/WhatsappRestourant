@@ -203,3 +203,48 @@ test('English food words expand to the Turkish menu words (water → su, pasta �
   assert.ok(has('half sandwich', 'yarim') && has('half sandwich', 'sandvic'));
   assert.ok(turkishNlpService.expandSlang('add a water').includes('add a water'), 'original text kept');
 });
+
+// ---------------------------------------------------------------- two packs of the same bundle
+
+test('flow OPTION_SELECTION: two packs are two lines — the first is filled, then the second is asked and filled', async () => {
+  const f = setupOptionFlow();
+  const line2: Record<string, any> = { ...f.line, id: 'li2', optionsJson: [], createdAt: new Date(Date.now() + 1) };
+  const lines = [f.line, line2];
+  fake.__handlers.orderItem = {
+    findFirst: async () => line2,
+    findMany: async () => lines,
+    update: async (a: any) => Object.assign(lines.find((l) => l.id === a.where.id)!, a.data),
+  };
+  await send('pesto pesto köri');
+  await send('ayran ayran ayran');
+  assert.deepEqual(f.line.optionsJson.map((o: any) => o.optionName), ['Pesto', 'Pesto', 'Köri', 'Ayran', 'Ayran', 'Ayran']);
+  assert.deepEqual(line2.optionsJson, [], 'second pack untouched until the first is complete');
+  assert.equal(f.conv.flowSubState, 'OPTION_SELECTION', 'still choosing: the second pack is open');
+  assert.ok(f.sent.some((m) => /2\. ürün/.test(m.body)), f.sent.map((m) => m.body).join('\n'));
+  await send('napolitan arabiatta arabiatta');
+  await send('pepsi pepsi su');
+  assert.deepEqual(line2.optionsJson.map((o: any) => o.optionName), ['Napolitan', 'Arabiatta', 'Arabiatta', 'Pepsi', 'Pepsi', 'Su']);
+  assert.equal(f.conv.phase, 'ORDER_REVIEW');
+});
+
+test('createDraftOrder: a bundle with required steps ordered twice and not configured becomes two lines of 1', async () => {
+  const { nluOrchestratorService } = await import('../nlu/orchestrator.service');
+  let created: any = null;
+  fake.__handlers.order = { create: async (a: any) => (created = a.data, { id: 'o9', ...a.data, items: a.data.items.create }) };
+  const groups = new Map<string, any>([['b3', [{ id: 'g', name: 'Makarna Seçimi (3x)', type: 'MULTI', required: true, options: [] }]]]);
+  await nluOrchestratorService.createDraftOrder(
+    't1', 'c1',
+    { items: [{ menuItemId: 'b3', qty: 2, action: 'add', optionSelections: [], extras: [], notes: null, itemConfidence: 0.9 }], missingFields: [], clarificationQuestion: null, confidence: 0.9, orderNotes: null },
+    [{ menuItemId: 'b3', name: "3'lü Makarna + İçecek", basePrice: 1199 }],
+    groups as any,
+  );
+  assert.equal(created.items.create.length, 2);
+  assert.deepEqual(created.items.create.map((i: any) => i.qty), [1, 1]);
+  assert.equal(Number(created.totalPrice), 2398);
+});
+
+test('English "that\'s it / thats all / nothing else" end the ordering like "bu kadar"', async () => {
+  const { isOrderDonePhrase } = await import('../nlu/flow-text-signals');
+  for (const t of ['THATS IT', "that's all thanks", 'nothing else', 'ok thats it', 'bu kadar']) assert.ok(isOrderDonePhrase(t), t);
+  assert.ok(!isOrderDonePhrase('thats it for the pizza, now drinks'));
+});
