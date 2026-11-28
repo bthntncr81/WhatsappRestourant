@@ -26,7 +26,8 @@ def fold(s):
 DURUMLAR = {"ONAY_BEKLIYOR", "ONAYLANDI", "IPTAL", "SIPARIS_YOK", "INSANA_DEVIR"}
 TESLIMAT = {None, "PAKET", "GEL_AL"}
 IPTAL_RE = re.compile(r"\b(iptal|vazgec|vazgectim|istemiyorum|cikar|kaldir|sil|sifirla|bastan|cancel|forget|remove|drop|scratch|never ?mind|nevermind|dont want|do not want|start over|reset)\b")
-DEGISIM_RE = re.compile(r"\b(degistir|degissin|yerine|aslinda|pardon|yok yok|hayir|onun yerine|dur|bekle|olmasin|cevir|yapalim|instead|actually|change|switch|swap|make it|rather|wait|no no|oh no|sorry|update|not that|scratch that)\b")
+# Fikir değişikliği: koşullu mesajlar (bot sorusuna «hayır» gibi) SAYILMAZ; tek başına «hayır» da sayılmaz.
+DEGISIM_RE = re.compile(r"\b(degistir|degissin|yerine|aslinda|pardon|yok yok|olmasin|cevir|vazgectim|geri al|yanlis|\w+(i|u|yi|yu|ni|nu) \w+ yap|daha (az|fazla)|bir tane daha|bi tane daha|eksilt|azalt|artir|\d+ ?(li|lu) olsun|tam olsun|yarim olsun|cikar|degil (de|ya)|instead|actually|chang|switch|swap|make it|rather|wait|no no|oh no|sorry|updat|not that|scratch|one more|less|fewer|full one|half one|take back|undo|wrong)")
 
 
 def main():
@@ -87,8 +88,9 @@ def main():
         tur8 += n >= 8
         tur15 += n >= 15
         katlanmis = " | ".join(fold(t) for t in metinler)
-        has_iptal = bool(IPTAL_RE.search(katlanmis))
-        has_deg = bool(DEGISIM_RE.search(katlanmis))
+        kosulsuz = " | ".join(fold(m) for m in msgs if isinstance(m, str))
+        has_iptal = bool(IPTAL_RE.search(kosulsuz))
+        has_deg = bool(DEGISIM_RE.search(kosulsuz))
         iptal += has_iptal
         degisim += has_deg
         if n <= 4 and not has_iptal and not has_deg:
