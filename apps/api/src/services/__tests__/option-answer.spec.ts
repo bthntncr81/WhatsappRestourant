@@ -1,0 +1,184 @@
+/**
+ * 28.11 copy-env run findings:
+ *  - OPTION_SELECTION stuck on "Seçiminizi anlayamadım" when the answer was
+ *    several picks in one message, the option inside a sentence or a typo;
+ *  - English confirm / delivery / payment words were never read as the step.
+ */
+import { test, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import prismaClient from '../../db/prisma';
+import type { FakePrisma } from './fakes/prisma';
+import { parseOptionPicks } from '../nlu/option-answer';
+import { hasNegation, isPlainConfirmReply, textAfterNegation, paymentChoiceText } from '../nlu/flow-text-signals';
+import { conversationFlowService } from '../conversation-flow.service';
+import { inboxService } from '../inbox.service';
+import { whatsappService } from '../whatsapp.service';
+import { billingService } from '../billing.service';
+import { storeService } from '../store.service';
+import { orderService } from '../order.service';
+import { savedAddressService } from '../saved-address.service';
+import type { MessageDto, WhatsAppWebhookPayload } from '@whatres/shared';
+
+const fake = prismaClient as unknown as FakePrisma;
+const restores: Array<() => void> = [];
+function stub(obj: object, key: string, impl: (...args: any[]) => unknown): void {
+  const t = obj as Record<string, unknown>;
+  const orig = t[key];
+  t[key] = impl;
+  restores.push(() => {
+    t[key] = orig;
+  });
+}
+afterEach(() => {
+  while (restores.length) restores.pop()!();
+  fake.__reset();
+});
+
+const MAKARNA = ['Napolitan', 'Arabiatta', 'Köri', 'Pesto', 'Kremalı Mantarlı'].map((name) => ({ name }));
+const ICECEK = ['Su', 'Damla Su', 'Ayran', 'Büyük Ayran', 'Pepsi'].map((name) => ({ name }));
+const GURME = ['Margherita Mantarlı', 'Pepperoni', 'Dört Peynirli', 'Acılı', 'Karışık'].map((name) => ({ name }));
+
+// ---------------------------------------------------------------- parser
+
+test('parseOptionPicks: three picks in one message, repeats kept, text order', () => {
+  assert.deepEqual(parseOptionPicks('ilk menüde pesto pesto köri', MAKARNA), ['Pesto', 'Pesto', 'Köri']);
+  assert.deepEqual(parseOptionPicks('napolitan ve 2 arabiatta', MAKARNA), ['Napolitan', 'Arabiatta', 'Arabiatta']);
+  assert.deepEqual(parseOptionPicks('iki pesto', MAKARNA), ['Pesto', 'Pesto']);
+  assert.deepEqual(parseOptionPicks('2x pesto', MAKARNA), ['Pesto', 'Pesto']);
+});
+
+test('parseOptionPicks: option inside a sentence, Turkish suffix, typo', () => {
+  assert.deepEqual(parseOptionPicks('evet o işte kremalı mantarlı', MAKARNA), ['Kremalı Mantarlı']);
+  assert.deepEqual(parseOptionPicks('pestoyu alayım', MAKARNA), ['Pesto']);
+  assert.deepEqual(parseOptionPicks('pepironi', GURME), ['Pepperoni']);
+  assert.deepEqual(parseOptionPicks('dort peyniirli', GURME), ['Dört Peynirli']);
+});
+
+test('parseOptionPicks: longest name wins (Büyük Ayran ≠ Ayran, Damla Su ≠ Su, Margherita Mantarlı)', () => {
+  assert.deepEqual(parseOptionPicks('büyük ayran', ICECEK), ['Büyük Ayran']);
+  assert.deepEqual(parseOptionPicks('damla su ve ayran', ICECEK), ['Damla Su', 'Ayran']);
+  assert.deepEqual(parseOptionPicks('margherita mantarlı', GURME), ['Margherita Mantarlı']);
+});
+
+test('parseOptionPicks: nothing named → [] (no guessing); short names only as whole words', () => {
+  assert.deepEqual(parseOptionPicks('fark etmez sen seç', MAKARNA), []);
+  assert.deepEqual(parseOptionPicks('toplam kaç tl oldu', MAKARNA), []);
+  assert.deepEqual(parseOptionPicks('sucuklu olsun', ICECEK), [], 'su must not match inside sucuklu');
+  assert.deepEqual(parseOptionPicks('su', ICECEK), ['Su']);
+});
+
+// ---------------------------------------------------------------- English step words
+
+test('English plain confirm replies are a yes; a no is not', () => {
+  for (const t of ['yes', 'yes confirm', 'Yes please', 'confirm', 'ok go ahead', 'sure', 'yep thats fine', 'looks good, confirm']) {
+    assert.ok(isPlainConfirmReply(t), t);
+  }
+  assert.ok(!isPlainConfirmReply('yes but remove the cola'));
+  assert.ok(hasNegation('no'));
+  assert.ok(hasNegation("not this one"));
+  assert.ok(hasNegation("don't want it"));
+});
+
+test('"No 5" in an address is not a refusal', () => {
+  assert.ok(!hasNegation('Gül Sokak No 5 Daire 3'));
+  assert.ok(!hasNegation('Hürriyet Cad. no:12'));
+  assert.equal(textAfterNegation('Gül Sokak No 5'), null);
+  assert.equal(textAfterNegation('no delivery, pick up'), 'delivery pick up');
+});
+
+test('payment choice: "card at the door" keeps the place (English "no X, Y" order is a known limit)', () => {
+  assert.match(paymentChoiceText('card at the door'), /door/);
+});
+
+// ---------------------------------------------------------------- flow: OPTION_SELECTION
+
+type Sent = { method: string; body: string };
+const MENU_ITEM = {
+  id: 'mi-3m',
+  name: "3'lü Makarna + İçecek",
+  optionGroups: [
+    { group: { name: 'Makarna Seçimi (3x)', required: true, minSelect: 3, maxSelect: 3, options: MAKARNA.map((o) => ({ ...o, priceDelta: 0 })) } },
+    { group: { name: 'İçecek Seçimi (3x)', required: true, minSelect: 3, maxSelect: 3, options: ICECEK.map((o) => ({ ...o, priceDelta: 0 })) } },
+  ],
+};
+
+function setupOptionFlow() {
+  const sent: Sent[] = [];
+  const conv: Record<string, any> = {
+    id: 'c1', tenantId: 't1', phase: 'ORDER_COLLECTING', status: 'OPEN', customerPhone: '905551112233',
+    kvkkConsentAt: new Date(), activeOrderId: 'o1', flowSubState: 'OPTION_SELECTION', flowMetadata: null,
+  };
+  const line: Record<string, any> = { id: 'li1', orderId: 'o1', menuItemId: 'mi-3m', menuItemName: MENU_ITEM.name, qty: 1, unitPrice: 1199, optionsJson: [], notes: null, createdAt: new Date() };
+  const order: Record<string, any> = { id: 'o1', tenantId: 't1', conversationId: 'c1', status: 'DRAFT', totalPrice: 1199, notes: null, items: [line], createdAt: new Date() };
+  stub(inboxService, 'getConversationRaw', async () => conv);
+  stub(inboxService, 'updateConversationPhase', async (_t: string, _c: string, p: string) => {
+    conv.phase = p;
+  });
+  stub(inboxService, 'getConversationGeoCheck', async () => null);
+  stub(billingService, 'isSubscriptionActive', async () => ({ active: true }));
+  stub(storeService, 'areAllStoresClosed', async () => false);
+  stub(orderService, 'findActiveOrderForConversation', async () => null);
+  stub(orderService, 'getOrder', async () => order);
+  stub(savedAddressService, 'getByCustomerPhone', async () => []);
+  for (const m of ['sendText', 'sendInteractiveButtons', 'sendListMessage', 'sendLocationRequest']) {
+    stub(whatsappService, m, async (_t: string, _c: string, body: string) => {
+      sent.push({ method: m, body });
+    });
+  }
+  fake.__handlers.conversationLock = { findUnique: async () => null };
+  fake.__handlers.conversation = {
+    update: async (a: any) => Object.assign(conv, a.data),
+    updateMany: async (a: any) => (Object.assign(conv, a.data), { count: 1 }),
+    findUnique: async () => ({ flowMetadata: conv.flowMetadata }),
+  };
+  fake.__handlers.orderItem = {
+    findFirst: async () => line,
+    findMany: async () => [line],
+    update: async (a: any) => Object.assign(line, a.data),
+  };
+  fake.__handlers.menuItem = { findUnique: async () => MENU_ITEM };
+  fake.__handlers.order = { findFirst: async () => order, findUnique: async () => order, update: async (a: any) => Object.assign(order, a.data) };
+  fake.__handlers.orderIntent = { findFirst: async () => null };
+  return { sent, conv, line };
+}
+
+let seq = 0;
+function send(text: string) {
+  const message = { id: `m${++seq}`, kind: 'TEXT', text, direction: 'IN' } as unknown as MessageDto;
+  return conversationFlowService.handleIncomingMessage('t1', 'c1', message, { from: 'x', type: 'text', text: { body: text } } as WhatsAppWebhookPayload);
+}
+
+test('flow OPTION_SELECTION: "pesto pesto köri" fills three pasta steps at once; next step is the drinks', async () => {
+  const f = setupOptionFlow();
+  await send('ilk menüde pesto pesto köri');
+  const text = f.sent.map((m) => m.body).join('\n');
+  assert.ok(!/anlayamadım/.test(text), text);
+  assert.deepEqual(f.line.optionsJson.map((o: any) => o.optionName), ['Pesto', 'Pesto', 'Köri']);
+  assert.equal(f.conv.flowSubState, 'OPTION_SELECTION');
+  assert.ok(f.sent.some((m) => m.method === 'sendListMessage' || /İçecek/.test(m.body)), text);
+});
+
+test('flow OPTION_SELECTION: pasta + drinks in two messages completes the bundle and shows the summary', async () => {
+  const f = setupOptionFlow();
+  await send('napolitan arabiatta arabiatta');
+  await send('içecekleri pepsi pepsi su');
+  assert.deepEqual(
+    f.line.optionsJson.map((o: any) => o.optionName),
+    ['Napolitan', 'Arabiatta', 'Arabiatta', 'Pepsi', 'Pepsi', 'Su'],
+  );
+  assert.equal(f.conv.flowSubState, null);
+  assert.equal(f.conv.phase, 'ORDER_REVIEW');
+});
+
+test('flow OPTION_SELECTION: extra picks beyond the open slots are not stored', async () => {
+  const f = setupOptionFlow();
+  await send('pesto pesto pesto pesto');
+  assert.equal(f.line.optionsJson.filter((o: any) => o.groupName.startsWith('Makarna')).length, 3);
+});
+
+test('flow OPTION_SELECTION: "fark etmez sen seç" stores nothing and asks the step again (no guessing)', async () => {
+  const f = setupOptionFlow();
+  await send('fark etmez sen seç');
+  assert.deepEqual(f.line.optionsJson, []);
+  assert.match(f.sent.map((m) => m.body).join('\n'), /anlayamadım/);
+});

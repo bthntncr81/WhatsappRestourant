@@ -654,11 +654,21 @@ export function isAddressRejectReply(raw: string): boolean {
 // Not "yok": "sorun yok" is a yes.
 const NEGATION_WORDS = new Set([
   'hayir', 'degil', 'degildir', 'olmaz', 'olmadi', 'istemem', 'istemiyorum', 'istemiyoruz', 'istemeyiz',
+  // English (28.11 copy-env run: English customers' "no" / "not" / "don't")
+  'not', 'nope', 'dont', 'don', 'wrong',
 ]);
 
-/** "dogru degil", "hayir", "yanlis adres", "istemiyorum": never a yes to the step's question. */
+/** A refusal word at index i. English "no" counts unless it is a house number ("No 5", "no:12"). */
+function isNegationAt(ws: string[], i: number): boolean {
+  const w = ws[i];
+  if (NEGATION_WORDS.has(w) || w.startsWith('yanlis')) return true;
+  return w === 'no' && !/^\d/.test(ws[i + 1] ?? '');
+}
+
+/** "dogru degil", "hayir", "yanlis adres", "istemiyorum", "no", "not this": never a yes to the step's question. */
 export function hasNegation(raw: string): boolean {
-  return words(raw).some((w) => NEGATION_WORDS.has(w) || w.startsWith('yanlis'));
+  const ws = words(raw);
+  return ws.some((_, i) => isNegationAt(ws, i));
 }
 
 // "Kampanyalarimizdan ... haberdar olmak ister misiniz?" — only a plain yes is consent.
@@ -724,6 +734,8 @@ export function isOrderDonePhrase(raw: string): boolean {
 const CONFIRM_REPLY_STARTS = [
   'evet', 'onayl', 'tamam', 'olsun', 'olur', 'harika', 'super', 'guzel', 'iyi', 'mukemmel', 'dogru', 'aynen',
   'kesinlikle',
+  // English
+  'yes', 'yeah', 'yep', 'yup', 'confirm', 'approv', 'sure', 'correct', 'ok', 'perfect', 'great', 'alright',
 ];
 const CONFIRM_REPLY_FILLER = new Set([
   'ok', 'okey', 'peki', 'o', 'zaman', 'boyle', 'oyle', 'bu', 'sekilde', 'kalsin', 'lutfen', 'tesekkurler',
@@ -731,6 +743,9 @@ const CONFIRM_REPLY_FILLER = new Set([
   'reis', 'usta', 'efendim', 'ya', 'cok', 'gayet', 'simdilik',
   'hepsi', 'her', 'sey', 'devam', 'edelim', 'edin', 'gonder', 'gonderin', 'yolla', 'yollayin', 'siparis',
   'siparisi', 'siparisim', 'siparisimi',
+  // English fillers
+  'please', 'pls', 'plz', 'thanks', 'thank', 'you', 'it', 'go', 'ahead', 'that', 'is', 's', 'all', 'looks', 'good',
+  'the', 'order', 'my', 'right', 'now', 'just', 'do', 'fine', 'i', 'we', 'its', 'thats', 'this', 'one',
 ]);
 
 /**
@@ -760,13 +775,13 @@ export function isPlainConfirmReply(raw: string): boolean {
 export function textAfterNegation(raw: string): string | null {
   const ws = words(raw);
   let last = -1;
-  ws.forEach((w, i) => {
-    if (NEGATION_WORDS.has(w) || w.startsWith('yanlis')) last = i;
+  ws.forEach((_, i) => {
+    if (isNegationAt(ws, i)) last = i;
   });
   return last < 0 ? null : ws.slice(last + 1).join(' ');
 }
 
-const PAY_PLACE = ['kapida', 'kasada'];
+const PAY_PLACE = ['kapida', 'kasada', 'door'];
 
 /**
  * The part of a payment-step reply that chooses the method, folded: the words
@@ -780,8 +795,8 @@ export function paymentChoiceText(raw: string): string {
   const ws = words(raw);
   if (ws.some((w) => w.startsWith('menu'))) return '';
   let last = -1;
-  ws.forEach((w, i) => {
-    if (NEGATION_WORDS.has(w) || w.startsWith('yanlis')) last = i;
+  ws.forEach((_, i) => {
+    if (isNegationAt(ws, i)) last = i;
   });
   if (last < 0) return ws.join(' ');
   const tail = ws.slice(last + 1);

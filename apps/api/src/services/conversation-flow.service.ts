@@ -64,6 +64,8 @@ import {
 import { Prisma } from '@prisma/client';
 import { WHATSAPP_KVKK_MESSAGE, WHATSAPP_KVKK_ACCEPTED, WHATSAPP_MARKETING_ASK, WHATSAPP_MARKETING_ACCEPTED, WHATSAPP_MARKETING_DECLINED } from './legal-texts';
 import { createLogger } from '../logger';
+import { parseOptionPicks } from './nlu/option-answer';
+import { haikuGatewayService } from './ai/haiku-gateway.service';
 import {
   WhatsAppWebhookPayload,
   MessageDto,
@@ -100,8 +102,10 @@ function deaccentTr(text: string): string {
 }
 
 // Keywords for user intent detection
-const CONFIRM_KEYWORDS = ['evet', 'onayla', 'tamam', 'olsun', 'tamamla', 'onayliyorum', 'harika', 'super', 'guzel', 'iyi', 'mükemmel', 'mukemmel', 'dogru', 'aynen', 'kesinlikle'];
-const CANCEL_KEYWORDS = ['iptal', 'vazgec', 'istemiyorum', 'sil', 'temizle'];
+const CONFIRM_KEYWORDS = ['evet', 'onayla', 'tamam', 'olsun', 'tamamla', 'onayliyorum', 'harika', 'super', 'guzel', 'iyi', 'mükemmel', 'mukemmel', 'dogru', 'aynen', 'kesinlikle',
+  // English (28.11 copy-env run: "yes confirm" never confirmed the order)
+  'yes', 'yeah', 'yep', 'confirm', 'approve', 'sure', 'okay', 'ok', 'correct', 'perfect'];
+const CANCEL_KEYWORDS = ['iptal', 'vazgec', 'istemiyorum', 'sil', 'temizle', 'cancel'];
 // 'sil' as a word START (word-prefix matchesKeyword + folded letters) also
 // caught "Şile" (→ sile), "Silivri", "şilte": a typed answer cancelled the
 // order. matchesCancelKeyword takes 'sil' only as the delete verb.
@@ -139,8 +143,8 @@ const ORDER_NOTICE_PATTERNS: RegExp[] = [
     .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
   return new RegExp(`^${escaped.join('\\d+')}$`);
 });
-const CASH_KEYWORDS = ['nakit', 'kapida', 'kap\u0131da'];
-const CARD_KEYWORDS = ['kart', 'kredi'];
+const CASH_KEYWORDS = ['nakit', 'kapida', 'kap\u0131da', 'cash'];
+const CARD_KEYWORDS = ['kart', 'kredi', 'card', 'credit'];
 const GREETING_KEYWORDS = ['merhaba', 'selam', 'iyi gunler', 'iyi g\u00fcnler', 'nasilsiniz', 'nas\u0131ls\u0131n\u0131z', 'hey', 'sa'];
 const THANKS_KEYWORDS = ['tesekkur', 'te\u015fekk\u00fcr', 'sagol', 'sa\u011fol', 'eyvallah'];
 const HELP_KEYWORDS = ['yardim', 'yard\u0131m', 'nasil', 'nas\u0131l', 'ne yapabilirim'];
@@ -895,57 +899,57 @@ export class ConversationFlowService {
             },
           });
 
+          // Picks in this message: one exact option name (as before), else every
+          // open option named in the text ("pesto pesto köri", "evet o işte
+          // kremalı mantarlı", "pepironi"), else — on the Haiku path — the
+          // model maps the answer onto the open option list. Each pick goes to
+          // the first group that still has room for it.
           let matchedGroupName = '';
-          let matchedPriceDelta = 0;
-          // The option's own name ("Menü"), not the typed text ("menü"): the
-          // kitchen and the receipt show it (a list reply and a typed answer
-          // used to store different spellings).
-          let matchedOptionName = selectedOption;
           if (menuItem) {
-            for (const og of menuItem.optionGroups) {
-              const opt = og.group.options.find(
-                o => normalizeTr(o.name) === normalizeTr(selectedOption)
-              );
-              if (opt) {
-                // Check if this group still needs selections
-                const existingForGroup = currentOptions.filter(
-                  (co: any) => co.groupName === og.group.name
-                ).length;
-                if (existingForGroup < (og.group.maxSelect || og.group.minSelect || 1)) {
-                  matchedGroupName = og.group.name;
-                  matchedPriceDelta = Number(opt.priceDelta);
-                  matchedOptionName = opt.name;
-                  break;
-                }
+            const allOptions = menuItem.optionGroups.flatMap((og) => og.group.options.map((o) => ({ og, o })));
+            const exact = allOptions.find(({ o }) => normalizeTr(o.name) === normalizeTr(selectedOption));
+            let picks: string[] = exact ? [exact.o.name] : [];
+            if (picks.length === 0 && !listReplyTitle && message.kind === 'TEXT') {
+              picks = parseOptionPicks(selectedOption, allOptions.map(({ o }) => ({ name: o.name })));
+            }
+            if (picks.length === 0 && !listReplyTitle && message.kind === 'TEXT' && haikuGatewayService.isEnabled()) {
+              picks = await this.haikuOptionPicks(menuItem, currentOptions, selectedOption);
+            }
+            let deltaSum = 0;
+            for (const pick of picks) {
+              for (const og of menuItem.optionGroups) {
+                const opt = og.group.options.find((o) => o.name === pick);
+                if (!opt) continue;
+                const existingForGroup = currentOptions.filter((co: any) => co.groupName === og.group.name).length;
+                if (existingForGroup >= (og.group.maxSelect || og.group.minSelect || 1)) continue;
+                currentOptions.push({ groupName: og.group.name, optionName: opt.name, priceDelta: Number(opt.priceDelta) });
+                deltaSum += Number(opt.priceDelta);
+                matchedGroupName = og.group.name;
+                break;
               }
+            }
+
+            if (matchedGroupName) {
+              // Update order item with the new options and recalculate price
+              await prisma.orderItem.update({
+                where: { id: orderItem.id },
+                data: {
+                  optionsJson: currentOptions,
+                  unitPrice: Number(orderItem.unitPrice) + deltaSum,
+                },
+              });
+
+              // Recalculate order total
+              const allItems = await prisma.orderItem.findMany({ where: { orderId } });
+              const newTotal = allItems.reduce((sum, i) => sum + Number(i.unitPrice) * i.qty, 0);
+              await prisma.order.update({
+                where: { id: orderId },
+                data: { totalPrice: newTotal },
+              });
             }
           }
 
           if (matchedGroupName) {
-            currentOptions.push({
-              groupName: matchedGroupName,
-              optionName: matchedOptionName,
-              priceDelta: matchedPriceDelta,
-            });
-
-            // Update order item with new option and recalculate price
-            const totalDelta = currentOptions.reduce((sum: number, o: any) => sum + (o.priceDelta || 0), 0);
-            await prisma.orderItem.update({
-              where: { id: orderItem.id },
-              data: {
-                optionsJson: currentOptions,
-                unitPrice: Number(orderItem.unitPrice) + matchedPriceDelta,
-              },
-            });
-
-            // Recalculate order total
-            const allItems = await prisma.orderItem.findMany({ where: { orderId } });
-            const newTotal = allItems.reduce((sum, i) => sum + Number(i.unitPrice) * i.qty, 0);
-            await prisma.order.update({
-              where: { id: orderId },
-              data: { totalPrice: newTotal },
-            });
-
             // Check if more options needed
             if (menuItem) {
               const updatedOptions = currentOptions;
@@ -1843,7 +1847,9 @@ export class ConversationFlowService {
    * Check if text indicates pickup intent
    */
   private isPickupIntent(text: string): boolean {
-    const pickupKeywords = ['gel al', 'gelal', 'gelip', 'kendim', 'yerinde', 'gel alayim', 'geliyorum', 'gelin al'];
+    const pickupKeywords = ['gel al', 'gelal', 'gelip', 'kendim', 'yerinde', 'gel alayim', 'geliyorum', 'gelin al',
+      // English
+      'pick up', 'pickup', 'pick it up', 'collect', 'take away', 'takeaway', 'come and get', 'come get', 'come by', 'self pick'];
     return pickupKeywords.some((kw) => text.includes(kw));
   }
 
@@ -1851,7 +1857,9 @@ export class ConversationFlowService {
    * Check if text indicates delivery intent
    */
   private isDeliveryIntent(text: string): boolean {
-    const deliveryKeywords = ['paket', 'adrese', 'eve', 'teslimat', 'getirin', 'gonderin', 'kurye'];
+    const deliveryKeywords = ['paket', 'adrese', 'eve', 'teslimat', 'getirin', 'gonderin', 'kurye',
+      // English
+      'deliver', 'bring', 'send it', 'to my'];
     return deliveryKeywords.some((kw) => text.includes(kw));
   }
 
@@ -2093,7 +2101,7 @@ export class ConversationFlowService {
     // "kart kapida" / "kart kasada" is card at the door, not cash.
     if (
       buttonId === 'pay_card_door' ||
-      (!buttonId && this.matchesKeyword(choiceText, CARD_KEYWORDS) && this.matchesKeyword(choiceText, ['kapida', 'kasada']))
+      (!buttonId && this.matchesKeyword(choiceText, CARD_KEYWORDS) && this.matchesKeyword(choiceText, ['kapida', 'kasada', 'door', 'on delivery', 'on arrival']))
     ) {
       return this.handleCardDoorPayment(ctx);
     }
@@ -5414,6 +5422,62 @@ export class ConversationFlowService {
    * "kartla", "nakitle", "iptal edelim" must still match), and very short
    * keywords ("sa") require an exact word.
    */
+  /**
+   * Haiku path only: map a free-text answer at an option step onto the open
+   * option list ("four cheese and the spicy one", "water", "pepironi pls").
+   * The model may only return names from the list; anything else is dropped.
+   * [] on any failure → the caller asks the step again, as before.
+   */
+  private async haikuOptionPicks(
+    menuItem: { name: string; optionGroups: Array<{ group: { name: string; required: boolean; minSelect: number; maxSelect: number | null; options: Array<{ name: string }> } }> },
+    currentOptions: Array<{ groupName: string }>,
+    answer: string,
+  ): Promise<string[]> {
+    const open = menuItem.optionGroups
+      .map((og) => {
+        const have = currentOptions.filter((co) => co.groupName === og.group.name).length;
+        const room = (og.group.maxSelect || og.group.minSelect || 1) - have;
+        return { name: og.group.name, room, options: og.group.options.map((o) => o.name) };
+      })
+      .filter((g) => g.room > 0);
+    if (open.length === 0) return [];
+    const valid = new Map(open.flatMap((g) => g.options).map((n) => [foldTr(n), n] as const));
+    try {
+      const res = await haikuGatewayService.structured<{ secimler?: unknown }>({
+        feature: 'option',
+        stableSystem:
+          'Bir restoran siparis botunda musteri, bir paket urunun secim adimini cevapliyor. ' +
+          'Gorevin: musterinin cevabinda ACIKCA istedigi secenekleri, verilen listeden AYNEN yazmak. ' +
+          'Kurallar: sadece listedeki adlari yaz; musteri bir secenegi iki kez istediyse iki kez yaz; ' +
+          'musteri secim yapmiyorsa (soru soruyor, "sen sec", "fark etmez", onay, adres, baska konu) bos liste dondur; ' +
+          'ASLA kendin secim yapma, varsayilan secme. Musteri Ingilizce ya da hatali yazabilir ' +
+          '(four cheese = Dört Peynirli, spicy = Acılı, mixed = Karışık, water = Su).',
+        dynamicSystem:
+          `URUN: ${menuItem.name}\nACIK ADIMLAR:\n` +
+          open.map((g) => `- ${g.name} (kalan ${g.room}): ${g.options.join(', ')}`).join('\n'),
+        messages: [{ role: 'user', content: answer }],
+        tool: {
+          name: 'record_choices',
+          description: 'Musterinin bu mesajda sectigi secenekler (listeden, aynen).',
+          inputSchema: {
+            type: 'object',
+            properties: { secimler: { type: 'array', items: { type: 'string' } } },
+            required: ['secimler'],
+          },
+        },
+        maxTokens: 300,
+      });
+      const raw = Array.isArray(res.data.secimler) ? res.data.secimler : [];
+      return raw
+        .filter((x): x is string => typeof x === 'string')
+        .map((x) => valid.get(foldTr(x)) ?? null)
+        .filter((x): x is string => !!x)
+        .slice(0, 8);
+    } catch {
+      return [];
+    }
+  }
+
   private matchesKeyword(text: string, keywords: string[]): boolean {
     const folded = deaccentTr(text);
     const words = folded.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
