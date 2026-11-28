@@ -1,6 +1,7 @@
 import prisma from '../db/prisma';
 import { createLogger } from '../logger';
 import { menuService } from './menu.service';
+import { buildPosOrderPayload, optionIdKey } from './pos-order-payload';
 
 const logger = createLogger();
 
@@ -176,6 +177,7 @@ export class PosIntegrationService {
                 name: mod.name,
                 priceDelta: mod.price,
                 isActive: true,
+                externalOptionId: mod.id,
               },
             });
             optionsCreated++;
@@ -258,6 +260,7 @@ export class PosIntegrationService {
                   name: ogItem.menuItem.name,
                   priceDelta: ogItem.extraPrice || 0,
                   isActive: true,
+                  externalOptionId: ogItem.menuItem.id,
                 },
               });
               optionsCreated++;
@@ -366,43 +369,34 @@ export class PosIntegrationService {
       return;
     }
 
-    // Map WhatRes items to POS format
-    const items = [];
-    for (const item of order.items) {
-      // Find the menu item to get its externalItemId
-      const menuItem = await prisma.menuItem.findFirst({
-        where: { id: item.menuItemId, tenantId },
-      });
-
-      if (!menuItem?.externalItemId) {
-        logger.warn(
-          { tenantId, orderId, menuItemId: item.menuItemId, menuItemName: item.menuItemName },
-          'Menu item externalItemId bulunamadı, atlaniyor',
-        );
-        continue;
-      }
-
-      // Parse modifiers
-      const modifiers: string[] = [];
-      if (item.optionsJson) {
-        const options = item.optionsJson as any;
-        if (Array.isArray(options)) {
-          for (const opt of options) {
-            if (typeof opt === 'string') {
-              modifiers.push(opt);
-            } else if (opt?.name) {
-              modifiers.push(opt.name);
-            }
-          }
+    // POS ids of the ordered products and of their options (known after a menu sync)
+    const menuItemIds = [...new Set(order.items.map((i) => i.menuItemId))];
+    const menuItems = await prisma.menuItem.findMany({
+      where: { id: { in: menuItemIds }, tenantId },
+      select: {
+        id: true,
+        externalItemId: true,
+        optionGroups: { select: { group: { select: { name: true, options: { select: { name: true, externalOptionId: true } } } } } },
+      },
+    });
+    const externalItemIds = new Map<string, string>();
+    const externalOptionIds = new Map<string, string>();
+    for (const m of menuItems) {
+      if (m.externalItemId) externalItemIds.set(m.id, m.externalItemId);
+      for (const og of m.optionGroups) {
+        for (const o of og.group.options) {
+          if (o.externalOptionId) externalOptionIds.set(optionIdKey(m.id, og.group.name, o.name), o.externalOptionId);
         }
       }
+    }
 
-      items.push({
-        menuItemId: menuItem.externalItemId,
-        quantity: item.qty,
-        modifiers,
-        notes: item.notes || undefined,
-      });
+    const { payload, skipped } = buildPosOrderPayload(order, externalItemIds, externalOptionIds);
+    const items = payload.items;
+    for (const item of skipped) {
+      logger.warn(
+        { tenantId, orderId, menuItemId: item.menuItemId, menuItemName: item.menuItemName },
+        'Menu item externalItemId bulunamadı — sipariş notuna yazıldı',
+      );
     }
 
     if (items.length === 0) {
@@ -411,23 +405,6 @@ export class PosIntegrationService {
     }
 
     const apiUrl = tenant.posApiUrl.replace(/\/$/, '');
-
-    const payload = {
-      externalOrderId: order.id,
-      type: order.deliveryType === 'PICKUP' ? 'TAKEAWAY' : 'DELIVERY',
-      customerName: order.customerName || undefined,
-      customerPhone: order.customerPhone || undefined,
-      customerAddress: order.deliveryAddress || undefined,
-      notes: order.notes || undefined,
-      // Sesli asistan siparişleri not imzasıyla ayrışır — whatres Order'da
-      // kaynak kolonu yok, şema değişikliğine değmeyecek kadar dar bir ihtiyaç.
-      // startsWith: müşteri serbest metni notes'a EKLENEBİLİYOR ama başa geçemez;
-      // sesli hattın notu her zaman [VOICE] ile başlar.
-      source: order.notes?.startsWith('[VOICE]') ? 'VOICE' : 'WHATSAPP',
-      items,
-      // locationId is auto-resolved from IntegrationPartner in POS API
-      discount: order.discountAmount ? Number(order.discountAmount) : undefined,
-    };
 
     const response = await fetch(`${apiUrl}/api/external/orders`, {
       method: 'POST',
