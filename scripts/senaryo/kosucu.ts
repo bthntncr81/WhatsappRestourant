@@ -99,6 +99,8 @@ const paralel = Math.max(1, Number(arg('paralel') || 4));
 const ciktiDir = arg('cikti') || path.join(process.env.HOME || '.', '.horecas-calisma/otorder-haiku-1128/kosu', new Date().toISOString().replace(/[:.]/g, '-'));
 const sohbet = arg('sohbet'); // hızlı sonda: "msg1 || msg2 || ..."
 const tavanUsd = Number(arg('tavan-usd') || 0); // koşu tavanı: aşılınca yeni senaryo başlatılmaz
+const kosuAdi = arg('ad') || 'koşu'; // panoda görünen ad (ör. "deneme 20", "ana koşu")
+let hedefSayi = 0;
 
 // ---------------------------------------------------------------- helpers
 
@@ -327,6 +329,7 @@ async function main(): Promise<void> {
   let senaryolar: Senaryo[] = files.flatMap((f) => JSON.parse(fs.readFileSync(f, 'utf8')) as Senaryo[]);
   if (onlyIds?.length) senaryolar = senaryolar.filter((s) => onlyIds.includes(s.id));
   if (limit > 0) senaryolar = senaryolar.slice(0, limit);
+  hedefSayi = senaryolar.length;
   console.log(`${senaryolar.length} senaryo, paralel ${paralel}, çıktı ${ciktiDir}`);
 
   const sonuclar: Sonuc[] = [];
@@ -360,6 +363,8 @@ function yaz(sonuclar: Sonuc[], baslangic: number): void {
   const totals = haikuGatewayService.getTotals();
   const say = (f: (r: Sonuc) => boolean) => sonuclar.filter(f).length;
   const ozet = {
+    ad: kosuAdi,
+    hedef: hedefSayi,
     zaman: new Date().toISOString(),
     sure_sn: Math.round((Date.now() - baslangic) / 1000),
     senaryo: sonuclar.length,
