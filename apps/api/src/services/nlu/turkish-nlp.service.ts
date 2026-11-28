@@ -47,7 +47,10 @@ const SLANG_MAP: Record<string, string[]> = {
   icedtea: ['icetea'],
   juice: ['tropicana'],
   corn: ['misir'],
-  sausage: ['sosis'],
+  // "the one with sausage and salami and corn" = Cazip (Sucuk, Salam, Mısır), EN-391
+  sausage: ['sosis', 'sucuk'],
+  sausages: ['sosis', 'sucuk'],
+  ham: ['jambon'],
   salami: ['salam'],
   smoked: ['fume'],
   gourmet: ['gurme'],

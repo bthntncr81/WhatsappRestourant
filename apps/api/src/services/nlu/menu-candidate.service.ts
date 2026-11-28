@@ -404,6 +404,13 @@ export class MenuCandidateService {
     // The text as written plus its English → Turkish expansions ("4 gourmet
     // pizzas with drinks and dessert" → "4 gurme pizzas icecek tatli").
     const variants = [text, ...turkishNlpService.expandSlang(text)];
+    // "tam sandviçten iki tane içecekli menü" names "2'li Tam Sandviç + İçecek"
+    // (TR-128): a Turkish number word counts for "N'li" only next to a pack word.
+    if (/\b(menu\w*|paket\w*|kampanya\w*|deal|combo|set)\b/.test(this.normalizeText(text))) {
+      const nums: Record<string, string> = { iki: '2', uc: '3', dort: '4', bes: '5' };
+      const t2 = this.normalizeText(text).replace(/\b(iki|uc|dort|bes)\b/g, (w) => nums[w]);
+      if (t2 !== this.normalizeText(text)) variants.push(t2);
+    }
     for (const v of variants) {
       const tw = glue(v).split(' ').filter(Boolean);
       const ok = nw.every((w) =>
@@ -434,6 +441,36 @@ export class MenuCandidateService {
   /**
    * Get published menu (from cache or DB)
    */
+  /**
+   * Active numbered multi-packs of the published menu whose full name appears
+   * in `text` (our own recent messages: "3'lü Eko Pizza + Tatlı 1449.00 TL").
+   * Used for the "pending pack" of a price question (orchestrator).
+   */
+  async findMultiPacksNamedIn(tenantId: string, text: string): Promise<MenuCandidateDto[]> {
+    const menu = await this.getPublishedMenu(tenantId);
+    if (!menu || !text) return [];
+    const said = this.normalizeText(text);
+    const out: MenuCandidateDto[] = [];
+    for (const category of menu.categories) {
+      for (const item of category.items) {
+        if (!item.isActive || !isMultiPackName(item.name)) continue;
+        const n = this.normalizeText(item.name);
+        if (!n || !` ${said} `.includes(` ${n} `)) continue;
+        out.push({
+          menuItemId: item.id,
+          name: item.name,
+          category: category.name,
+          basePrice: item.basePrice,
+          effectivePrice: item.effectivePrice ?? item.basePrice,
+          synonymsMatched: [],
+          score: 0.2,
+          description: item.description,
+        });
+      }
+    }
+    return out;
+  }
+
   private async getPublishedMenu(
     tenantId: string
   ): Promise<CanonicalMenuExport | null> {

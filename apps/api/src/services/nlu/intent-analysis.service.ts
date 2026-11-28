@@ -115,8 +115,29 @@ const PRODUCT_TYPE_STEMS = [
   'corba', 'kola', 'ayran', 'soda', 'gazoz', 'meyve suyu', 'tatlilar',
 ];
 
+// Conversation glue, never an ingredient: "ee yok ya su kalsın istemiyorum",
+// "yok ya olsun ekleme", "no no, keep the ayran" (28.11 sınıflama A). As a note
+// they told the kitchen "Ozel istek: ya olsun ekleme" and kept the product.
+const DISCOURSE_BREAK = new Set([
+  'kalsin', 'olsun', 'vazgectim', 'vazgec', 'no', 'keep', 'nope', 'dur', 'pardon', 'tamam', 'ok', 'okay', 'wait',
+]);
+// Particles skipped inside a span ("soğan da olmasın" is still "soğan").
+const DISCOURSE_SKIP = new Set(['da', 'de', 'ya', 'ee', 'eee', 'hmm', 'ama']);
+// Size words name a product variant, not an ingredient ("no italiano half").
+const SIZE_WORDS = new Set(['half', 'full', 'small', 'large', 'big', 'buyuk', 'kucuk', 'tam', 'yarim', 'size', 'boy']);
+// A change / undo wording: the message changes the cart, it is not a kitchen note.
+const CHANGE_WORDS_RE =
+  /\b(yerine|degil|instead|swap|switch|change|replace|make it|make that|final|kesin|donelim|donuyorum|kalsin|keep|vazgectim|go back|back to)\b/;
+// Turkish case / plural suffixes on a 2-letter product name ("su" → "suları", "suyu")
+const SHORT_NAME_SUFFIX = /^(lar|ler|lari|leri|larin|yu|yi|yun|ya|ye|dan|den|da|de|lu|lar[iı]n[iı])$/;
+
 function foldWords(text: string): string[] {
   return foldTrAligned(text || '').split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+}
+
+/** A word that is a 2-letter product name, bare or with a case suffix ("su", "suları"; not "sucuk"). */
+function matchesShortName(w: string, short: string): boolean {
+  return w === short || (w.startsWith(short) && SHORT_NAME_SUFFIX.test(w.slice(short.length)));
 }
 
 function commonPrefixLen(a: string, b: string): number {
@@ -132,11 +153,18 @@ function commonPrefixLen(a: string, b: string): number {
  * True → the extractor's removal is real and must not become a note.
  */
 export function exclusionNamesProduct(note: string, productTexts: string[]): boolean {
-  const noteWords = foldWords(note).filter(
-    (w) => w.length >= 3 && !EXCLUDE_VERBS.has(w) && !GENERIC_WORDS.has(w) && w !== 'sade',
+  const allProductWords = productTexts.flatMap(foldWords);
+  // 2-letter names ("Su") count too, with a case suffix ("suları da istemiyorum", TR-180)
+  const shortNames = allProductWords.filter((w) => w.length === 2 && /^\p{L}+$/u.test(w));
+  const words = foldWords(note).filter(
+    (w) =>
+      !EXCLUDE_VERBS.has(w) && !GENERIC_WORDS.has(w) && !DISCOURSE_BREAK.has(w) && !DISCOURSE_SKIP.has(w) && w !== 'sade',
   );
+  if (words.some((w) => shortNames.some((s) => matchesShortName(w, s)))) return true;
+  const noteWords = words.filter((w) => w.length >= 3);
+  // Only glue words left ("su kalsın istemiyorum" without the name, "ya olsun ekleme"): a removal
   if (noteWords.length === 0) return true;
-  const productWords = productTexts.flatMap(foldWords).filter((w) => w.length >= 3);
+  const productWords = allProductWords.filter((w) => w.length >= 3);
   return noteWords.some(
     (w) =>
       PRODUCT_TYPE_STEMS.some((s) => w.startsWith(s)) ||
@@ -176,16 +204,17 @@ export function deriveSpecialRequest(
   const breakBefore = (i: number): boolean =>
     i <= 0 || /[,.;:!?\n]/.test(folded.slice(tokens[i - 1].end, tokens[i].start));
 
-  const nameWords = candidateNames
-    .flatMap((n) => foldTrAligned(n).split(/[^\p{L}\p{N}]+/u))
-    .filter((w) => w.length >= 3);
+  const allNameWords = candidateNames.flatMap((n) => foldTrAligned(n).split(/[^\p{L}\p{N}]+/u));
+  const nameWords = allNameWords.filter((w) => w.length >= 3);
+  const shortNames = allNameWords.filter((w) => w.length === 2 && /^\p{L}+$/u.test(w));
   const categoryWords = categoryNames
     .flatMap((n) => foldTrAligned(n).split(/[^\p{L}\p{N}]+/u))
     .filter((w) => w.length >= 5);
   const isNameWord = (w: string) =>
-    w.length >= 3 &&
-    (nameWords.some((nw) => w.startsWith(nw) || nw.startsWith(w)) ||
-      categoryWords.some((cw) => commonPrefixLen(w, cw) >= 5));
+    shortNames.some((s) => matchesShortName(w, s)) ||
+    (w.length >= 3 &&
+      (nameWords.some((nw) => w.startsWith(nw) || nw.startsWith(w)) ||
+        categoryWords.some((cw) => commonPrefixLen(w, cw) >= 5)));
   const cap = (s: string) => (s.length > 80 ? s.substring(0, 80).trim() : s);
   const withSade = (note: string) =>
     tokens.some((t) => t.w === 'sade') && !/\bsade\b/i.test(foldTrAligned(note)) ? `${note}, sade` : note;
@@ -222,7 +251,12 @@ export function deriveSpecialRequest(
     for (let j = k - 1; j >= 0 && taken.length < 2; j--) {
       if (breakBefore(j + 1)) break;
       const w = tokens[j].w;
-      if (GENERIC_WORDS.has(w) || isNameWord(w) || /^\d+$/.test(w)) break;
+      if (GENERIC_WORDS.has(w) || DISCOURSE_BREAK.has(w) || isNameWord(w) || /^\d+$/.test(w)) break;
+      // "soğan da olmasın": the particle is skipped, the ingredient is still taken
+      if (DISCOURSE_SKIP.has(w)) {
+        if (taken.length === 0) continue;
+        break;
+      }
       taken.unshift(j);
     }
     if (taken.length === 0) continue;
@@ -233,11 +267,16 @@ export function deriveSpecialRequest(
   // ---- 'other': the analysis model's own constraint text, when it is not
   // just a product name or a quantity.
   const t = (negativeConstraintText || '').trim();
+  // A change / undo ("yarım değil tam olsun hepsi", "no no, keep the ayran",
+  // "no ice tea lemon, final") changes the cart; as a note it went to the
+  // kitchen while the old line stayed (28.11 sınıflama A: TR-406, EN-034, EN-484).
+  if (CHANGE_WORDS_RE.test(` ${tokens.map((x) => x.w).join(' ')} `)) return null;
   if (t.length >= 3 && t.length <= 80) {
     const tw = foldTrAligned(t).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
     const meaningful = tw.filter(
       (w) => !isNameWord(w) && !QUANTITY_WORDS.has(w) && !/^\d+$/.test(w) && !GENERIC_WORDS.has(w)
-        && w !== 'sadece' && !EXCLUDE_VERBS.has(w) && !FILLER_ONLY.has(w),
+        && w !== 'sadece' && !EXCLUDE_VERBS.has(w) && !FILLER_ONLY.has(w)
+        && !DISCOURSE_BREAK.has(w) && !DISCOURSE_SKIP.has(w) && !SIZE_WORDS.has(w),
     );
     if (meaningful.length > 0) return { kind: 'other', note: cap(t) };
   }

@@ -275,7 +275,11 @@ URUN DEGISTIRME:
 - Musteri az once eklenen urunu reddedip baska urun soyluyorsa ("no, 1 pepperoni", "yok calzopeppe", "pizza kalsin margherita mantarli", "Y daha iyi"): reddedilen urun icin "remove", yenisi icin "add". "sulari da istemiyorum" → o urun icin "remove".
 PAKET ESLEME:
 - Musteri paketin boyunu ("2'li / 3'lu / 4'lu", "three pizza deal", "3 pizza package") ve eklerini ("with drinks" / "icecekli" = "+ Icecek", "and dessert / sweet" / "tatlili" = "+ Tatli") soylediyse adaylardan TAM o boy ve eklerle yazilmis paketi sec; eki eksik ya da fazla paket secme.
-- "three sandwiches deal", "4 pastas with drinks" bir paketin BOYUDUR: o boydaki paket, qty 1. "2 of the 3 gurme packs" = 3'lu paket, qty 2. Makarna / pasta istegini pizza paketine eslestirme.
+- Paket ANCAK paket isareti varsa secilir: "2'li / 3'lu / 4 lu", "ikili / uclu", "menu", "deal", "combo", "package", "set", "kampanya" ya da paketin adi. Isaret yoksa sayi ADETTIR, paket SECME: "2 pieces of sandwich half" = 2 adet tekli yarim sandvic, "makarna 3 olsun" = makarna adedi 3, "3 items: a pepperoni ..." = toplam kalem sayisi (pepperoni qty 1).
+- "three sandwiches deal", "3 pizza combo", "4 pasta package" bir paketin BOYUDUR: o boydaki paket, qty 1; sayiyi hem boy hem adet olarak KULLANMA. "2 of the 3 gurme packs" = 3'lu paket, qty 2. Makarna / pasta istegini pizza paketine eslestirme.
+- "a / an / one / bir" = 1. Adet SOYLENMEDIYSE ("bi de choco five yarim", "calzomixi de ekleyin ikisi olsun" = ikisi de) qty 1; onceki satirin adedini tasima.
+TARIFLE ISTEK:
+- Musteri urunu tarif ediyorsa ("the one with sausage and salami and corn", "something fizzy, the clear lemon one") adaylarin icerik (icerik:) bilgisine ve urunun bilinen ozelligine gore eslestir (orn. Seven Up limonlu gazli icecektir, Ice Tea gazsizdir); tarife birden fazla aday uyuyorsa ya da hicbiri uymuyorsa sor. Tarif edilen urun icin baska bir paket ya da secim UYDURMA.
 BELIRSIZ ISTEK:
 - "anything cold", "something small for my kid", "bir sey icecek" gibi belirsiz isteklerde urun EKLEME; clarificationQuestion ile menuden birkac secenek sor.
 - Menude olmayan urunu (Pepsi Max, corba, pide) benzer bir urune CEVIRME; eklemeden menude olani sor.

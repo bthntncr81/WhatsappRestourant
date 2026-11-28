@@ -132,3 +132,88 @@ test('optional extra: add / remove on the named line (G6)', () => {
   assert.equal(parseOptionalToggle('extra cheddar olmadan', one1), null); // nothing to remove
   assert.equal(tg(parseOptionalToggle('evet ekstra cheddar koyun', one1)), '0:add:ekstra cheddar:60');
 });
+
+// ---------------------------------------------------------------- 28.11 sınıflama, öbek A (değiştir / geri al)
+
+const MAKARNA = { name: 'Makarna Seçimi', options: opt(['Arabiatta', 'Köri', 'Napolitan', 'Kremalı Mantarlı', 'Pesto']) };
+
+test('A: the same old name twice is one mention (TR-010, EN-480)', () => {
+  const g3 = line([GURME, ICECEK], [['Gurme Pizza Seçimi', 'Pepperoni'], ['Gurme Pizza Seçimi', 'Acılı'], ['Gurme Pizza Seçimi', 'Akdeniz'], ['İçecek', 'Pepsi'], ['İçecek', 'Pepsi'], ['İçecek', 'Pepsi']]);
+  assert.equal(one(parseConfiguredOptionSwap('yok acılı fazla acı olur acılıyı karışık yapın', [g3])), '0:1:Acılı>Karışık');
+  assert.equal(one(parseConfiguredOptionSwap('swap the acili to karisik, acili is too hot', [gurme2('Pepperoni', 'Acılı', 'Pepsi', 'Su')])), '0:1:Acılı>Karışık');
+});
+
+test('A: "ikincisi" is a position, "a second X" is another X (TR-383)', () => {
+  const l = [gurme2('Akdeniz', 'Peynir Mantarlı', 'Ayran', 'Ayran')];
+  assert.equal(one(parseConfiguredOptionSwap('hmm geçen hafta ayran idi ama bu sefer ikincisi su olsun', l)), '0:3:Ayran>Su');
+});
+
+test('A: no old name — "hepsi / ikisi de / içecekleri" take every slot of the group (TR-297, TR-010)', () => {
+  const l = [line([EFSANE, ICECEK], [['Efsane Pizza Seçimi', 'High Five Özel'], ['Efsane Pizza Seçimi', 'Anadolu'], ['İçecek', 'Pepsi'], ['İçecek', 'Pepsi']])];
+  assert.equal(one(parseConfiguredOptionSwap('içecekleri seven up yapın yerine', l)), '0:2:Pepsi>Seven Up 0:3:Pepsi>Seven Up');
+  assert.equal(one(parseConfiguredOptionSwap('yok yok su olsun ikisi de', l)), '0:2:Pepsi>Su 0:3:Pepsi>Su');
+  assert.equal(one(parseConfiguredOptionSwap('ya ayran daha iyi ikisi de ayran', l)), '0:2:Pepsi>Ayran 0:3:Pepsi>Ayran');
+  const g3 = line([GURME, ICECEK], [['Gurme Pizza Seçimi', 'Pepperoni'], ['İçecek', 'Pepsi'], ['İçecek', 'Pepsi'], ['İçecek', 'Pepsi']]);
+  assert.equal(one(parseConfiguredOptionSwap('içecekleri de ice tea limon yapalım hepsini', [g3])), '0:1:Pepsi>İceTea Limon 0:2:Pepsi>İceTea Limon 0:3:Pepsi>İceTea Limon');
+  // not a change: a question, an addition, two packs with "both"
+  assert.equal(parseConfiguredOptionSwap('ikisi de ayran mı?', l), null);
+  assert.equal(parseConfiguredOptionSwap('ikisi de olsun bir de ayran ekle', l), null);
+  assert.equal(parseConfiguredOptionSwap('hepsi bu kadar', l), null);
+  const two = [l[0], line([EFSANE, ICECEK], [['Efsane Pizza Seçimi', 'Meat Five'], ['İçecek', 'Pepsi']])];
+  assert.equal(parseConfiguredOptionSwap('ikisi de ayran olsun', two), null);
+});
+
+test('A: only the new option + the slot touched last (hint from the flow) (TR-060, EN-360)', () => {
+  const l = [gurme2('Peynir Mantarlı', 'Akdeniz', 'Pepsi', 'Ayran')];
+  assert.equal(parseConfiguredOptionSwap('ya tamam su olsun kesin karar', l), null); // no hint: unclear
+  assert.equal(one(parseConfiguredOptionSwap('ya tamam su olsun kesin karar', l, { lineIdx: 0, optionIdx: 3 })), '0:3:Ayran>Su');
+  const mk = [line([MAKARNA], [['Makarna Seçimi', 'Pesto'], ['Makarna Seçimi', 'Arabiatta']])];
+  assert.equal(one(parseConfiguredOptionSwap('hayır köri olsun', mk, { lineIdx: 0, optionIdx: 1 })), '0:1:Arabiatta>Köri');
+  // a hint in another group does not apply
+  assert.equal(parseConfiguredOptionSwap('ya tamam su olsun', l, { lineIdx: 0, optionIdx: 0 }), null);
+});
+
+test('A: pack ordinal that contradicts the only pack holding the old option (TR-401)', () => {
+  const l = [
+    line([MAKARNA], [['Makarna Seçimi', 'Kremalı Mantarlı'], ['Makarna Seçimi', 'Napolitan']]),
+    line([MAKARNA], [['Makarna Seçimi', 'Arabiatta'], ['Makarna Seçimi', 'Köri']]),
+  ];
+  assert.equal(one(parseConfiguredOptionSwap('ikinci menüde kremalı mantarlı yerine pesto olsun', l)), '0:0:Kremalı Mantarlı>Pesto');
+  // the ordinal still picks the pack when both hold the old option
+  const both = [line([MAKARNA], [['Makarna Seçimi', 'Köri']]), line([MAKARNA], [['Makarna Seçimi', 'Köri']])];
+  assert.equal(one(parseConfiguredOptionSwap('ikinci menüde köri yerine pesto olsun', both)), '1:0:Köri>Pesto');
+});
+
+// ---------------------------------------------------------------- öbek E (seçenek)
+
+test('E: a request with "?" is a request; price / "var mı" questions are not (EN-424, EN-475)', () => {
+  const cart = [tl('Acılı'), tl('Pepperoni')];
+  assert.equal(tg(parseOptionalToggle('can you add extra cheddar on my acili?', cart)), '0:add:ekstra cheddar:60');
+  assert.equal(tg(parseOptionalToggle('acılıya ekstra cheddar koyar mısınız?', cart)), '0:add:ekstra cheddar:60');
+  assert.equal(tg(parseOptionalToggle('extra cheddar on the cheddar one? 🧀 yes pls', [tl('High Five Cheddar'), tl('Meat Five')])), '0:add:ekstra cheddar:60');
+  for (const t of ['acılıya ekstra cheddar ne kadar?', 'acılıda ekstra cheddar var mı?', 'how much is extra cheddar on the acili?', 'acılı ekstra cheddarlı mı']) {
+    assert.equal(parseOptionalToggle(t, cart), null, t);
+  }
+});
+
+test('E: one of a 2x line is split only when the flow asks for it (TR-370, EN-282)', () => {
+  const r = parseOptionalToggle('benimkine ekstra cheddar koyun meat fivelardan birine', [tl('Meat Five', 2)], { allowSplit: true });
+  assert.equal(tg(r), '0:add:ekstra cheddar:60');
+  assert.equal(r?.split, true);
+  const e = parseOptionalToggle('put extra cheddar on one of the misir sosis', [tl('Acılı'), tl('Mısır Sosis', 3)], { allowSplit: true });
+  assert.equal(`${tg(e)}:${e?.split}`, '1:add:ekstra cheddar:60:true');
+  // a 1x line is no split; without allowSplit the old answer (null) stays
+  assert.equal(parseOptionalToggle('acılıya ekstra cheddar koyun', [tl('Acılı')], { allowSplit: true })?.split, undefined);
+  assert.equal(parseOptionalToggle('put extra cheddar on one of the misir sosis', [tl('Mısır Sosis', 3)]), null);
+});
+
+test('E: "ekstra olmasın" removes the one extra the cart has; "-sız" words are removals (TR-412)', () => {
+  const cart = [tl('Margherita', 1, true), tl('Pepperoni')];
+  assert.equal(tg(parseOptionalToggle('yok fiyat artıyor ekstra olmasın', cart)), '0:remove:ekstra cheddar:60');
+  assert.equal(tg(parseOptionalToggle('margherita cheddarsız olsun', cart)), '0:remove:ekstra cheddar:60');
+  // "mısırsız" starts with "mis": still a removal word, never an add
+  const r = parseOptionalToggle('mısırsız olsun ekstra cheddar', [tl('Margherita', 1, true)]);
+  assert.equal(r?.mode, 'remove');
+  // polite question forms are not removals
+  assert.equal(parseOptionalToggle('margheritaya ekstra cheddar koyar mısınız', [tl('Margherita')])?.mode, 'add');
+});

@@ -67,7 +67,25 @@ const ORDINALS: Array<[RegExp, number]> = [
 ];
 const LINE_WORDS = /^(set|deal|menu|menude|menudeki|menuyu|paket|pakette|package|unit|box|kutu|takim|takimda)$/;
 const ALL_RE = /\b(both|all|each|every|ikisini|ikisi|hepsini|hepsi|tumunu|ikisinide)\b/;
+/** "all of them" across several packs; "both / ikisi" is the slots of one pack */
+const EVERY_RE = /\b(all|each|every|hepsini|hepsi|tumunu)\b/;
 const ONE_RE = /\b(one of|birini|birisini|biri|tanesini|tanesi)\b/;
+/** An addition, not a change ("daha iyi" = better, not "one more") */
+const ADD_WORD_RE = /\b(ekle|ekleyin|add|plus|extra|ekstra|daha|also)\b/;
+const BETTER_RE = /\bdaha (iyi|guzel|mantikli|uygun|hafif)\b/g;
+
+/**
+ * "içecekleri", "pizzaları", "the drinks": the plural of a group word of the
+ * configured lines — every slot of that group, like "hepsi".
+ */
+function pluralGroupWord(words: string[], groupNames: string[]): boolean {
+  const stems = new Set(groupNames.flatMap((g) => fold(g).split(' ')).filter((w) => w.length >= 4));
+  if (words.some((w) => /^(drinks|pizzas|pastas|sandwiches|selections|choices)$/.test(w))) return true;
+  return words.some((w) => {
+    const m = /^([a-z]{4,}?)(ler|lar)(i|in|e|a|de|da|ini)?$/.exec(w);
+    return !!m && stems.has(m[1]);
+  });
+}
 
 function ordinalOf(w: string): number | null {
   for (const [re, n] of ORDINALS) if (re.test(w)) return n;
@@ -133,11 +151,23 @@ function partialMentions(words: string[], names: string[], hint: string | null, 
   return out;
 }
 
-export function parseConfiguredOptionSwap(raw: string, lines: SwapLine[]): OptionSwap[] | null {
+/**
+ * `hint`: the slot the customer chose or changed last (the flow knows it).
+ * "su olsun kesin karar" / "hayır köri olsun" name only the new option; with
+ * several slots in that group the hint is the one they mean. Optional.
+ */
+export function parseConfiguredOptionSwap(
+  raw: string,
+  lines: SwapLine[],
+  hint?: { lineIdx: number; optionIdx: number } | null,
+): OptionSwap[] | null {
   if (!raw || lines.length === 0) return null;
   let text = fold(raw);
   for (const [re, to] of ALIASES) text = text.replace(re, to);
-  if (!CHANGE_RE.test(text)) return null;
+  // "ikisi de ayran", "both ayran": no change verb, but nothing else it can mean
+  // at the summary (not a question).
+  const isQuestion = /\?/.test(raw) || /\b(mi|mu|misiniz|musunuz)\b/.test(text);
+  if (!CHANGE_RE.test(text) && !(ALL_RE.test(text) && !isQuestion)) return null;
   const words = text.split(' ').filter(Boolean);
 
   // Only groups of configured lines take part.
@@ -160,6 +190,10 @@ export function parseConfiguredOptionSwap(raw: string, lines: SwapLine[]): Optio
     }
     ms = [...ms, ...extra].sort((a, b) => a.start - b.start);
   }
+  // The same option named twice ("acılı fazla acı olur acılıyı karışık yapın",
+  // "swap the acili to karisik, acili is too hot") is one mention: the first.
+  const seenNames = new Set<string>();
+  ms = ms.filter((m) => (seenNames.has(m.name) ? false : (seenNames.add(m.name), true)));
   if (ms.length === 0 || ms.length > 2) return null;
 
   const groupOf = (line: SwapLine, name: string) => line.groups.find((g) => g.options.some((o) => o.name === name));
@@ -182,7 +216,8 @@ export function parseConfiguredOptionSwap(raw: string, lines: SwapLine[]): Optio
 
   // Ordinals: one right before a line word selects the line ("second set",
   // "ikinci menüde", "unit 2"); any other is a position in the group. "a
-  // second italiano" (ordinal right before the new option) means "another".
+  // second italiano" (an article + ordinal right before the new option) means
+  // "another"; "bu sefer ikincisi su olsun" is the second slot (TR-383).
   let lineOrd: number | null = null;
   let posOrd: number | null = null;
   for (let i = 0; i < words.length; i++) {
@@ -190,13 +225,31 @@ export function parseConfiguredOptionSwap(raw: string, lines: SwapLine[]): Optio
     const n = ordinalOf(w);
     if (LINE_WORDS.test(w) && /^\d$/.test(words[i + 1] ?? '')) lineOrd = Number(words[i + 1]);
     else if (/^(pizza|drink|selection|secim|icecek)$/.test(w) && /^\d$/.test(words[i + 1] ?? '')) posOrd = Number(words[i + 1]);
-    if (n == null || i + 1 === newStart) continue;
+    const another = i + 1 === newStart && /^(a|an|another|bir)$/.test(words[i - 1] ?? '');
+    if (n == null || another) continue;
     if (LINE_WORDS.test(words[i + 1] ?? '')) lineOrd = n;
     else posOrd = posOrd ?? n;
   }
+  const groupNames = configured.flatMap(({ l }) => l.groups.map((g) => g.name));
+  // "hepsini", "ikisi de", "içecekleri": every slot of the new option's group
+  const allSlots = !oldName && posOrd == null && lineOrd == null && (ALL_RE.test(text) || pluralGroupWord(words, groupNames));
+  // Only the new option and the slot the customer touched last ("su olsun kesin karar")
+  let hinted = false;
+  if (!oldName && posOrd == null && lineOrd == null && !allSlots && hint) {
+    const hl = lines[hint.lineIdx];
+    const ho = hl?.options[hint.optionIdx];
+    if (hl && ho && groupOf(hl, newName)?.name === ho.groupName) hinted = true;
+  }
   if (!oldName) {
-    if (posOrd == null && lineOrd == null) return null; // "make it hifaii" with nothing to point at
-    if (/\b(ekle|ekleyin|add|plus|extra|ekstra|daha|also)\b/.test(text)) return null; // an addition, not a change
+    if (posOrd == null && lineOrd == null && !allSlots && !hinted) return null; // "make it hifaii" with nothing to point at
+    if (ADD_WORD_RE.test(text.replace(BETTER_RE, ' '))) return null; // an addition, not a change
+  }
+  if (hinted) {
+    const hl = lines[hint!.lineIdx];
+    const ho = hl.options[hint!.optionIdx];
+    const to = option(hl, newName)!;
+    if (ho.optionName === to.name) return null;
+    return [{ lineIdx: hint!.lineIdx, optionIdx: hint!.optionIdx, groupName: ho.groupName, from: ho.optionName, to: { name: to.name, priceDelta: to.priceDelta } }];
   }
 
   // Candidate lines: the old option's line(s), else lines whose groups hold the new option.
@@ -204,12 +257,17 @@ export function parseConfiguredOptionSwap(raw: string, lines: SwapLine[]): Optio
     oldName ? l.options.some((o) => o.optionName === oldName) : !!groupOf(l, newName),
   );
   if (cands.length === 0) return null;
+  // "both / içecekleri" over several packs: which pack is unclear ("hepsini" = all of them)
+  if (allSlots && cands.length > 1 && !EVERY_RE.test(text)) return null;
   if (lineOrd != null) {
     const pool = configured.filter(({ l }) => !!groupOf(l, newName));
     const pick = lineOrd === -1 ? pool[pool.length - 1] : pool[lineOrd - 1];
-    if (!pick) return null;
-    cands = cands.filter((c) => c.i === pick.i);
-    if (cands.length === 0) return null;
+    let narrowed = pick ? cands.filter((c) => c.i === pick.i) : [];
+    // "ikinci menüde kremalı mantarlı yerine pesto": the customer's pack order
+    // differs from the cart's; the only pack holding the old option wins (TR-401).
+    if (narrowed.length === 0 && oldName && cands.length === 1) narrowed = cands;
+    if (narrowed.length === 0) return null;
+    cands = narrowed;
   } else if (oldName && posOrd != null && cands.length > 1 && posOrd !== -1 && posOrd <= cands.length) {
     // "ikincide su yerine ayran": the old option sits in several packs → the ordinal picks the pack
     cands = [cands[posOrd - 1]];
@@ -271,14 +329,36 @@ export interface OptionToggle {
   mode: 'add' | 'remove';
   groupName: string;
   option: { name: string; priceDelta: number };
+  /**
+   * Only with `{ allowSplit: true }`: the extra goes on ONE unit of a qty>1
+   * line ("meat fivelardan birine ekstra cheddar"). The flow lowers that line
+   * by 1 and adds a qty-1 line of the same product and options plus this one.
+   */
+  split?: boolean;
 }
 
 const EXTRA_ALIASES: Array<[RegExp, string]> = [[/\b(extra|ekstra|more|bol)\b/g, 'ekstra']];
-const REMOVE_RE = /\b(olmasin|yok|istemiyorum|vazgectim|vazgec|no|without|remove|cikar|cikarin|kaldir|kaldirin|sil|silin|iptal|dont|don t|olmadan|haric|except)\b|\b(?!mis|mus)\w+(siz|suz)\b/;
+// "-sız/-siz" words are a removal ("cheddarsız", "mısırsız"); the polite
+// question forms ("koyar mısınız", "misin") are not.
+const REMOVE_RE =
+  /\b(olmasin|yok|istemiyorum|vazgectim|vazgec|no|without|remove|cikar|cikarin|kaldir|kaldirin|sil|silin|iptal|dont|don t|olmadan|haric|except|skip)\b|\b(?!(?:misiniz|musunuz|misin|musun|siz)\b)\w+(siz|suz)\b/;
 /** An add needs an add word ("ekstra cheddar ne kadar?" / "var mı" is a question, not an order). */
-const ADD_RE = /\b(ekle\w*|koy\w*|add|put|with|plus|olsun|istiyorum|isterim|want|yes|evet|please|pls|lutfen|da|de|misiniz|musunuz)\b/;
-const QUESTION_RE = /\?|\b(mi|mu|var mi|ne kadar|kac|how much|is there|do you have|price|fiyat\w*)\b/;
+const ADD_RE = /\b(ekle\w*|koy\w*|add|put|with|plus|olsun|istiyorum|isterim|want|yes|evet|please|pls|lutfen|da|de|misiniz|musunuz|can you|could you)\b/;
+/**
+ * An information question blocks the toggle ("ekstra cheddar ne kadar?",
+ * "var mı", "is there extra cheese?"). A "?" alone does not: "ekstra cheddar
+ * koyar mısınız?", "can you add extra cheddar on my acili?" are requests (EN-424).
+ */
+const INFO_QUESTION_RE = /\b(var mi|mi var|mu var|ne kadar|kac|kaca|how much|is there|are there|do you have|price|cost|ucret\w*|paid)\b|\bfiyat(?! ?art)\w*/;
+const REQUEST_RE = /\b(ekle\w*|koy\w*|add|put|yapar\w*|yapin|olsun|please|pls|lutfen|misiniz|musunuz|can you|could you|yes|evet)\b/;
 const ONE_OF_RE = /\b(one of|birine|birisine|bir tanesine|tanesine|birinde)\b/;
+
+function isInfoQuestion(raw: string): boolean {
+  const t = fold(raw);
+  if (INFO_QUESTION_RE.test(t)) return true;
+  // a bare question particle ("ekstra cheddarlı mı") without a request verb
+  return /\b(mi|mu)\b/.test(t) && !REQUEST_RE.test(t);
+}
 
 /**
  * An optional extra named for a cart line: "add extra cheddar on the acili",
@@ -287,9 +367,13 @@ const ONE_OF_RE = /\b(one of|birine|birisine|bir tanesine|tanesine|birinde)\b/;
  * the menu has no such option. Null when the line is unclear (several lines
  * could take it and none is named, or "one of" a multi-quantity line).
  */
-export function parseOptionalToggle(raw: string, lines: ToggleLine[]): OptionToggle | null {
+export function parseOptionalToggle(
+  raw: string,
+  lines: ToggleLine[],
+  opts: { allowSplit?: boolean } = {},
+): OptionToggle | null {
   if (!raw || lines.length === 0) return null;
-  if (QUESTION_RE.test(raw.toLocaleLowerCase('tr')) || QUESTION_RE.test(fold(raw))) return null;
+  if (isInfoQuestion(raw)) return null;
   let text = fold(raw);
   for (const [re, to] of EXTRA_ALIASES) text = text.replace(re, to);
   // "1 high five cheddar daha ekle", "bir de füme cheddar sandviç": a product order, not an extra
@@ -306,7 +390,22 @@ export function parseOptionalToggle(raw: string, lines: ToggleLine[]): OptionTog
       if (last.length >= 5 && fold(n).split(' ').length > 1) tails.set(last, [...(tails.get(last) ?? []), n]);
     }
     for (const [tail, ns] of tails) {
-      if (new Set(ns).size === 1 && words.includes(tail)) ms.push({ name: ns[0], start: words.indexOf(tail), end: words.indexOf(tail) + 1 });
+      // "cheddar yok", "cheddarsız", "cheddarı istemiyorum"
+      const at = words.findIndex((w) => w === tail || (w.startsWith(tail) && /^(siz|suz|i|u|yi|yu|a|e|ya|ye)$/.test(w.slice(tail.length))));
+      if (new Set(ns).size === 1 && at >= 0) ms.push({ name: ns[0], start: at, end: at + 1 });
+    }
+    // "yok fiyat artıyor ekstra olmasın": the first word, when exactly one
+    // option the cart lines HAVE starts with it (TR-412)
+    if (ms.length === 0) {
+      const held = [...new Set(lines.flatMap((l) => l.options.map((o) => o.optionName)))].filter((n) => optionNames.includes(n));
+      for (const w of words) {
+        if (w.length < 5) continue;
+        const hit = held.filter((n) => fold(n).split(' ')[0] === w && fold(n).split(' ').length > 1);
+        if (hit.length === 1) {
+          ms.push({ name: hit[0], start: words.indexOf(w), end: words.indexOf(w) + 1 });
+          break;
+        }
+      }
     }
   }
   const names = [...new Set(ms.map((m) => m.name))];
@@ -331,12 +430,29 @@ export function parseOptionalToggle(raw: string, lines: ToggleLine[]): OptionTog
     // "margherita" names both Margherita and Margherita Mantarlı: the full name wins
     const longest = new Set(mentioned(words, holders.map(({ l }) => l.name)).map((m) => m.name));
     const full = named.filter(({ l }) => longest.has(l.name));
-    const cands = full.length > 0 ? full : named;
+    let cands = full.length > 0 ? full : named;
+    if (cands.length === 0) {
+      // "extra cheddar on the cheddar one": a name word of the line outside the
+      // option's own words (EN-475)
+      const optSpan = new Set(ms.flatMap((m) => Array.from({ length: m.end - m.start }, (_x, k) => m.start + k)));
+      const rest = words.filter((_w, k) => !optSpan.has(k));
+      cands = holders.filter(({ l }) =>
+        fold(l.name)
+          .split(' ')
+          .some((nw) => nw.length >= 4 && rest.some((w) => w === nw || (w.startsWith(nw) && w.length - nw.length <= 3))),
+      );
+    }
     if (cands.length === 1) pick = cands[0];
   }
   if (!pick) return null;
-  if (pick.l.qty > 1 && ONE_OF_RE.test(text)) return null; // one of a 2x line: the NLU splits it
   const group = pick.l.optionalGroups.find((g) => g.options.some((o) => o.name === optName))!;
   const option = group.options.find((o) => o.name === optName)!;
-  return { lineIdx: pick.i, mode, groupName: group.name, option: { name: option.name, priceDelta: option.priceDelta } };
+  const out: OptionToggle = { lineIdx: pick.i, mode, groupName: group.name, option: { name: option.name, priceDelta: option.priceDelta } };
+  if (pick.l.qty > 1 && ONE_OF_RE.test(text)) {
+    // One unit of a 2x line ("meat fivelardan birine", "one of the misir sosis"):
+    // split deterministically — the NLU only lowered the qty (TR-370, EN-282).
+    if (!opts.allowSplit) return null;
+    out.split = true;
+  }
+  return out;
 }
