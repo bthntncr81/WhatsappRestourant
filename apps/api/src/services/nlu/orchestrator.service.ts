@@ -812,7 +812,7 @@ export class NluOrchestratorService {
           // Generic "I did not understand" placeholder. Flagged weak so the
           // flow layer can answer conversationally instead.
           result.clarificationQuestion =
-            'Siparisinizi tam anlayamadim. Lutfen ne istediginizi biraz daha aciklar misiniz?';
+            'Siparişinizi tam anlayamadım. Lütfen ne istediğinizi biraz daha açıklar mısınız?';
           result.weakClarification = true;
         }
       } else if (lowConfidenceItems.length > 0 && !extraction.clarificationQuestion) {
@@ -820,7 +820,7 @@ export class NluOrchestratorService {
         const itemNames = lowConfidenceItems
           .map((i) => candidates.find((c) => c.menuItemId === i.menuItemId)?.name || i.menuItemId)
           .join(', ');
-        result.clarificationQuestion = `${itemNames} icin emin olamadim. Tam olarak ne istediginizi belirtir misiniz?`;
+        result.clarificationQuestion = `${itemNames} için emin olamadım. Tam olarak ne istediğinizi belirtir mısınız?`;
       } else if (extraction.items.length > 0 && !isNoOpKeep) {
         // Check for missing required options before creating draft
         const missingOptions = this.findMissingRequiredOptions(extraction.items, optionGroups, candidates);
@@ -874,7 +874,7 @@ export class NluOrchestratorService {
         // the unchanged order and the flow re-sends the whole cart summary
         // instead of answering — the cart-summary noise from the transcripts.
         result.clarificationQuestion =
-          'Siparisinizi tam anlayamadim. Lutfen ne istediginizi biraz daha aciklar misiniz?';
+          'Siparişinizi tam anlayamadım. Lütfen ne istediğinizi biraz daha açıklar mısınız?';
         result.weakClarification = true;
       }
 
@@ -891,7 +891,7 @@ export class NluOrchestratorService {
       if (effectiveRequest && srApply.applied && result.draftOrderId) {
         result.specialRequestNote = effectiveRequest.note;
         if (result.confirmationMessage) {
-          const ack = 'Ozel isteginizi siparis notuna ekledim, mutfagimiz buna gore hazirlayacak.';
+          const ack = 'Özel isteğinizi sipariş notuna ekledim, mutfağımız buna göre hazırlayacak.';
           // WhatsApp interactive body limit is 1024 chars; when the ack does not
           // fit, the summary's "Not: Ozel istek: ..." line still shows it.
           if (ack.length + 2 + result.confirmationMessage.length <= 1024) {
@@ -917,7 +917,7 @@ export class NluOrchestratorService {
           };
           if (!result.pendingOptionSelection) {
             if (result.clarificationQuestion && !result.weakClarification) {
-              result.clarificationQuestion = `Ozel isteginizi (${specialRequest.note}) not alacagim. ${result.clarificationQuestion}`;
+              result.clarificationQuestion = `Özel isteğinizi (${specialRequest.note}) not alacağım. ${result.clarificationQuestion}`;
             } else if (q) {
               result.clarificationQuestion = q.text;
               // A concrete product question — the flow must send it, not route
@@ -939,7 +939,7 @@ export class NluOrchestratorService {
           }
         } else if (!result.pendingOptionSelection && !result.draftOrderId) {
           if (result.clarificationQuestion && !result.weakClarification) {
-            result.clarificationQuestion = `Ozel isteginizi (${pendingRequest.note}) not alacagim. ${result.clarificationQuestion}`;
+            result.clarificationQuestion = `Özel isteğinizi (${pendingRequest.note}) not alacağım. ${result.clarificationQuestion}`;
           } else if (classifyAddressText(userText).kind === 'none' && !isInformationalQuestion(userText)) {
             // Products named again → ask about those; nothing product-like → repeat our question.
             // Address / directions / a real question are left to the flow, which
@@ -1181,12 +1181,12 @@ export class NluOrchestratorService {
   ): string {
     const top = candidates.slice(0, 3);
     if (top.length === 0) {
-      return 'Menumuzden ne istediginizi tam anlayamadim. Hangi urunu denemek istersiniz?';
+      return 'Menümüzden ne istediğinizi tam anlayamadım. Hangi ürünü denemek istersiniz?';
     }
     const list = top
       .map((c) => `${c.name} (${(c.effectivePrice ?? c.basePrice).toFixed(2)} TL)`)
       .join(', ');
-    return `Size su lezzetleri onerebilirim: ${list}. Hangisini isterseniz yazmaniz yeterli.`;
+    return `Size şu lezzetleri önerebilirim: ${list}. Hangisini isterseniz yazmanız yeterli.`;
   }
 
   // ==================== SPECIAL REQUEST (restrictive order note) ====================
@@ -1290,7 +1290,7 @@ export class NluOrchestratorService {
           const c = candOf(x.i.menuItemId)!;
           return `${c.name} (${(c.effectivePrice ?? c.basePrice).toFixed(2)} TL)`;
         });
-        extraction.clarificationQuestion = `Menumuzde ${hit[0].dish} bulunmuyor. ${offer.join(', ')} ister misiniz?`;
+        extraction.clarificationQuestion = `Menümüzde ${hit[0].dish} bulunmuyor. ${offer.join(', ')} ister mısınız?`;
         logger.info({ dish: hit[0].dish }, 'Dish not on the menu — asked instead of adding a look-alike');
         return;
       }
@@ -1583,7 +1583,7 @@ export class NluOrchestratorService {
       const names = [...new Set(lines.map((i) => i.menuItemName))];
       if (names.length === 0) return null;
       return {
-        text: `Ozel isteginizi (${note}) hangi urune ekleyelim: ${names.join(', ')}?`,
+        text: `Özel isteğinizi (${note}) hangi ürüne ekleyelim: ${names.join(', ')}?`,
         names,
         ids: [...new Set(lines.map((i) => i.menuItemId))],
       };
@@ -1596,7 +1596,7 @@ export class NluOrchestratorService {
       .map((c) => `${c.name} (${(c.effectivePrice ?? c.basePrice).toFixed(2)} TL)`)
       .join(', ');
     return {
-      text: `Ozel isteginizi (${note}) siparis notuna ekleyecegim. Hangisini istersiniz: ${list}?`,
+      text: `Özel isteğinizi (${note}) sipariş notuna ekleyeceğim. Hangisini istersiniz: ${list}?`,
       names: picks.map((c) => c.name),
       ids: picks.map((c) => c.menuItemId),
     };

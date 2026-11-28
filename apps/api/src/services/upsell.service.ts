@@ -27,7 +27,7 @@ Kurallar:
 
 Ornekler:
 - "Sutlaci unuttun sanki :) sadece 8 TL!"
-- "Doner yanina bir ayran ne gider be! 5 TL"
+- "Doner yanına bir ayran ne gider be! 5 TL"
 - "Bu siparis tatlisiz olmaz, baklava ekleyelim mi? 12 TL"
 - "Ahmet bey, her zamanki ayraninizi da ekleyelim mi? 5 TL"`;
 
@@ -304,7 +304,7 @@ export class UpsellService {
     if (previousCount > 0) {
       return `${name}${suggestion.itemName}'i unuttun sanki :) sadece ${price}!`;
     }
-    return `${name}${currentItemNames[0]} yanina ${suggestion.itemName} ne gider be! ${price}`;
+    return `${name}${currentItemNames[0]} yanına ${suggestion.itemName} ne gider be! ${price}`;
   }
 
   /**

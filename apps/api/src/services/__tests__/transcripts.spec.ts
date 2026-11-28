@@ -34,7 +34,7 @@ import { intentAnalysisService } from '../nlu/intent-analysis.service';
 import { modelRouterService } from '../ai/model-router.service';
 import { claudeClientService } from '../ai/claude-client.service';
 import { trainingCaptureService } from '../ai/training-capture.service';
-import { TYPED_ADDRESS_NOTE } from '../message-templates';
+import { TYPED_ADDRESS_NOTE, TEMPLATES, LEGACY_TEXTS } from '../message-templates';
 import type { GeoCheckResult, MessageDto, WhatsAppWebhookPayload } from '@whatres/shared';
 
 const fake = prismaClient as unknown as FakePrisma;
@@ -178,7 +178,7 @@ function setupFlow(s: FlowSetup) {
           success: true,
           draftOrderId: order?.id,
           itemsExtracted: true,
-          confirmationMessage: 'Siparisiniz: ...',
+          confirmationMessage: 'Siparişiniz: ...',
         };
       })
   );
@@ -274,7 +274,7 @@ test('B: "Hayalim kent e gidecek" in LOCATION_REQUEST is taken as the written ad
     'staff flag must be the first note'
   );
   assert.ok(said(s.sent, /Teslimat adresiniz/), bodies(s.sent));
-  assert.ok(!said(s.sent, /Eklendi|Guncellendi/));
+  assert.ok(!said(s.sent, /Eklendi|Güncellendi/));
   assert.equal(s.conv.phase, 'ADDRESS_COLLECTION');
   assert.equal(s.conv.customerLat, null, 'stale pin coordinates are cleared');
 });
@@ -285,14 +285,14 @@ test('B: "Yanlış oldu" shows the cart and re-asks the location — no NLU, no 
   assert.equal(s.nluCalls.length, 0);
   assert.equal(s.order.items.length, 1);
   assert.equal(s.order.status, 'DRAFT');
-  assert.ok(said(s.sent, /Siparisinizde su an bunlar var/), bodies(s.sent));
+  assert.ok(said(s.sent, /Siparişinizde şu an bunlar var/), bodies(s.sent));
   assert.ok(s.sent.some((m) => m.method === 'sendLocationRequest'));
 });
 
 test('B: typed address confirmed → payment buttons, no save prompt (a written address has no coordinates)', async () => {
   const s = setupFlow({ phase: 'LOCATION_REQUEST' });
   await send('Hayalim kent e gidecek');
-  await tap('address_confirm', 'Evet, Dogru');
+  await tap('address_confirm', 'Evet, Doğru');
   assert.equal(s.conv.phase, 'PAYMENT_METHOD_SELECTION');
   assert.ok(
     s.sent.some((m) => m.buttons?.some((b) => b.id === 'pay_cash')),
@@ -309,7 +309,7 @@ test('B: first message with products AND "İban ve ödeyeceğim miktarı" gets t
       success: true,
       draftOrderId: 'o1',
       itemsExtracted: true,
-      confirmationMessage: "Siparisiniz:\n\n  1x 2'li Pizza Menü",
+      confirmationMessage: "Siparişiniz:\n\n  1x 2'li Pizza Menü",
     }),
   });
   const created = draftOrder();
@@ -317,10 +317,10 @@ test('B: first message with products AND "İban ve ödeyeceğim miktarı" gets t
     a?.where?.id === 'o1' || a?.where?.status === 'DRAFT' ? created : null;
   await send("2'li pizza menü istiyorum. İban ve ödeyeceğim miktarı yazar mısınız");
   assert.ok(
-    s.sent.some((m) => m.method === 'sendInteractiveButtons' && /Siparisiniz/.test(m.body))
+    s.sent.some((m) => m.method === 'sendInteractiveButtons' && /Siparişiniz/.test(m.body))
   );
-  assert.ok(said(s.sent, /Sepet tutariniz: 1060\.00 TL/), bodies(s.sent));
-  assert.ok(said(s.sent, /IBAN \/ havale \/ EFT ile odeme almiyoruz/));
+  assert.ok(said(s.sent, /Sepet tutarınız: 1060\.00 TL/), bodies(s.sent));
+  assert.ok(said(s.sent, /IBAN \/ havale \/ EFT ile ödeme almıyoruz/));
 });
 
 test('B: an explicit mid-flow addition still works and "geri al" restores the cart exactly', async () => {
@@ -344,18 +344,18 @@ test('B: an explicit mid-flow addition still works and "geri al" restores the ca
       success: true,
       draftOrderId: 'o1',
       itemsExtracted: true,
-      confirmationMessage: 'Siparisiniz: ...',
+      confirmationMessage: 'Siparişiniz: ...',
     };
   });
   await send('bir de kola ekle');
   assert.equal(s.order.items.length, 2);
-  assert.ok(said(s.sent, /Guncellendi/) && said(s.sent, /geri al/), bodies(s.sent));
+  assert.ok(said(s.sent, /Güncellendi/) && said(s.sent, /geri al/), bodies(s.sent));
 
   await send('Yanlış oldu');
   assert.equal(s.order.items.length, 1, bodies(s.sent));
   assert.equal(s.order.items[0].menuItemId, 'mi-2li');
   assert.equal(s.order.totalPrice, 1060);
-  assert.ok(said(s.sent, /son degisiklik geri alindi/));
+  assert.ok(said(s.sent, /son değişiklik geri alındı/));
   assert.equal(s.conv.phase, 'LOCATION_REQUEST');
 });
 
@@ -379,7 +379,7 @@ test('C: out-of-area pin offers Gel Al / another pin / written address in one me
     ['oos_pickup', 'oos_new_location', 'oos_type_address']
   );
   assert.match(msg!.body, /4\.2 km/);
-  assert.ok(!/iptal.*yazin\.?$/.test(msg!.body.split('\n')[0]));
+  assert.ok(!/iptal.*yaz[ıi]n\.?$/.test(msg!.body.split('\n')[0]));
   assert.equal(s.nluCalls.length, 0);
 });
 
@@ -393,7 +393,7 @@ test('C: "Size çok yakın nasıl yani" after an out-of-area pin gets an explana
   assert.equal(s.nluCalls.length, 0);
   assert.equal(s.order.items.length, 1);
   const msg = s.sent.find((m) => m.method === 'sendInteractiveButtons');
-  assert.ok(msg && /Haklisiniz/.test(msg.body), bodies(s.sent));
+  assert.ok(msg && /Haklısınız/.test(msg.body), bodies(s.sent));
   assert.ok(msg!.buttons!.some((b) => b.id === 'oos_pickup'));
   assert.ok(!said(s.sent, /kabul edemiyoruz/));
 });
@@ -434,7 +434,7 @@ test('ADDR: "konum atmak istemiyorum" asks for the written address and never can
   const s = setupFlow({ phase: 'LOCATION_REQUEST' });
   await send('konum atmak istemiyorum');
   assert.equal(s.order.status, 'DRAFT');
-  assert.ok(said(s.sent, /Acik adresinizi yazar misiniz/), bodies(s.sent));
+  assert.ok(said(s.sent, /Açık adresinizi yazar mısınız/), bodies(s.sent));
   assert.equal(s.nluCalls.length, 0);
 });
 
@@ -458,7 +458,7 @@ test('hazard: "kapıda kart geçer mi?" at the payment step is answered, not sub
   const cash = stub(orderPaymentService, 'recordCashPayment', async () => undefined);
   await send('kapıda kart geçer mi?');
   assert.equal(cash.length, 0);
-  assert.ok(said(s.sent, /kapida nakit veya kredi karti/), bodies(s.sent));
+  assert.ok(said(s.sent, /kapıda nakit veya kredi kartı/), bodies(s.sent));
   assert.equal(s.conv.phase, 'PAYMENT_METHOD_SELECTION');
 });
 
@@ -594,7 +594,7 @@ test('A: the special request is written onto the order — no PENDING_AGENT, no 
   assert.equal(flagged.length, 0);
   const created = writes('order', 'create')[0]?.args?.data;
   assert.equal(created?.items?.create?.[0]?.notes, 'Ozel istek: Sadece mozerella, sade');
-  assert.match(String(r.confirmationMessage), /^Ozel isteginizi siparis notuna ekledim/);
+  assert.match(String(r.confirmationMessage), /^Özel isteğinizi sipariş notuna ekledim/);
   assert.equal(r.specialRequestNote, 'Sadece mozerella, sade');
 });
 
@@ -606,7 +606,7 @@ test('A: when the product is ambiguous the bot asks Yarim/Tam, then "yarım" cre
   });
   const r1 = await nluOrchestratorService.processMessage('t1', 'c1', 'm1', A_TEXT);
   assert.equal(r1.weakClarification, false);
-  assert.match(String(r1.clarificationQuestion), /Ozel isteginizi \(Sadece mozerella, sade\)/);
+  assert.match(String(r1.clarificationQuestion), /Özel isteğinizi \(Sadece mozerella, sade\)/);
   assert.match(
     String(r1.clarificationQuestion),
     /İtaliano Yarım \(300\.00 TL\), İtaliano Tam \(500\.00 TL\)/
@@ -728,7 +728,7 @@ test('A: a fresh gate hold is resumed — the held order is replayed and the new
   assert.equal(s.conv.status, 'OPEN');
   assert.equal(s.nluCalls[0]?.[3], A_TEXT, 'the held message is replayed');
   assert.ok(said(s.sent, /Hangisini istersiniz/), bodies(s.sent));
-  assert.ok(said(s.sent, /Adresinizi teslimat adiminda alacagim/));
+  assert.ok(said(s.sent, /Adresinizi teslimat adımında alacağım/));
 });
 
 test('A: a stale gate hold (2 days) restarts cleanly instead of staying silent', async () => {
@@ -779,7 +779,7 @@ test('keep: PENDING_AGENT set by a person (last bot message is not the gate repl
     conv: { status: 'PENDING_AGENT' },
     messageFindFirst: (a: any) =>
       a?.where?.direction === 'OUT'
-        ? { createdAt: new Date(), text: 'Siparisiniz:\n\n1x Kola' }
+        ? { createdAt: new Date(), text: 'Siparişiniz:\n\n1x Kola' }
         : null,
   });
   await send('Tezel konaklarındayız');
@@ -835,7 +835,7 @@ test('keep: an in-area pin proceeds to the address step without the NLU', async 
     'LOCATION'
   );
   assert.equal(s.nluCalls.length, 0);
-  assert.ok(said(s.sent, /subemizden teslimat yapilacak/), bodies(s.sent));
+  assert.ok(said(s.sent, /şubemizden teslimat yapılacak/), bodies(s.sent));
   assert.equal(s.conv.phase, 'ADDRESS_COLLECTION');
 });
 
@@ -862,8 +862,13 @@ const IN_AREA: GeoCheckResult = {
 /** message.findFirst that knows what the bot already sent (ADDRESS_ASK_MARKER lookups). */
 function historyAware(ref: { sent: Sent[] }, extra?: (a: any) => unknown) {
   return (a: any) => {
-    const contains = a?.where?.text?.contains;
-    if (contains) return ref.sent.some((m) => m.body.includes(contains)) ? { id: 'out-1' } : null;
+    // The markers are searched under both spellings: `where.OR` is a list of `text.contains`.
+    const needles: string[] = a?.where?.OR
+      ? a.where.OR.map((c: any) => c?.text?.contains).filter(Boolean)
+      : a?.where?.text?.contains
+        ? [a.where.text.contains]
+        : [];
+    if (needles.length) return ref.sent.some((m) => needles.some((n) => m.body.includes(n))) ? { id: 'out-1' } : null;
     return extra ? extra(a) : null;
   };
 }
@@ -892,6 +897,52 @@ test('ADDR: a 2-word address is asked for detail once, the same reply again is a
   assert.equal(s.conv.phase, 'ADDRESS_COLLECTION');
 });
 
+/** message.findFirst over stored rows: understands `where.OR` of `text.contains` (history searches). */
+const storedRows = (rows: Array<{ text: string }>) => (a: any) => {
+  const needles: string[] = a?.where?.OR
+    ? a.where.OR.map((c: any) => c?.text?.contains).filter(Boolean)
+    : a?.where?.text?.contains
+      ? [a.where.text.contains]
+      : [];
+  if (!needles.length) return null;
+  return rows.find((r) => needles.some((n) => r.text.includes(n))) ? { id: 'out-1' } : null;
+};
+
+test('ADDR (28.11 spelling fix): a "type your address" row stored with the OLD ASCII spelling still counts as asked', async () => {
+  // The same two-word reply is asked for detail once when nothing was asked before ...
+  const none = setupFlow({ phase: 'LOCATION_REQUEST', messageFindFirst: storedRows([]) });
+  await send('Kepez merkez');
+  assert.ok(none.sent.some((m) => m.buttons?.some((b) => b.id === 'use_typed_address')), bodies(none.sent));
+  restores.splice(0).reverse().forEach((r) => r());
+  fake.__reset();
+  // ... and accepted at once when the bot already asked, whichever spelling the stored row has.
+  const oldRow = {
+    text:
+      'Tabii, konum paylasmadan da siparis verebilirsiniz. Acik adresinizi yazar misiniz? ' +
+      'Mahalle, sokak veya site adi, bina/kapi no ve kat/daire bilgisi kuryemizin sizi bulabilmesi icin yeterli.',
+  };
+  for (const row of [oldRow, { text: TEMPLATES.typedAddressPrompt }]) {
+    const s = setupFlow({ phase: 'LOCATION_REQUEST', messageFindFirst: storedRows([row]) });
+    await send('Kepez merkez');
+    assert.equal(s.order.deliveryAddress, 'Kepez merkez', row.text);
+    assert.equal(s.conv.phase, 'ADDRESS_COLLECTION', row.text);
+    restores.splice(0).reverse().forEach((r) => r());
+    fake.__reset();
+  }
+});
+
+test('store closed (28.11 spelling fix): the closed note is not repeated when the last row is the old or the new text', async () => {
+  for (const last of [LEGACY_TEXTS.storeClosed, TEMPLATES.storeClosed, null]) {
+    const s = setupFlow({ phase: 'IDLE', order: null, messageFindFirst: () => (last ? { text: last } : null) });
+    stub(storeService, 'areAllStoresClosed', async () => true);
+    await send('merhaba');
+    const closed = s.sent.filter((m) => m.body === TEMPLATES.storeClosed).length;
+    assert.equal(closed, last ? 0 : 1, `last row: ${last}`);
+    restores.splice(0).reverse().forEach((r) => r());
+    fake.__reset();
+  }
+});
+
 test('ADDR: "tamam yazıyorum" / "bir saniye" / a question are never stored as the address', async () => {
   const ref = { sent: [] as Sent[] };
   const s = setupFlow({ phase: 'LOCATION_REQUEST', messageFindFirst: historyAware(ref) });
@@ -917,7 +968,7 @@ test('cancel: everyday wording cancels in the post-confirm steps, never becomes 
   for (const [phase, text] of cases) {
     const s = setupFlow({ phase });
     await send(text);
-    assert.ok(said(s.sent, /Siparisiniz iptal edildi/), `${phase} "${text}": ${bodies(s.sent)}`);
+    assert.ok(said(s.sent, /Siparişiniz iptal edildi/), `${phase} "${text}": ${bodies(s.sent)}`);
     assert.equal(s.conv.phase, 'IDLE', `${phase} "${text}"`);
     assert.equal(s.order.deliveryAddress, null);
     restores.splice(0).reverse().forEach((r) => r());
@@ -980,7 +1031,7 @@ test('pin before Onayla: reused at the address step, never asked again', async (
       a?.where?.kind === 'LOCATION' ? { createdAt: new Date(Date.now() - 30 * 60 * 1000) } : null,
   });
   await tap('delivery_type_delivery', 'Paket Servis');
-  assert.ok(said(s.sent, /Daha once paylastiginiz konumu/), bodies(s.sent));
+  assert.ok(said(s.sent, /Daha önce paylaştığınız konumu/), bodies(s.sent));
   assert.ok(!s.sent.some((m) => m.method === 'sendLocationRequest'));
   assert.ok(said(s.sent, /Tezel konaklarındayız/));
   assert.equal(s.conv.phase, 'ADDRESS_COLLECTION');
@@ -1003,7 +1054,7 @@ test('pin before Onayla + "Bu adresle devam": the in-area pin is kept, no writte
 test('ORDER_REVIEW: a pin is acknowledged and the confirm buttons come back (no silence)', async () => {
   const s = setupFlow({ phase: 'ORDER_REVIEW' });
   await send('Location shared', { location: { latitude: 41.08, longitude: 31.12 } } as any, 'LOCATION');
-  assert.ok(said(s.sent, /Konumunuzu aldim/), bodies(s.sent));
+  assert.ok(said(s.sent, /Konumunuzu aldım/), bodies(s.sent));
   assert.ok(s.sent.some((m) => m.buttons?.some((b) => b.id === 'confirm_order')));
   assert.equal(s.conv.phase, 'ORDER_REVIEW');
 });
@@ -1040,7 +1091,7 @@ test('B: bundle with required options + IBAN question in the first message → l
     a?.where?.id === 'o1' || a?.where?.status === 'DRAFT' ? created : null;
   await send("2'li pizza menü istiyorum. İban ve ödeyeceğim miktarı yazar mısınız");
   assert.ok(s.sent.some((m) => m.method === 'sendListMessage'), bodies(s.sent));
-  assert.ok(said(s.sent, /IBAN \/ havale \/ EFT ile odeme almiyoruz/), bodies(s.sent));
+  assert.ok(said(s.sent, /IBAN \/ havale \/ EFT ile ödeme almıyoruz/), bodies(s.sent));
 });
 
 test('OPTION_SELECTION: a payment question is answered and the option list comes back', async () => {
@@ -1219,7 +1270,7 @@ test('LOCATION_REQUEST: "Açık adresim: Orhangazi Mah. Gül Sok. No 5" is taken
   await send('Açık adresim: Orhangazi Mah. Gül Sok. No 5');
   assert.equal(s.nluCalls.length, 0);
   assert.equal(s.order.deliveryAddress, 'Açık adresim: Orhangazi Mah. Gül Sok. No 5', bodies(s.sent));
-  assert.ok(!said(s.sent, /Acik adresinizi yazar misiniz/i), bodies(s.sent));
+  assert.ok(!said(s.sent, /Açık adresinizi yazar mısınız/i), bodies(s.sent));
 });
 
 test('LOCATION_REQUEST: "adres vereyim Gül sokak no 5" and "Konum yok adres: ..." are addresses', async () => {

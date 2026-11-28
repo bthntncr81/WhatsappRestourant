@@ -600,7 +600,7 @@ test('flow ORDER_REVIEW: "Tek  istiyorum" → the 2\'li is taken out, single piz
   const text = all(f.sent);
   assert.match(text, /sepetten çıkarıldı/);
   assert.match(text, /Anadolu 600 TL/);
-  assert.ok(!/Siparisiniz:|tekli pizza yok|seçiminiz/i.test(text), text);
+  assert.ok(!/Siparişiniz:|Siparisiniz:|tekli pizza yok|seçiminiz/i.test(text), text);
   assert.equal(f.sent.filter((m) => m.method === 'sendInteractiveButtons').length, 0);
   assert.equal(f.conv.phase, 'ORDER_COLLECTING');
 });

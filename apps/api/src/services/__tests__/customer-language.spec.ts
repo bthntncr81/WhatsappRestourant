@@ -126,8 +126,8 @@ test('buttons: titles by wording, ids unchanged, within WhatsApp limits', () => 
   assert.equal(titleToEnglish('Ekle 650 TL'), 'Add 650 TL');
   assert.equal(titleToEnglish('Pepperoni'), 'Pepperoni');
   for (const t of [
-    "Gel Al'a Gec", 'Baska Konum Gonder', 'Adresimi Yazayim', 'Bu adresle devam', 'Evet, ekle', 'Hayir, eklemeyin',
-    'Evet, Dogru', 'Hayir, Degistir', 'Evet, Kaydet', 'Nakit (kasada)', 'Kart (kasada)', 'Gel Al', 'Paket Servis',
+    "Gel Al'a Geç", 'Başka Konum Gönder', 'Adresimi Yazayım', 'Bu adresle devam', 'Evet, ekle', 'Hayır, eklemeyin',
+    'Evet, Doğru', 'Hayır, Değiştir', 'Evet, Kaydet', 'Nakit (kasada)', 'Kart (kasada)', 'Gel Al', 'Paket Servis',
   ]) {
     assert.ok(titleToEnglish(t).length <= 20, t);
     assert.notEqual(titleToEnglish(t), t, t);
@@ -174,7 +174,7 @@ test('send layer: English conversation gets English, DB keeps the Turkish text',
   await whatsappService.sendInteractiveButtons('t1', id, TEMPLATES.addressConfirmButtons.body, TEMPLATES.addressConfirmButtons.buttons);
   assert.equal(provider[0].body, 'Is this address correct?');
   assert.deepEqual(provider[0].buttons.map((b: any) => b.title), ['Yes, correct', 'No, change it']);
-  assert.equal(created[0].text, 'Bu adres dogru mu?');
+  assert.equal(created[0].text, 'Bu adres doğru mu?');
   assert.equal(created[0].payload.sentText, 'Is this address correct?');
 
   await whatsappService.sendListMessage('t1', id, optionSelectionPrompt('X', 1, 'İçecek'), 'Seçenekler', [
@@ -184,8 +184,8 @@ test('send layer: English conversation gets English, DB keeps the Turkish text',
   assert.equal(provider[1].sections[0].rows[0].title, 'Pepsi');
 
   // an agent's message is never rewritten
-  await whatsappService.sendText('t1', id, 'Siparisiniz:', 'user-1');
-  assert.equal(provider[2].text, 'Siparisiniz:');
+  await whatsappService.sendText('t1', id, 'Siparişiniz:', 'user-1');
+  assert.equal(provider[2].text, 'Siparişiniz:');
   await customerLanguageService.reset(id);
 });
 
@@ -196,7 +196,7 @@ test('send layer: Turkish conversation is byte-identical (no sentText)', async (
   const { created, provider } = sendStubs();
   await whatsappService.sendInteractiveButtons('t1', id, TEMPLATES.addressConfirmButtons.body, TEMPLATES.addressConfirmButtons.buttons);
   await whatsappService.sendText('t1', id, TEMPLATES.locationRequest);
-  assert.equal(provider[0].body, 'Bu adres dogru mu?');
+  assert.equal(provider[0].body, 'Bu adres doğru mu?');
   assert.deepEqual(provider[0].buttons, TEMPLATES.addressConfirmButtons.buttons);
   assert.equal(provider[1].text, TEMPLATES.locationRequest);
   assert.equal(created[0].payload.sentText, undefined);

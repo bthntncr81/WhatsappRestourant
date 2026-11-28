@@ -637,7 +637,7 @@ export class OrderService {
       const orderNumber = updated.orderNumber || 0;
       const isAddition = !!updated.parentOrderId;
       const message = opts.byCustomer
-        ? `*Siparisiniz iptal edildi.*\n\nSiparis No: #${orderNumber}\n\nYeni siparis icin istediginiz urunleri yazabilirsiniz.`
+        ? `*Siparişiniz iptal edildi.*\n\nSipariş No: #${orderNumber}\n\nYeni sipariş için istediğiniz ürünleri yazabilirsiniz.`
         : isAddition
           ? TEMPLATES.additionRejected(orderNumber, reason)
           : TEMPLATES.orderRejected(orderNumber, reason);
@@ -754,7 +754,7 @@ export class OrderService {
     // Staff must see special requests ("Ozel istek: ...") and delivery notes.
     const notesLine = order.notes ? `\nNot: ${order.notes}` : '';
     const verifyLine = typedAddress
-      ? '\n*DIKKAT: Konum paylasilmadi, yazili adres - teslimat bolgesini teyit edin.*'
+      ? '\n*DİKKAT: Konum paylaşılmadı, yazılı adres - teslimat bölgesini teyit edin.*'
       : '';
 
     // Text labels replace the emoji that used to carry the meaning here.

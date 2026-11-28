@@ -14,7 +14,19 @@ export const TYPED_ADDRESS_NOTE = 'Konum paylasilmadi - yazili adres - bolge kon
  * inactivity sub-state reset). Prisma `contains` is case-sensitive: keep the
  * exact lowercase spelling inside the templates.
  */
-export const ADDRESS_ASK_MARKER = 'kuryemizin sizi bulabilmesi icin';
+export const ADDRESS_ASK_MARKER = 'kuryemizin sizi bulabilmesi için';
+/** The same marker as stored before the 28.11.2026 spelling fix (rows in the history still carry it). */
+export const LEGACY_ADDRESS_ASK_MARKER = 'kuryemizin sizi bulabilmesi icin';
+
+/**
+ * Prisma `where` fragment that finds a stored message by ANY of the given
+ * spellings. Texts were sent without Turkish characters until 28.11.2026, so a
+ * history search for a fixed text must look for the new AND the old wording.
+ * Spread it into a `where` that has no `OR` of its own.
+ */
+export function textContainsAny(...markers: string[]): { OR: Array<{ text: { contains: string } }> } {
+  return { OR: markers.map((m) => ({ text: { contains: m } })) };
+}
 
 /**
  * Minutes between the inactivity warning and the automatic cancel. The worker
@@ -82,11 +94,11 @@ interface OrderSummaryItem {
 export const TEMPLATES = {
   // ==================== GREETING ====================
   greeting:
-    'Merhaba, hosgeldiniz. Bugun ne yemek istersiniz?',
+    'Merhaba, hoş geldiniz. Bugün ne yemek istersiniz?',
 
   // ==================== ORDER ====================
   orderSummary(items: OrderSummaryItem[], total: number, deliveryFee?: number, orderNotes?: string | null): string {
-    let msg = 'Siparisiniz:\n\n';
+    let msg = 'Siparişiniz:\n\n';
     items.forEach((i) => {
       let line = `  ${i.qty}x ${i.name}`;
       if (i.options && i.options.length > 0) {
@@ -104,7 +116,7 @@ export const TEMPLATES = {
     });
     msg += `\nAra Toplam: ${total.toFixed(2)} TL`;
     if (deliveryFee != null && deliveryFee > 0) {
-      msg += `\nTeslimat Ucreti: ${deliveryFee.toFixed(2)} TL`;
+      msg += `\nTeslimat Ücreti: ${deliveryFee.toFixed(2)} TL`;
       msg += `\nGenel Toplam: ${(total + deliveryFee).toFixed(2)} TL`;
     }
     if (orderNotes) {
@@ -116,11 +128,11 @@ export const TEMPLATES = {
   orderConfirmButtons: {
     buttons: [
       { id: 'confirm_order', title: 'Onayla' },
-      { id: 'cancel_order', title: 'Iptal' },
+      { id: 'cancel_order', title: 'İptal' },
     ],
   },
 
-  orderEmpty: 'Sepetiniz su an bos. Ne almak istersiniz?',
+  orderEmpty: 'Sepetiniz şu an boş. Ne almak istersiniz?',
 
   orderItemAdded(itemName: string, qty: number): string {
     return `${qty}x ${itemName} sepete eklendi.`;
@@ -128,7 +140,7 @@ export const TEMPLATES = {
 
   seamlessAdditionConfirmed(orderNumber: number, addedItems: string, additionTotal: number, newTotal: number): string {
     return (
-      `*${addedItems}* siparisinize (#${orderNumber}) eklendi!\n\n` +
+      `*${addedItems}* siparişinize (#${orderNumber}) eklendi!\n\n` +
       `Ek tutar: ${additionTotal.toFixed(2)} TL\n` +
       `Yeni toplam: ${newTotal.toFixed(2)} TL`
     );
@@ -136,9 +148,9 @@ export const TEMPLATES = {
 
   seamlessAdditionPaymentNeeded(orderNumber: number, addedItems: string, additionTotal: number, paymentUrl: string, newTotal: number): string {
     return (
-      `*${addedItems}* siparisinize (#${orderNumber}) eklendi!\n\n` +
+      `*${addedItems}* siparişinize (#${orderNumber}) eklendi!\n\n` +
       `Ek tutar: ${additionTotal.toFixed(2)} TL\n` +
-      `Ek odeme icin: ${paymentUrl}\n\n` +
+      `Ek ödeme için: ${paymentUrl}\n\n` +
       `Yeni toplam: ${newTotal.toFixed(2)} TL`
     );
   },
@@ -147,19 +159,19 @@ export const TEMPLATES = {
 
   paymentChangeLinkSent(orderNumber: number, total: number, url: string): string {
     return (
-      `Siparis #${orderNumber} icin online odeme linki:\n\n` +
+      `Sipariş #${orderNumber} için online ödeme linki:\n\n` +
       `${url}\n\n` +
       `Toplam: ${total.toFixed(2)} TL\n` +
-      `Link 30 dakika gecerlidir.\n` +
-      `Vazgecmek icin *"iptal"* yazabilirsiniz.`
+      `Link 30 dakika geçerlidir.\n` +
+      `Vazgeçmek için *"iptal"* yazabilirsiniz.`
     );
   },
 
   paymentChangeSuccess(orderNumber: number): string {
     return (
-      `*Online odemeniz basariyla alindi!*\n\n` +
-      `Siparis No: #${orderNumber}\n` +
-      `Odeme yontemi guncellendi: Online kredi karti`
+      `*Online ödemeniz başarıyla alındı!*\n\n` +
+      `Sipariş No: #${orderNumber}\n` +
+      `Ödeme yöntemi güncellendi: Online kredi kartı`
     );
   },
 
@@ -176,14 +188,14 @@ export const TEMPLATES = {
     'Uzun süredir yanıt alınamadığı için siparişiniz iptal edildi.\n\nYeni sipariş için istediğiniz ürünleri yazabilirsiniz.',
 
   inactivityResumed:
-    'Siparisiniz devam ediyor. Kaldiginiz yerden devam edebilirsiniz.',
+    'Siparişiniz devam ediyor. Kaldığınız yerden devam edebilirsiniz.',
 
   // ==================== LOCATION ====================
   // The pin is preferred but never mandatory: a customer who does not want to
   // share a location can always continue with a written address.
   locationRequest:
-    'Teslimat icin konumunuzu asagidaki butonla paylasin.\n' +
-    'Konum paylasmak istemezseniz acik adresinizi de yazabilirsiniz (mahalle, sokak veya site adi, bina/kapi no, kat/daire).',
+    'Teslimat için konumunuzu aşağıdaki butonla paylaşın.\n' +
+    'Konum paylaşmak istemezseniz açık adresinizi de yazabilirsiniz (mahalle, sokak veya site adı, bina/kapı no, kat/daire).',
 
   /**
    * Out-of-area pin. Built from structured fields (never from geo.service's
@@ -192,105 +204,105 @@ export const TEMPLATES = {
   locationOutOfService(o: { distanceKm: number | null; radiusKm: number | null; pickupDiscountPercent?: number | null }): string {
     const head =
       o.distanceKm != null && o.radiusKm != null
-        ? `Konumunuz subemize yaklasik *${o.distanceKm.toFixed(1)} km* uzaklikta, paket servis alanimiz *${o.radiusKm} km*.`
-        : 'Gonderdiginiz konum paket servis alanimizin disinda gorunuyor. Konum pini bazen yanlis yere dusebilir.';
+        ? `Konumunuz şubemize yaklaşık *${o.distanceKm.toFixed(1)} km* uzaklıkta, paket servis alanımız *${o.radiusKm} km*.`
+        : 'Gönderdiğiniz konum paket servis alanımızın dışında görünüyor. Konum pini bazen yanlış yere düşebilir.';
     return (
-      `${head}\n\nSiparisinizi kaybetmeyelim, sepetiniz aynen duruyor:\n` +
-      `- *Gel Al*: hazir olunca subemizden alirsiniz${o.pickupDiscountPercent ? ` (%${o.pickupDiscountPercent} indirimli)` : ''}\n` +
-      '- *Baska Konum*: konum yanlis dustuyse yenisini gonderin\n' +
-      '- *Adresimi Yazayim*: acik adresinizi yazin, ekibimiz teslimat bolgesini kontrol etsin\n\n' +
-      'Vazgecmek isterseniz *iptal* yazabilirsiniz.'
+      `${head}\n\nSiparişinizi kaybetmeyelim, sepetiniz aynen duruyor:\n` +
+      `- *Gel Al*: hazır olunca şubemizden alırsınız${o.pickupDiscountPercent ? ` (%${o.pickupDiscountPercent} indirimli)` : ''}\n` +
+      '- *Başka Konum*: konum yanlış düştüyse yenisini gönderin\n' +
+      '- *Adresimi Yazayım*: açık adresinizi yazın, ekibimiz teslimat bölgesini kontrol etsin\n\n' +
+      'Vazgeçmek isterseniz *iptal* yazabilirsiniz.'
     );
   },
 
   // Titles must stay <= 20 chars: the provider does not truncate and Meta
   // rejects the whole message (the customer would get nothing).
   locationOutOfServiceButtons: [
-    { id: 'oos_pickup', title: "Gel Al'a Gec" },
-    { id: 'oos_new_location', title: 'Baska Konum Gonder' },
-    { id: 'oos_type_address', title: 'Adresimi Yazayim' },
+    { id: 'oos_pickup', title: "Gel Al'a Geç" },
+    { id: 'oos_new_location', title: 'Başka Konum Gönder' },
+    { id: 'oos_type_address', title: 'Adresimi Yazayım' },
   ],
 
   /** Reply to "size cok yakin nasil yani" after an out-of-area pin. */
   outOfAreaComplaint(o: { distanceKm: number | null; radiusKm: number | null; storeName: string | null; storePhone: string | null }): string {
-    let msg = 'Haklisiniz olabilir, kusura bakmayin.';
+    let msg = 'Haklısınız olabilir, kusura bakmayın.';
     if (o.distanceKm != null) {
       msg +=
-        ` Paylastiginiz konum ${o.storeName ? `*${o.storeName}* subemize` : 'subemize'} ${o.distanceKm.toFixed(1)} km gorunuyor` +
-        (o.radiusKm ? `; paket servis alanimiz su an ${o.radiusKm} km.` : '.');
+        ` Paylaştığınız konum ${o.storeName ? `*${o.storeName}* şubemize` : 'şubemize'} ${o.distanceKm.toFixed(1)} km görünüyor` +
+        (o.radiusKm ? `; paket servis alanımız şu an ${o.radiusKm} km.` : '.');
     }
-    msg += '\nKonum pini bazen yanlis yere dusebiliyor. Acik adresinizi yazarsaniz ekibimiz kontrol etsin, ya da siparisinizi Gel Al olarak hazirlayalim.';
+    msg += '\nKonum pini bazen yanlış yere düşebiliyor. Açık adresinizi yazarsanız ekibimiz kontrol etsin, ya da siparişinizi Gel Al olarak hazırlayalım.';
     if (o.storePhone) {
-      msg += `\nDilerseniz bizi ${o.storePhone} numarasindan da arayabilirsiniz.`;
+      msg += `\nDilerseniz bizi ${o.storePhone} numarasından da arayabilirsiniz.`;
     }
     return msg;
   },
 
   locationConfirmed(storeName: string, deliveryFee: number, distance: number | null): string {
     return (
-      `*${storeName}* subemizden teslimat yapilacak.\n` +
+      `*${storeName}* şubemizden teslimat yapılacak.\n` +
       (distance != null && distance > 0 ? `Mesafe: ${distance.toFixed(1)} km\n` : '') +
-      `Teslimat ucreti: ${deliveryFee.toFixed(2)} TL`
+      `Teslimat ücreti: ${deliveryFee.toFixed(2)} TL`
     );
   },
 
   // ---- Written address (no pin) ----
   typedAddressPrompt:
-    'Tabii, konum paylasmadan da siparis verebilirsiniz. Acik adresinizi yazar misiniz? ' +
-    'Mahalle, sokak veya site adi, bina/kapi no ve kat/daire bilgisi kuryemizin sizi bulabilmesi icin yeterli.',
+    'Tabii, konum paylaşmadan da sipariş verebilirsiniz. Açık adresinizi yazar mısınız? ' +
+    'Mahalle, sokak veya site adı, bina/kapı no ve kat/daire bilgisi kuryemizin sizi bulabilmesi için yeterli.',
 
   typedAddressDetailAsk(partial: string): string {
     return (
-      `Adresinizi aldim: *${partial}*\n` +
-      'Acik adresinizi tamamlamak icin mahalle, sokak veya site adi, bina/kapi no ve kat/daire bilgisini de yazar misiniz? ' +
-      'Bu bilgi kuryemizin sizi bulabilmesi icin gerekli. Isterseniz konumunuzu paylasmaniz da yeterli.'
+      `Adresinizi aldım: *${partial}*\n` +
+      'Açık adresinizi tamamlamak için mahalle, sokak veya site adı, bina/kapı no ve kat/daire bilgisini de yazar mısınız? ' +
+      'Bu bilgi kuryemizin sizi bulabilmesi için gerekli. İsterseniz konumunuzu paylaşmanız da yeterli.'
     );
   },
 
   typedAddressAccepted(address: string, storeName: string | null, deliveryFee: number | null): string {
     return (
       `Teslimat adresiniz: *${address}*\n` +
-      'Konum paylasilmadigi icin adresiniz ekibimiz tarafindan kontrol edilecek.' +
-      (storeName ? `\n*${storeName}* subemizden teslimat yapilacak.` : '') +
+      'Konum paylaşılmadığı için adresiniz ekibimiz tarafından kontrol edilecek.' +
+      (storeName ? `\n*${storeName}* şubemizden teslimat yapılacak.` : '') +
       (deliveryFee != null && deliveryFee > 0
-        ? `\nTeslimat ucreti: ${deliveryFee.toFixed(2)} TL (adres kontrolunden sonra kesinlesir)`
+        ? `\nTeslimat ücreti: ${deliveryFee.toFixed(2)} TL (adres kontrolünden sonra kesinleşir)`
         : '') +
-      '\nBlok, daire veya tarif eklemek isterseniz simdi yazabilirsiniz.'
+      '\nBlok, daire veya tarif eklemek isterseniz şimdi yazabilirsiniz.'
     );
   },
 
   typedAddressContinueButtons: {
-    body: 'Konum paylasmadan devam etmek icin:',
+    body: 'Konum paylaşmadan devam etmek için:',
     buttons: [{ id: 'use_typed_address', title: 'Bu adresle devam' }],
   },
 
   locationRequestWithParked(address: string): string {
     return (
-      `Daha once yazdiginiz adres: *${address}*\n` +
-      'Konumunuzu paylasirsaniz bolge kontrolunu hemen yapariz. Konum paylasmadan bu adresle de devam edebilirsiniz.'
+      `Daha önce yazdığınız adres: *${address}*\n` +
+      'Konumunuzu paylaşırsanız bölge kontrolünü hemen yaparız. Konum paylaşmadan bu adresle de devam edebilirsiniz.'
     );
   },
 
   deliveryNoteSaved:
-    'Teslimat notunuzu aldim. Teslimat icin konumunuzu paylasabilir ya da acik adresinizi yazabilirsiniz.',
+    'Teslimat notunuzu aldım. Teslimat için konumunuzu paylaşabilir ya da açık adresinizi yazabilirsiniz.',
 
   /** A pin that arrived before the order was confirmed; it IS reused at the address step. */
   locationReceivedEarly:
-    'Konumunuzu aldim, siparisinizi onayladiktan sonra teslimat adiminda kullanacagim.',
+    'Konumunuzu aldım, siparişinizi onayladıktan sonra teslimat adımında kullanacağım.',
 
-  pinReused: 'Daha once paylastiginiz konumu teslimat icin kullaniyorum.',
+  pinReused: 'Daha önce paylaştığınız konumu teslimat için kullanıyorum.',
 
   // ---- A product named after the order was confirmed, without clear add wording ----
   midFlowAddAsk(itemName: string): string {
-    return `*${itemName}* siparisinize eklensin mi?`;
+    return `*${itemName}* siparişinize eklensin mi?`;
   },
 
   midFlowAddButtons: [
     { id: 'mid_add_yes', title: 'Evet, ekle' },
-    { id: 'mid_add_no', title: 'Hayir, eklemeyin' },
+    { id: 'mid_add_no', title: 'Hayır, eklemeyin' },
   ],
 
-  midFlowAddDeclined: 'Tamam, siparisinize bir sey eklemedim.',
+  midFlowAddDeclined: 'Tamam, siparişinize bir şey eklemedim.',
 
   // ---- Payment questions (answered in any phase) ----
   paymentInfo(o: {
@@ -304,63 +316,63 @@ export const TEMPLATES = {
   }): string {
     let msg =
       o.subtotal != null && o.subtotal > 0
-        ? `Sepet tutariniz: ${o.subtotal.toFixed(2)} TL`
-        : 'Sepetiniz su an bos.';
+        ? `Sepet tutarınız: ${o.subtotal.toFixed(2)} TL`
+        : 'Sepetiniz şu an boş.';
     if (!o.isPickup && o.deliveryFee != null && o.deliveryFee > 0) {
-      msg += `\nPaket servis teslimat ucreti: ${o.deliveryFee.toFixed(2)} TL${o.feeIsEstimate ? ' (adres kontrolunden sonra kesinlesir)' : ''}`;
+      msg += `\nPaket servis teslimat ücreti: ${o.deliveryFee.toFixed(2)} TL${o.feeIsEstimate ? ' (adres kontrolünden sonra kesinleşir)' : ''}`;
     }
     msg +=
-      `\n\nOdemeyi ${o.isPickup ? 'kasada' : 'kapida'} nakit veya kredi karti ile` +
-      (o.onlineEnabled ? ' ya da size gonderecegimiz online odeme linkiyle' : '') +
+      `\n\nÖdemeyi ${o.isPickup ? 'kasada' : 'kapıda'} nakit veya kredi kartı ile` +
+      (o.onlineEnabled ? ' ya da size göndereceğimiz online ödeme linkiyle' : '') +
       ' yapabilirsiniz.';
-    if (o.bankTransferAsked) msg += '\nIBAN / havale / EFT ile odeme almiyoruz.';
-    if (o.preConfirm) msg += '\nSiparisinizi onayladiginizda odeme yontemini birlikte secelim.';
+    if (o.bankTransferAsked) msg += '\nIBAN / havale / EFT ile ödeme almıyoruz.';
+    if (o.preConfirm) msg += '\nSiparişinizi onayladığınızda ödeme yöntemini birlikte seçelim.';
     return msg;
   },
 
   paymentInfoConfirmed(orderNumber: number, total: number, paymentMethod: string | null, bankTransferAsked: boolean): string {
     const label =
-      paymentMethod === 'CASH' ? 'Nakit' : paymentMethod === 'CREDIT_CARD' ? 'Kredi karti' : null;
+      paymentMethod === 'CASH' ? 'Nakit' : paymentMethod === 'CREDIT_CARD' ? 'Kredi kartı' : null;
     return (
-      `Siparis #${orderNumber} tutari: ${total.toFixed(2)} TL` +
-      (label ? `\nSectiginiz odeme: ${label}.` : '') +
-      (bankTransferAsked ? '\nIBAN / havale / EFT ile odeme almiyoruz.' : '')
+      `Sipariş #${orderNumber} tutarı: ${total.toFixed(2)} TL` +
+      (label ? `\nSeçtiğiniz ödeme: ${label}.` : '') +
+      (bankTransferAsked ? '\nIBAN / havale / EFT ile ödeme almıyoruz.' : '')
     );
   },
 
   // ---- Undo of a cart change made after the order was confirmed ----
-  midFlowUndoHint: 'Yanlis eklendiyse *geri al* yazmaniz yeterli.',
+  midFlowUndoHint: 'Yanlış eklendiyse *geri al* yazmanız yeterli.',
 
   midFlowUndoDone(cart: string, moreToUndo: boolean): string {
     return (
-      `Tamam, son degisiklik geri alindi.\n\nGuncel siparisiniz:\n\n${cart}` +
-      (moreToUndo ? '\n\nOndan onceki degisiklik de yanlissa tekrar *geri al* yazin.' : '') +
-      '\n\nYerine baska bir sey eklemek isterseniz yazabilirsiniz.'
+      `Tamam, son değişiklik geri alındı.\n\nGüncel siparişiniz:\n\n${cart}` +
+      (moreToUndo ? '\n\nOndan önceki değişiklik de yanlışsa tekrar *geri al* yazın.' : '') +
+      '\n\nYerine başka bir şey eklemek isterseniz yazabilirsiniz.'
     );
   },
 
   midFlowUndoNothing(cart: string): string {
     return (
-      `Siparisinizde su an bunlar var:\n\n${cart}\n\n` +
-      'Neyi degistirmek istersiniz? Cikarmak istediginiz urunun adini yazabilirsiniz (ornek: _kolayi cikar_).'
+      `Siparişinizde şu an bunlar var:\n\n${cart}\n\n` +
+      'Neyi değiştirmek istersiniz? Çıkarmak istediğiniz ürünün adını yazabilirsiniz (örnek: _kolayı çıkar_).'
     );
   },
 
   locationMinBasketNotMet(minBasket: number, currentTotal: number): string {
     return (
-      `Minimum sepet tutari ${minBasket.toFixed(2)} TL.\n` +
+      `Minimum sepet tutarı ${minBasket.toFixed(2)} TL.\n` +
       `Mevcut sepetiniz: ${currentTotal.toFixed(2)} TL\n\n` +
-      `Lutfen daha fazla urun ekleyin veya *"iptal"* yazin.`
+      `Lütfen daha fazla ürün ekleyin veya *"iptal"* yazın.`
     );
   },
 
   reminderSendLocation:
-    'Teslimat icin konum pininizi paylasabilir ya da acik adresinizi yazabilirsiniz (mahalle, sokak veya site adi, bina/kapi no, kat/daire).',
+    'Teslimat için konum pininizi paylaşabilir ya da açık adresinizi yazabilirsiniz (mahalle, sokak veya site adı, bina/kapı no, kat/daire).',
 
   // ==================== ADDRESS COLLECTION ====================
   addressRequest:
-    'Lutfen teslimat adresinizi yazin.\n' +
-    'Ornek: _Ataturk Mah. Cumhuriyet Cad. No:12 Daire:5_',
+    'Lütfen teslimat adresinizi yazın.\n' +
+    'Örnek: _Atatürk Mah. Cumhuriyet Cad. No:12 Daire:5_',
 
   addressConfirmation(address: string): string {
     return (
@@ -370,191 +382,191 @@ export const TEMPLATES = {
   },
 
   addressConfirmButtons: {
-    body: 'Bu adres dogru mu?',
+    body: 'Bu adres doğru mu?',
     buttons: [
-      { id: 'address_confirm', title: 'Evet, Dogru' },
-      { id: 'address_retry', title: 'Hayir, Degistir' },
+      { id: 'address_confirm', title: 'Evet, Doğru' },
+      { id: 'address_retry', title: 'Hayır, Değiştir' },
     ],
   },
 
   addressRetry:
-    'Lutfen teslimat adresinizi tekrar yazin.',
+    'Lütfen teslimat adresinizi tekrar yazın.',
 
   // ==================== PAYMENT ====================
   paymentMethodButtons: {
-    body: 'Odeme yontemini secin:',
+    body: 'Ödeme yöntemini seçin:',
     buttons: [
-      { id: 'pay_cash', title: 'Nakit (kapida)' },
-      { id: 'pay_card_door', title: 'Kart (kapida)' },
-      { id: 'pay_card_online', title: 'Online Kredi Karti' },
+      { id: 'pay_cash', title: 'Nakit (kapıda)' },
+      { id: 'pay_card_door', title: 'Kart (kapıda)' },
+      { id: 'pay_card_online', title: 'Online Kredi Kartı' },
     ],
   },
 
   paymentLinkSent(url: string): string {
     return (
-      `Kredi karti ile odeme icin asagidaki linke tiklayiniz:\n\n` +
+      `Kredi kartı ile ödeme için aşağıdaki linke tıklayınız:\n\n` +
       `${url}\n\n` +
-      `Link 30 dakika gecerlidir.\n` +
-      `Nakit odemeye gecmek icin *"nakit"* yazabilirsiniz.`
+      `Link 30 dakika geçerlidir.\n` +
+      `Nakit ödemeye geçmek için *"nakit"* yazabilirsiniz.`
     );
   },
 
   paymentSuccess(orderNumber: number): string {
     return (
-      `*Odemeniz basariyla alindi!*\n\n` +
-      `Siparis No: #${orderNumber}\n` +
-      `Restoran onayiniz bekleniyor...`
+      `*Ödemeniz başarıyla alındı!*\n\n` +
+      `Sipariş No: #${orderNumber}\n` +
+      `Restoran onayınız bekleniyor...`
     );
   },
 
   paymentFailed:
-    'Odeme basarisiz oldu.\nTekrar denemek icin *"kart"*, nakit odemek icin *"nakit"* yazin.',
+    'Ödeme başarısız oldu.\nTekrar denemek için *"kart"*, nakit ödemek için *"nakit"* yazın.',
 
   cashConfirmed(orderNumber: number): string {
     return (
-      `*Siparisiniz alindi!*\n\n` +
-      `Siparis No: #${orderNumber}\n` +
-      `Odeme: Kapida nakit\n` +
-      `Restoran onayiniz bekleniyor...`
+      `*Siparişiniz alındı!*\n\n` +
+      `Sipariş No: #${orderNumber}\n` +
+      `Ödeme: Kapıda nakit\n` +
+      `Restoran onayınız bekleniyor...`
     );
   },
 
   reminderPayment(url: string): string {
     return (
-      `Odeme bekleniyor.\n\n` +
-      `Odeme linkiniz: ${url}\n\n` +
-      `Nakit odemek icin *"nakit"* yazabilirsiniz.`
+      `Ödeme bekleniyor.\n\n` +
+      `Ödeme linkiniz: ${url}\n\n` +
+      `Nakit ödemek için *"nakit"* yazabilirsiniz.`
     );
   },
 
   /** The checkout link is older than 30 minutes; the payment buttons follow. */
-  paymentLinkExpired: 'Odeme linkinin suresi doldu. Lutfen odeme yontemini tekrar secin.',
+  paymentLinkExpired: 'Ödeme linkinin süresi doldu. Lütfen ödeme yöntemini tekrar seçin.',
 
   pendingConfirmation(orderNumber: number): string {
     return (
-      `Siparis No: #${orderNumber}\n` +
-      `Siparisiniz restoran tarafindan onay bekliyor.\n` +
-      `Onaylaninca size bildirim gonderecegiz.`
+      `Sipariş No: #${orderNumber}\n` +
+      `Siparişiniz restoran tarafından onay bekliyor.\n` +
+      `Onaylanınca size bildirim göndereceğiz.`
     );
   },
 
   restaurantApproved(orderNumber: number): string {
     return (
-      `*Siparisiniz onaylandi!*\n\n` +
-      `Siparis No: #${orderNumber}\n` +
-      `Siparisiniz hazirlaniyor!\n` +
-      `Tahmini hazirlık suresi: 25-30 dakika`
+      `*Siparişiniz onaylandı!*\n\n` +
+      `Sipariş No: #${orderNumber}\n` +
+      `Siparişiniz hazırlanıyor!\n` +
+      `Tahmini hazırlık süresi: 25-30 dakika`
     );
   },
 
   // ==================== ORDER STATUS UPDATES ====================
   orderPreparing(orderNumber: number): string {
     return (
-      `*Siparisiniz hazirlaniyor!*\n\n` +
-      `Siparis No: #${orderNumber}\n` +
-      `Tahmini sure: 25-30 dakika`
+      `*Siparişiniz hazırlanıyor!*\n\n` +
+      `Sipariş No: #${orderNumber}\n` +
+      `Tahmini süre: 25-30 dakika`
     );
   },
 
   orderReady(orderNumber: number): string {
     return (
-      `*Siparisiniz hazir!*\n\n` +
-      `Siparis No: #${orderNumber}\n` +
-      `Kurye yola cikmak uzere!`
+      `*Siparişiniz hazır!*\n\n` +
+      `Sipariş No: #${orderNumber}\n` +
+      `Kurye yola çıkmak üzere!`
     );
   },
 
   orderDelivered(orderNumber: number): string {
     return (
-      `*Siparisiniz teslim edildi!*\n\n` +
-      `Siparis No: #${orderNumber}\n` +
+      `*Siparişiniz teslim edildi!*\n\n` +
+      `Sipariş No: #${orderNumber}\n` +
       `Afiyet olsun!\n` +
-      `Tekrar siparis icin urun yazabilirsiniz.`
+      `Tekrar sipariş için ürün yazabilirsiniz.`
     );
   },
 
   orderCancelledNotification(orderNumber: number): string {
     return (
-      `*Siparisiniz iptal edildi.*\n\n` +
-      `Siparis No: #${orderNumber}\n` +
-      `Yeni siparis icin urun yazabilirsiniz.`
+      `*Siparişiniz iptal edildi.*\n\n` +
+      `Sipariş No: #${orderNumber}\n` +
+      `Yeni sipariş için ürün yazabilirsiniz.`
     );
   },
 
   // ==================== ORDER ADDITION ====================
   additionPrompt(orderNumber: number): string {
-    return `Mevcut siparisinia (#${orderNumber}) var. Ekleme mi yapmak istiyorsunuz, yoksa yeni siparis mi vermek istiyorsunuz?`;
+    return `Mevcut siparişiniz (#${orderNumber}) var. Ekleme mi yapmak istiyorsunuz, yoksa yeni sipariş mi vermek istiyorsunuz?`;
   },
 
   additionStarted(parentOrderNumber: number): string {
     return (
-      `Siparis #${parentOrderNumber}'e ekleme yapiyorsunuz.\n` +
-      `Eklemek istediginiz urunleri yazin.`
+      `Sipariş #${parentOrderNumber}'e ekleme yapıyorsunuz.\n` +
+      `Eklemek istediğiniz ürünleri yazın.`
     );
   },
 
-  newOrderPrompt: 'Yeni siparisiniz icin buyurun, ne alalim?',
+  newOrderPrompt: 'Yeni siparişiniz için buyurun, ne alalım?',
 
   additionNotAllowed(orderNumber: number): string {
     return (
-      `Siparis #${orderNumber} teslim edilmis veya iptal edilmis.\n` +
-      `Yeni siparis vermek icin urun adini yazin.`
+      `Sipariş #${orderNumber} teslim edilmiş veya iptal edilmiş.\n` +
+      `Yeni sipariş vermek için ürün adını yazın.`
     );
   },
 
   additionReadyFoodOnly(nonReadyItemNames: string): string {
     return (
-      `Siparisiniz hazir durumunda oldugu icin sadece hazir urunler eklenebilir.\n` +
-      `Su urunler eklenemez: *${nonReadyItemNames}*\n\n` +
-      `Lutfen sadece hazir urunler secin veya *"iptal"* yazin.`
+      `Siparişiniz hazır durumunda olduğu için sadece hazır ürünler eklenebilir.\n` +
+      `Şu ürünler eklenemez: *${nonReadyItemNames}*\n\n` +
+      `Lütfen sadece hazır ürünler seçin veya *"iptal"* yazın.`
     );
   },
 
   additionApproved(orderNumber: number): string {
     return (
-      `*Eklemeniz onaylandi!*\n\n` +
-      `Siparis #${orderNumber}\n` +
-      `Ek urunleriniz hazirlaniyor.`
+      `*Eklemeniz onaylandı!*\n\n` +
+      `Sipariş #${orderNumber}\n` +
+      `Ek ürünleriniz hazırlanıyor.`
     );
   },
 
   additionRejected(orderNumber: number, reason: string): string {
     return (
       `*Eklemeniz reddedildi.*\n\n` +
-      `Siparis #${orderNumber}\n` +
+      `Sipariş #${orderNumber}\n` +
       `Neden: *${reason}*\n\n` +
-      `Yeni siparis vermek icin urun adini yazabilirsiniz.`
+      `Yeni sipariş vermek için ürün adını yazabilirsiniz.`
     );
   },
 
   orderRejected(orderNumber: number, reason: string): string {
     return (
-      `*Siparisiniz reddedildi.*\n\n` +
-      `Siparis No: #${orderNumber}\n` +
+      `*Siparişiniz reddedildi.*\n\n` +
+      `Sipariş No: #${orderNumber}\n` +
       `Neden: *${reason}*\n\n` +
-      `Yeni siparis vermek icin urun adini yazabilirsiniz.`
+      `Yeni sipariş vermek için ürün adını yazabilirsiniz.`
     );
   },
 
   refundInitiated(orderNumber: number): string {
     return (
-      `Siparis #${orderNumber} icin odeme iadesi baslatildi.\n` +
-      `Iadeniz 3-5 is gunu icerisinde kartiniza yansiyacaktir.`
+      `Sipariş #${orderNumber} için ödeme iadesi başlatıldı.\n` +
+      `İadeniz 3-5 iş günü içerisinde kartınıza yansıyacaktır.`
     );
   },
 
   // ==================== SAVED ADDRESSES ====================
-  savedAddressListHeader: 'Kayitli adresleriniz:',
-  savedAddressListButton: 'Adres Sec',
+  savedAddressListHeader: 'Kayıtlı adresleriniz:',
+  savedAddressListButton: 'Adres Seç',
   newAddressRowTitle: 'Yeni Adres',
-  newAddressRowDescription: 'Konum paylasin veya adres yazin',
-  parkedAddressRowTitle: 'Yazdiginiz adres',
+  newAddressRowDescription: 'Konum paylaşın veya adres yazın',
+  parkedAddressRowTitle: 'Yazdığınız adres',
 
   askSaveAddressButtons: {
-    body: 'Bu adresi kaydetmek ister misiniz?',
+    body: 'Bu adresi kaydetmek ister mısınız?',
     buttons: [
       { id: 'save_address_yes', title: 'Evet, Kaydet' },
-      { id: 'save_address_no', title: 'Hayir' },
+      { id: 'save_address_no', title: 'Hayır' },
     ],
   },
 
@@ -562,8 +574,8 @@ export const TEMPLATES = {
     body: 'Bu adrese bir isim verin:',
     buttons: [
       { id: 'addr_name_ev', title: 'Ev' },
-      { id: 'addr_name_is', title: 'Is' },
-      { id: 'addr_name_diger', title: 'Diger' },
+      { id: 'addr_name_is', title: 'İş' },
+      { id: 'addr_name_diger', title: 'Diğer' },
     ],
   },
 
@@ -576,59 +588,59 @@ export const TEMPLATES = {
   // Only for a saved address that no longer exists; an out-of-area saved
   // address gets the out-of-area options instead.
   savedAddressInvalid:
-    'Sectiginiz kayitli adres bulunamadi.\nYeni konum paylasabilir ya da acik adresinizi yazabilirsiniz.',
+    'Seçtiğiniz kayıtlı adres bulunamadı.\nYeni konum paylaşabilir ya da açık adresinizi yazabilirsiniz.',
 
   savedAddressOutOfArea(name: string): string {
-    return `Kayitli adresiniz *${name}* su an teslimat alanimizin disinda gorunuyor.`;
+    return `Kayıtlı adresiniz *${name}* şu an teslimat alanımızın dışında görünüyor.`;
   },
 
   // ==================== STORE STATUS ====================
-  storeClosed: 'Suanda kapaliyiz. Acildigimizda tekrar siparis verebilirsiniz.',
+  storeClosed: 'Şu anda kapalıyız. Açıldığımızda tekrar sipariş verebilirsiniz.',
 
   // ==================== GENERAL ====================
-  orderCancelled: 'Siparisiniz iptal edildi.\nYeni siparis icin istediginiz urunleri yazabilirsiniz.',
+  orderCancelled: 'Siparişiniz iptal edildi.\nYeni sipariş için istediğiniz ürünleri yazabilirsiniz.',
 
   orderConfirmedNewOrder:
-    'Siparisiniz isleniyor. Baska bir istegininiz olursa buradayim.',
+    'Siparişiniz işleniyor. Başka bir isteğiniz olursa buradayım.',
 
   clarificationFallback:
-    'Bunu tam cikaramadim. Neyi merak ediyorsunuz ya da ne almak istersiniz?',
+    'Bunu tam çıkaramadım. Neyi merak ediyorsunuz ya da ne almak istersiniz?',
 
   agentHandoff:
-    'Sizi bir temsilciye yonlendiriyorum. Lutfen bekleyin...',
+    'Sizi bir temsilciye yönlendiriyorum. Lütfen bekleyin...',
 
   // ==================== MENU MEDIA ====================
-  menuMediaIntro: 'Menumuze goz atin:',
+  menuMediaIntro: 'Menümüze göz atın:',
 
-  menuMediaFooter: 'Begendiginiz bir sey var mi?',
+  menuMediaFooter: 'Beğendiğiniz bir şey var mi?',
 
   menuNotAvailable:
-    'Menu gorseli henuz yuklenmemis ama urunlerimizi size sayabilirim. Ne tur bir sey ariyorsunuz?',
+    'Menü görseli henüz yüklenmemiş ama ürünlerimizi size sayabilirim. Ne tür bir şey arıyorsunuz?',
 
   /** Sent instead of menuMediaFooter when a step question is still open; that question follows it. */
-  menuResumeBridge: 'Kaldigimiz yerden devam edelim 👇',
+  menuResumeBridge: 'Kaldığımız yerden devam edelim 👇',
 
   // ==================== UPSELL ====================
   upsellButtons(price: number): { buttons: Array<{ id: string; title: string }> } {
     return {
       buttons: [
         { id: 'upsell_accept', title: `Ekle ${price.toFixed(0)} TL` },
-        { id: 'upsell_reject', title: 'Hayir' },
+        { id: 'upsell_reject', title: 'Hayır' },
       ],
     };
   },
 
   /** The open upsell asked again (the original, possibly AI-written, text is not stored). */
   upsellReask(itemName: string, price: number): string {
-    return `Siparisinize *${itemName}* ekleyelim mi? (${price.toFixed(0)} TL)`;
+    return `Siparişinize *${itemName}* ekleyelim mi? (${price.toFixed(0)} TL)`;
   },
 
   // ==================== SATISFACTION SURVEY ====================
   surveyAsk(orderNumber: number): string {
     return (
-      `Siparis #${orderNumber} teslim edildi!\n\n` +
-      `Hizmetimizi nasil buldunuz?\n` +
-      `Lutfen 1-5 arasi puan verin:`
+      `Sipariş #${orderNumber} teslim edildi!\n\n` +
+      `Hizmetimizi nasıl buldunuz?\n` +
+      `Lütfen 1-5 arası puan verin:`
     );
   },
 
@@ -636,27 +648,27 @@ export const TEMPLATES = {
     // Titles are plain text (no star emoji). The rating is carried by the id,
     // so the handler is unaffected.
     buttons: [
-      { id: 'survey_5', title: '5 - Cok iyi' },
+      { id: 'survey_5', title: '5 - Çok iyi' },
       { id: 'survey_3', title: '3 - Orta' },
-      { id: 'survey_1', title: '1 - Kotu' },
+      { id: 'survey_1', title: '1 - Kötü' },
     ],
   },
 
   surveyAskComment:
-    'Geri bildiriminiz icin tesekkurler. Bizi daha iyi yapabilmemiz icin neler yasadiginizi kisa bir mesajla yazar misiniz?',
+    'Geri bildiriminiz için teşekkürler. Bizi daha iyi yapabilmemiz için neler yaşadığınızı kısa bir mesajla yazar mısınız?',
 
   surveyThanksGood:
-    'Cok tesekkur ederiz! Sizi memnun ettigimize sevindik. Yine bekleriz!',
+    'Çok teşekkür ederiz! Sizi memnun ettiğimize sevindik. Yine bekleriz!',
 
   surveyThanksBad:
-    'Geri bildiriminiz icin tesekkurler. Sorunuzu en kisa surede degerlendirecegiz. Ozur dileriz!',
+    'Geri bildiriminiz için teşekkürler. Sorunuzu en kısa sürede değerlendireceğiz. Özür dileriz!',
 
   surveyThanksNeutral:
-    'Puan icin tesekkurler! Daha iyisini yapmak icin calisacagiz.',
+    'Puan için teşekkürler! Daha iyisini yapmak için çalışacağız.',
 
   // ==================== REORDER / FAVORITES ====================
   favoritesListHeader(count: number): string {
-    return `En cok siparis verdiginiz ${count} urun`;
+    return `En çok sipariş verdiğiniz ${count} ürün`;
   },
 
   favoritesListButton: 'Favorilerim',
@@ -664,24 +676,63 @@ export const TEMPLATES = {
   favoritesListHeaderText: 'Favorileriniz',
 
   noFavoritesYet:
-    'Henuz siparis gecmisiniz yok. Siparis verdikten sonra favorileriniz burada gorunecek!',
+    'Henüz sipariş geçmişiniz yok. Sipariş verdikten sonra favorileriniz burada görünecek!',
 
   // ==================== BROADCAST / CAMPAIGN ====================
   broadcastOptInAsk:
-    'Kampanyalarimizdan ve size ozel firsatlardan haberdar olmak ister misiniz?',
+    'Kampanyalarımızdan ve size özel fırsatlardan haberdar olmak ister mısınız?',
 
   broadcastOptInButtons: {
     buttons: [
       { id: 'broadcast_yes', title: 'Evet, istiyorum' },
-      { id: 'broadcast_no', title: 'Hayir' },
+      { id: 'broadcast_no', title: 'Hayır' },
     ],
   },
 
   broadcastOptInConfirmed:
-    'Harika! Size ozel kampanyalar ve firsatlar hakkinda bildirim gonderecegiz. ' +
-    'Istediginiz zaman "kampanya istemiyorum" yazarak iptal edebilirsiniz.',
+    'Harika! Size özel kampanyalar ve fırsatlar hakkında bildirim göndereceğiz. ' +
+    'İstediğiniz zaman "kampanya istemiyorum" yazarak iptal edebilirsiniz.',
 
   broadcastOptOutConfirmed:
-    'Tamam, kampanya bildirimleri kapatildi. ' +
-    'Istediginiz zaman "kampanya" yazarak tekrar acabilirsiniz.',
+    'Tamam, kampanya bildirimleri kapatıldı. ' +
+    'İstediğiniz zaman "kampanya" yazarak tekrar açabilirsiniz.',
 };
+
+/**
+ * Wordings that were stored in the message history BEFORE the 28.11.2026
+ * spelling fix (Turkish characters). The flow compares stored rows with
+ * TEMPLATES text (store-closed repeat guard, "last question" filter), so each
+ * comparison must accept the old row as well as the new one.
+ */
+export const LEGACY_TEXTS = {
+  storeClosed: 'Suanda kapaliyiz. Acildigimizda tekrar siparis verebilirsiniz.',
+  menuMediaIntro: 'Menumuze goz atin:',
+  menuMediaFooter: 'Begendiginiz bir sey var mi?',
+  menuNotAvailable:
+    'Menu gorseli henuz yuklenmemis ama urunlerimizi size sayabilirim. Ne tur bir sey ariyorsunuz?',
+  menuResumeBridge: 'Kaldigimiz yerden devam edelim 👇',
+  inactivityResumed: 'Siparisiniz devam ediyor. Kaldiginiz yerden devam edebilirsiniz.',
+};
+
+/** Old order-status notices (same shape as the TEMPLATES functions, old spelling). */
+export const LEGACY_ORDER_NOTICE_TEMPLATES: Array<(orderNumber: number) => string> = [
+  (n) =>
+    `Siparis No: #${n}\n` +
+    `Siparisiniz restoran tarafindan onay bekliyor.\n` +
+    `Onaylaninca size bildirim gonderecegiz.`,
+  (n) =>
+    `*Siparisiniz onaylandi!*\n\n` +
+    `Siparis No: #${n}\n` +
+    `Siparisiniz hazirlaniyor!\n` +
+    `Tahmini hazirlık suresi: 25-30 dakika`,
+  (n) => `*Eklemeniz onaylandi!*\n\n` + `Siparis #${n}\n` + `Ek urunleriniz hazirlaniyor.`,
+  (n) => `*Siparisiniz hazirlaniyor!*\n\n` + `Siparis No: #${n}\n` + `Tahmini sure: 25-30 dakika`,
+  (n) => `*Siparisiniz hazir!*\n\n` + `Siparis No: #${n}\n` + `Kurye yola cikmak uzere!`,
+  (n) =>
+    `*Siparisiniz teslim edildi!*\n\n` +
+    `Siparis No: #${n}\n` +
+    `Afiyet olsun!\n` +
+    `Tekrar siparis icin urun yazabilirsiniz.`,
+  (n) =>
+    `*Siparisiniz iptal edildi.*\n\n` + `Siparis No: #${n}\n` + `Yeni siparis icin urun yazabilirsiniz.`,
+];

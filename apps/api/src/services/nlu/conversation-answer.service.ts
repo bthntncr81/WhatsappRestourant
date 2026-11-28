@@ -29,21 +29,28 @@ const logger = createLogger();
  */
 
 /** Off-topic redirect texts. The first one carries a stable marker phrase
- *  ("siparis asistaniyim") that the flow layer counts in the message history
- *  to know a redirect was already spent in this conversation. */
+ *  ("sipariş asistanıyım") that the flow layer counts in the message history
+ *  to know a redirect was already spent in this conversation. History rows
+ *  written before 28.11.2026 carry the ASCII spelling: search BOTH markers
+ *  (see the LEGACY_ constants). */
 export const OFF_TOPIC_FIRST =
-  'Ben restoranin siparis asistaniyim, o konuda yardimci olamiyorum. Menumuz, urunlerimiz veya siparisiniz hakkinda her seyi sorabilirsiniz.';
-export const OFF_TOPIC_FIRST_MARKER = 'siparis asistaniyim';
+  'Ben restoranın sipariş asistanıyım, o konuda yardımcı olamıyorum. Menümüz, ürünlerimiz veya siparişiniz hakkında her şeyi sorabilirsiniz.';
+export const OFF_TOPIC_FIRST_MARKER = 'sipariş asistanıyım';
+export const LEGACY_OFF_TOPIC_FIRST_MARKER = 'siparis asistaniyim';
 export const OFF_TOPIC_FINAL =
-  'Bu konuda size yardimci olamiyorum. Siparisiniz icin buradayim.';
-export const OFF_TOPIC_FINAL_MARKER = 'Siparisiniz icin buradayim';
+  'Bu konuda size yardımcı olamıyorum. Siparişiniz için buradayım.';
+export const OFF_TOPIC_FINAL_MARKER = 'Siparişiniz için buradayım';
+export const LEGACY_OFF_TOPIC_FINAL_MARKER = 'Siparisiniz icin buradayim';
 
 /**
  * Marker inside TEMPLATES.greeting — used to enforce "greeting at most once".
  * MUST match the template's exact casing: Prisma `contains` is case-sensitive
- * on PostgreSQL, so 'Hosgeldiniz' would never match 'hosgeldiniz'.
+ * on PostgreSQL. The marker is the whole opening sentence so that an AI reply
+ * that merely says "hoş geldiniz" is not mistaken for the greeting template.
+ * Rows sent before 28.11.2026 say 'hosgeldiniz' (LEGACY_GREETING_MARKER).
  */
-export const GREETING_MARKER = 'hosgeldiniz';
+export const GREETING_MARKER = 'hoş geldiniz. Bugün ne yemek istersiniz';
+export const LEGACY_GREETING_MARKER = 'hosgeldiniz';
 
 export type ConversationAnswerKind = 'answer' | 'redirect' | 'closed';
 
