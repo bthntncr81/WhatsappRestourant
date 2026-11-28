@@ -477,6 +477,42 @@ test('UPSELL_OFFERED: "tamam menüyü göster" adds NOTHING — menu, then the o
   assert.ok(!said(s.sent, /sepete eklendi/));
 });
 
+const UPSELL_CONV = {
+  flowSubState: 'UPSELL_OFFERED',
+  flowMetadata: JSON.stringify({ upsellItemId: 'mi-kola', upsellItemName: 'Kola', upsellPrice: 50, upsellSource: 'rule' }),
+};
+
+test('UPSELL_OFFERED: "hayır" declines and the delivery type is asked next (Gel Al / Paket Servis)', async () => {
+  const s = setupFlow({ phase: 'ORDER_REVIEW', conv: { ...UPSELL_CONV } });
+  await send('hayır teşekkürler');
+  assert.equal(s.upsellEvents.length, 1);
+  assert.ok(s.sent.some(hasButton('delivery_type_pickup')), bodies(s.sent));
+  assert.equal(s.conv.phase, 'DELIVERY_TYPE_SELECTION');
+});
+
+test('UPSELL_OFFERED: English "no thanks" declines', async () => {
+  const s = setupFlow({ phase: 'ORDER_REVIEW', conv: { ...UPSELL_CONV } });
+  await send('no thanks');
+  assert.ok(!said(s.sent, /butonlardan/), bodies(s.sent));
+  assert.ok(!said(s.sent, /sepete eklendi/));
+  assert.equal(s.upsellEvents.length, 1);
+});
+
+test('UPSELL_OFFERED: English "yes add it" accepts', async () => {
+  const s = setupFlow({ phase: 'ORDER_REVIEW', conv: { ...UPSELL_CONV } });
+  await send('yes add it');
+  assert.ok(said(s.sent, /Kola sepete eklendi/), bodies(s.sent));
+});
+
+test('UPSELL_OFFERED: an answer that is neither yes nor no never locks the order — "pick up" goes on to Gel Al', async () => {
+  const s = setupFlow({ phase: 'ORDER_REVIEW', conv: { ...UPSELL_CONV } });
+  await send('pick up');
+  assert.ok(!said(s.sent, /butonlardan/), bodies(s.sent));
+  assert.ok(!said(s.sent, /sepete eklendi/));
+  assert.equal(s.conv.flowSubState, null);
+  assert.notEqual(s.conv.phase, 'ORDER_REVIEW');
+});
+
 test('DELIVERY_TYPE_SELECTION: menu, then Gel Al / Paket Servis again; no delivery type set', async () => {
   const s = setupFlow({ phase: 'DELIVERY_TYPE_SELECTION', order: draftOrder({ deliveryType: null }) });
   await send('menüyü görebilir miyim');

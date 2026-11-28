@@ -344,7 +344,7 @@ export class ConversationFlowService {
       }
 
       // Global reset command - works in any phase
-      const RESET_KEYWORDS = ['sifirla', 'sıfırla', 'reset', 'bastan', 'baştan'];
+      const RESET_KEYWORDS = ['sifirla', 'sıfırla', 'reset', 'bastan', 'baştan', 'start over', 'start again', 'from scratch'];
       const normalizedText = normalizeTr(ctx.message.text || '');
       if (currentPhase !== 'IDLE' && RESET_KEYWORDS.some(k => normalizedText.includes(k))) {
         logger.info({ tenantId, conversationId, phase: currentPhase }, 'User requested conversation reset');
@@ -1622,12 +1622,12 @@ export class ConversationFlowService {
     const raw = ctx.message.text || '';
     const rejected = buttonId
       ? buttonId === 'upsell_reject'
-      : this.matchesKeyword(text, ['hayir', 'istemiyorum', 'yok', 'gecen', 'kalsin']) ||
+      : this.matchesKeyword(text, ['hayir', 'istemiyorum', 'yok', 'gecen', 'kalsin', 'skip', 'no thanks', 'not now', 'pass']) ||
         hasNegation(raw) ||
         hasNegatedAddVerb(raw);
     const accepted = buttonId
       ? buttonId === 'upsell_accept'
-      : !rejected && this.matchesKeyword(text, ['ekle', 'evet', 'tamam', 'olsun']);
+      : !rejected && this.matchesKeyword(text, ['ekle', 'evet', 'tamam', 'olsun', 'yes', 'add', 'sure', 'okay', 'ok', 'yep', 'yeah']);
 
     if (accepted && upsellMeta.upsellItemId) {
       // Add upsell item to order
@@ -1670,18 +1670,40 @@ export class ConversationFlowService {
         );
       }
     } else {
-      // Unrecognized response — remind
-      await this.sendText(ctx, 'Lutfen butonlardan birini secin.');
-      return 'ORDER_REVIEW';
+      // Neither yes nor no ("cash", "pick up", a pin, "yes confirm" again): the
+      // offer is simply not taken and the message goes on to the next step.
+      // It used to answer "Lutfen butonlardan birini secin." to EVERY message,
+      // so the order never moved again (28.11 copy-env run).
+      const order = await this.getActiveOrder(ctx);
+      if (order && upsellMeta.upsellItemId) {
+        await upsellService.logEvent(
+          tenantId, conversationId, order.id,
+          upsellMeta.upsellItemId, upsellMeta.upsellItemName,
+          false, upsellMeta.upsellSource || 'rule',
+        );
+      }
+      await prisma.conversation.update({
+        where: { id: conversationId },
+        data: { flowSubState: null, flowMetadata: null },
+      });
+      ctx.conversation.flowSubState = null;
+      const choice = textAfterNegation(raw) ?? text;
+      if (ctx.message.kind === 'TEXT' && (this.isPickupIntent(choice) || this.isDeliveryIntent(choice))) {
+        return this.handleDeliveryTypeSelection(ctx);
+      }
+      return this.proceedToDeliveryTypeSelection(ctx);
     }
 
-    // Clear sub-state and proceed to address/location
+    // Clear sub-state and continue with the delivery type (Gel Al / Paket Servis).
+    // It went straight to the address step, so a pickup customer who saw an
+    // offer was never asked and got the delivery address question.
     await prisma.conversation.update({
       where: { id: conversationId },
       data: { flowSubState: null, flowMetadata: null },
     });
+    ctx.conversation.flowSubState = null;
 
-    return this.proceedToAddressFlow(ctx);
+    return this.proceedToDeliveryTypeSelection(ctx);
   }
 
   /**
