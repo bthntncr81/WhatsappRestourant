@@ -75,6 +75,7 @@ import { customerLanguageService } from './customer-language.service';
 import { whatsappConfigService } from './whatsapp-config.service';
 import { whatsappProviderService } from './whatsapp-provider.service';
 import { parseConfiguredOptionSwap, type SwapLine } from './nlu/option-swap';
+import { findPackSwitch } from './nlu/pack-switch';
 import { parseOptionPicks, parseOptionEdit, isSameAgainAnswer, isQuestionNotPick, isYouChooseAnswer } from './nlu/option-answer';
 import { haikuGatewayService } from './ai/haiku-gateway.service';
 import {
@@ -965,14 +966,22 @@ export class ConversationFlowService {
             let takeBacks: string[] = [];
             // A question about an option ("arabiatta çok acı mıdır") is answered,
             // never stored as a pick (it used to fill the step with Arabiatta).
-            const typedQuestion = !listReplyTitle && message.kind === 'TEXT' && !exact && isQuestionNotPick(selectedOption);
+            const openOptions = allOptions.map(({ og, o }) => ({ name: o.name, group: og.group.name }));
+            const typedQuestion =
+              !listReplyTitle && message.kind === 'TEXT' && !exact && isQuestionNotPick(selectedOption, { options: openOptions });
             if (picks.length === 0 && !listReplyTitle && message.kind === 'TEXT' && !typedQuestion) {
-              const edit = parseOptionEdit(selectedOption, allOptions.map(({ o }) => ({ name: o.name })));
+              // With the stored picks, "oh wait, change that to hifaii" drops the
+              // last pick of that group instead of filling the next slot.
+              const edit = parseOptionEdit(
+                selectedOption,
+                openOptions,
+                currentOptions.map((co: any) => ({ name: co.optionName, group: co.groupName })),
+              );
               picks = edit.add;
               takeBacks = edit.remove;
             }
             // "aynısından olsun" / "the same": the last pick of the open group again
-            if (picks.length === 0 && !listReplyTitle && message.kind === 'TEXT' && isSameAgainAnswer(selectedOption)) {
+            if (picks.length === 0 && !listReplyTitle && message.kind === 'TEXT' && !typedQuestion && isSameAgainAnswer(selectedOption)) {
               const openGroup = menuItem.optionGroups.find(
                 (og) =>
                   og.group.required &&
@@ -1092,6 +1101,13 @@ export class ConversationFlowService {
             }
           }
         }
+      }
+
+      // "3lü olsun", "with drinks", "tam sandviçe çevirin": another pack of the
+      // same family. The line becomes that pack, the choices that fit are kept.
+      if (message.kind === 'TEXT' && !listReplyTitle && message.text && orderId) {
+        const switched = await this.tryPackSwitchDuringOptions(ctx, orderId, message.text);
+        if (switched) return switched;
       }
 
       // "tek istiyorum" / "gurme pizza" while the 2'li options are open: the
@@ -1747,9 +1763,15 @@ export class ConversationFlowService {
     // "yes confirm" / "evet onaylıyorum" answers the ORDER, not the offer:
     // it added the offered item (28.11 copy-env run). Only a plain yes / add.
     const confirmsOrder = this.matchesKeyword(text, ['confirm', 'onay']);
+    // "PAKET OLSUN" / "Paket servis olsun lütfen" answers the delivery question
+    // that comes next, not the offer: 'olsun' added the offered item (28.11
+    // copy-env: TR-020, TR-306). Only an explicit add / yes word accepts then.
+    const afterNo = textAfterNegation(raw) ?? text;
+    const isStepAnswer = ctx.message.kind === 'TEXT' && (this.isPickupIntent(afterNo) || this.isDeliveryIntent(afterNo));
+    const explicitYes = this.matchesKeyword(text, ['ekle', 'evet']) || foldedWords(text).some((w) => ['add', 'yes', 'yep', 'yeah'].includes(w));
     const accepted = buttonId
       ? buttonId === 'upsell_accept'
-      : !rejected &&
+      : !rejected && (!isStepAnswer || explicitYes) &&
         (this.matchesKeyword(text, ['ekle']) || foldedWords(text).includes('add') ||
           (!confirmsOrder &&
             (this.matchesKeyword(text, ['evet', 'tamam', 'olsun']) ||
@@ -4655,6 +4677,74 @@ export class ConversationFlowService {
       }
       return null;
     } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Pack change while its choices are asked (see nlu/pack-switch). Returns the
+   * next phase when the line was switched, else null.
+   */
+  private async tryPackSwitchDuringOptions(ctx: FlowContext, orderId: string, raw: string): Promise<ConversationPhase | null> {
+    try {
+      const folded = foldTr(raw);
+      if (textHasQuestionSignal(raw) && !/\b(change|switch|degistir\w*|gecelim|gecebilir\w*|make it|cevir\w*)\b/.test(folded)) return null;
+      const target = await this.findLineNeedingOptions(orderId);
+      const line =
+        target?.orderItem ?? (await prisma.orderItem.findFirst({ where: { orderId }, orderBy: { createdAt: 'desc' } }));
+      if (!line) return null;
+      const current = await prisma.menuItem.findUnique({ where: { id: line.menuItemId } });
+      if (!current) return null;
+      const packs = await prisma.menuItem.findMany({
+        where: { tenantId: ctx.tenantId, versionId: (current as any).versionId, isActive: true },
+        select: { id: true, name: true, basePrice: true },
+      });
+      const next = findPackSwitch(raw, line.menuItemName, packs as Array<{ id: string; name: string; basePrice: any }>);
+      if (!next) return null;
+      const nextItem = await prisma.menuItem.findUnique({
+        where: { id: next.id },
+        include: { optionGroups: { include: { group: { include: { options: true } } } } },
+      });
+      if (!nextItem) return null;
+
+      // Keep the picks the new pack has room for (same group, same option)
+      const kept: Array<{ groupName: string; optionName: string; priceDelta: number }> = [];
+      for (const co of ((line.optionsJson as any[]) || [])) {
+        const og = nextItem.optionGroups.find((g) => g.group.name === co.groupName);
+        const opt = og?.group.options.find((o) => o.name === co.optionName);
+        if (!og || !opt) continue;
+        const cap = og.group.maxSelect || og.group.minSelect || 1;
+        if (kept.filter((k) => k.groupName === co.groupName).length >= cap) continue;
+        kept.push({ groupName: og.group.name, optionName: opt.name, priceDelta: Number(opt.priceDelta) });
+      }
+      const unitPrice = Number(nextItem.basePrice) + kept.reduce((sum, k) => sum + k.priceDelta, 0);
+      await prisma.orderItem.update({
+        where: { id: line.id },
+        data: {
+          menuItemId: nextItem.id,
+          menuItemName: nextItem.name,
+          unitPrice,
+          optionsJson: kept.length > 0 ? kept : Prisma.JsonNull,
+        },
+      });
+      const allItems = await prisma.orderItem.findMany({ where: { orderId } });
+      await prisma.order.update({
+        where: { id: orderId },
+        data: { totalPrice: allItems.reduce((sum, i) => sum + Number(i.unitPrice) * i.qty, 0) },
+      });
+      logger.info({ conversationId: ctx.conversationId, from: line.menuItemName, to: nextItem.name, kept: kept.length }, 'Pack switched during option step');
+      await this.sendText(ctx, `Tamam, paketi *${nextItem.name}* olarak degistirdim.`);
+
+      if (await this.resendOptionSelectionList(ctx)) return 'ORDER_COLLECTING';
+      await prisma.conversation.update({ where: { id: ctx.conversationId }, data: { flowSubState: null, flowMetadata: null } });
+      ctx.conversation.flowSubState = null;
+      const order = await orderService.getOrder(ctx.tenantId, orderId);
+      if (!order) return 'ORDER_COLLECTING';
+      await inboxService.updateConversationPhase(ctx.tenantId, ctx.conversationId, 'ORDER_REVIEW', orderId);
+      await this.sendOrderConfirmButtons(ctx, this.buildOrderSummary(order));
+      return 'ORDER_REVIEW';
+    } catch (err) {
+      logger.warn({ err, conversationId: ctx.conversationId }, 'Pack switch failed');
       return null;
     }
   }

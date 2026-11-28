@@ -1592,3 +1592,47 @@ test('G11 ORDER_REVIEW: a confirm verb in a short sentence confirms; questions /
     resetAll();
   }
 });
+
+test('G3 OPTION_SELECTION: "3lü olsun" switches the pack, keeps the picks that fit, asks the next step', async () => {
+  const s = setupFlow({ phase: 'ORDER_COLLECTING', conv: { flowSubState: 'OPTION_SELECTION' } });
+  const opts = (names: string[]) => names.map((name) => ({ name, priceDelta: 0 }));
+  const pizzaGroup = (n: number) => ({ group: { name: 'Gurme Pizza Seçimi', required: true, minSelect: n, maxSelect: n, options: opts(['Pepperoni', 'Acılı', 'Karışık']) } });
+  const items: Record<string, any> = {
+    'mi-2': { id: 'mi-2', versionId: 'v1', name: "2'li Gurme Pizza", basePrice: 760, optionGroups: [pizzaGroup(2)] },
+    'mi-3': { id: 'mi-3', versionId: 'v1', name: "3'lü Gurme Pizza", basePrice: 1100, optionGroups: [pizzaGroup(3)] },
+  };
+  let line: any = { id: 'oi1', menuItemId: 'mi-2', menuItemName: "2'li Gurme Pizza", qty: 1, unitPrice: 760, optionsJson: [{ groupName: 'Gurme Pizza Seçimi', optionName: 'Pepperoni', priceDelta: 0 }] };
+  const updates: any[] = [];
+  fake.__handlers.orderItem = {
+    findMany: async () => [line],
+    findFirst: async () => line,
+    update: async (a: any) => {
+      updates.push(a);
+      line = { ...line, ...a.data };
+      return line;
+    },
+  };
+  fake.__handlers.menuItem = {
+    findUnique: async (a: any) => items[a.where.id] ?? null,
+    findMany: async () => Object.values(items).map((i) => ({ id: i.id, name: i.name, basePrice: i.basePrice })),
+  };
+  await send('3lü olsun biz 3 kişiyiz');
+  const sw = updates.find((u) => u.data.menuItemId === 'mi-3');
+  assert.ok(sw, bodies(s.sent));
+  assert.equal(sw.data.unitPrice, 1100);
+  assert.deepEqual(sw.data.optionsJson.map((o: any) => o.optionName), ['Pepperoni']);
+  assert.ok(said(s.sent, /3'lü Gurme Pizza\* olarak degistirdim/), bodies(s.sent));
+  assert.ok(s.sent.some((m) => m.method === 'sendListMessage'), bodies(s.sent));
+});
+
+test('G5 UPSELL_OFFERED: "PAKET OLSUN" / "Paket servis olsun lütfen" answer the delivery step — the offer is NOT added', async () => {
+  for (const text of ['PAKET OLSUN', 'Paket servis olsun lütfen.', 'gel al olsun']) {
+    const s = setupFlow({ phase: 'ORDER_REVIEW', conv: { ...UPSELL_CONV } });
+    await send(text);
+    assert.ok(!said(s.sent, /sepete eklendi/), `${text}: ${bodies(s.sent)}`);
+    resetAll();
+  }
+  const s = setupFlow({ phase: 'ORDER_REVIEW', conv: { ...UPSELL_CONV } });
+  await send('evet ekle');
+  assert.ok(said(s.sent, /Kola sepete eklendi/), bodies(s.sent));
+});

@@ -371,3 +371,176 @@ test('review 28.11: "mantarsız / peynirsiz" never pick the -lı option; claims 
   assert.ok(!claimsOrderAction('Once your order is confirmed, it takes 30 minutes.'));
   assert.ok(claimsOrderAction('Siparişinizi aldım, teşekkürler!'));
 });
+
+// ---------------------------------------------------------------- G2 28.11: pick-step parser (40 failed scenarios)
+
+const EFSANE = ['High Five Özel', 'Anadolu', 'HİFAİİ', 'High Five Cheddar', 'Meat Five'].map((name) => ({ name, group: 'Efsane Pizza Seçimi (2x)' }));
+const EKO = ['Cazip Pizza', 'Mısır Sosis', 'Salamanca', 'Margherita'].map((name) => ({ name, group: 'Eko Pizza Seçimi (3x)' }));
+const YARIM = ['İtaliano Yarım', 'Salamanca Yarım', 'Füme Cheddar Yarım'].map((name) => ({ name, group: 'Yarım Sandviç Seçimi (3x)' }));
+const TAM = ['İtaliano Tam', 'Salamanca Tam', 'Füme Cheddar Tam'].map((name) => ({ name }));
+const GURME7 = ['Akdeniz', 'Dört Peynirli', 'Margherita Mantarlı', 'Pepperoni', 'Acılı', 'Karışık', 'Peynir Mantarlı'].map((name) => ({ name, group: 'Gurme Pizza Seçimi (2x)' }));
+const DRINKS = ['Su', 'Pepsi', 'Damla Su', 'İceTea Mango', 'İceTea Limon', 'İceTea Şeftali', 'Seven Up', 'Tropicana (M. Suyu)', 'Ayran', 'Yedigün', 'Büyük Ayran']
+  .map((name) => ({ name, group: 'İçecek Seçimi (2x)' }));
+
+test('G2 cause 1: "change that to X instead" / "undo that, X instead" / "yok yok X olsun" replace the LAST pick of that group', async () => {
+  const { parseOptionEdit } = await import('../nlu/option-answer');
+  // OT-EN-001: anadolu, then "oh wait, change that to hifaii instead"
+  assert.deepEqual(
+    parseOptionEdit('oh wait, change that to hifaii instead', [...EFSANE, ...DRINKS], [{ name: 'Anadolu', group: 'Efsane Pizza Seçimi (2x)' }]),
+    { add: ['HİFAİİ'], remove: ['Anadolu'] },
+  );
+  // OT-EN-083: kori, then "oh wait, undo that, arabiatta instead"
+  assert.deepEqual(parseOptionEdit('oh wait, undo that, arabiatta instead', MAKARNA, [{ name: 'Köri' }]), { add: ['Arabiatta'], remove: ['Köri'] });
+  // OT-EN-102: at the DRINK step the last pizza is the one replaced, not a drink
+  const prev102 = [{ name: 'Acılı', group: 'Gurme Pizza Seçimi (2x)' }, { name: 'Dört Peynirli', group: 'Gurme Pizza Seçimi (2x)' }, { name: 'Pepsi', group: 'İçecek Seçimi (2x)' }];
+  assert.deepEqual(parseOptionEdit('wait, change that to the pepperoni instead', [...GURME7, ...DRINKS], prev102), { add: ['Pepperoni'], remove: ['Dört Peynirli'] });
+  // OT-EN-360: napolitan, then "yok yok pesto olsun"
+  assert.deepEqual(parseOptionEdit('yok yok pesto olsun', MAKARNA, [{ name: 'Napolitan' }]), { add: ['Pesto'], remove: ['Napolitan'] });
+  // without the line's picks the caller is told to drop the last one
+  assert.deepEqual(parseOptionEdit('oh wait, change that to hifaii instead', EFSANE), { add: ['HİFAİİ'], remove: [], replaceLast: true });
+  // "undo that" alone drops the last pick
+  assert.deepEqual(parseOptionEdit('undo that', MAKARNA, [{ name: 'Pesto' }, { name: 'Köri' }]), { add: [], remove: ['Köri'] });
+});
+
+test('G2 cause 1: take-back by pronoun, old name named, keeps and self-corrections', async () => {
+  const { parseOptionEdit, isQuestionNotPick } = await import('../nlu/option-answer');
+  // OT-TR-083: "hifaii ananaslı mıymış yok onu geri alın" — HİFAİİ goes, not a 2nd HİFAİİ
+  assert.ok(!isQuestionNotPick('hifaii ananaslı mıymış yok onu geri alın'));
+  assert.deepEqual(parseOptionEdit('hifaii ananaslı mıymış yok onu geri alın', EFSANE), { add: [], remove: ['HİFAİİ'] });
+  // OT-EN-428: the old name is given ("instead of salamanca"), short names without "Yarım"
+  assert.deepEqual(
+    parseOptionEdit('hold on, go back. change my first one, I want fume cheddar instead of salamanca', YARIM),
+    { add: ['Füme Cheddar Yarım'], remove: ['Salamanca Yarım'] },
+  );
+  // OT-TR-141: "köri kalsın" keeps the 1st, "ikincisi napolitan" is the pick
+  assert.deepEqual(parseOptionEdit('tamam köri kalsın ikincisi napolitan', MAKARNA), { add: ['Napolitan'], remove: [], keep: ['Köri'] });
+  assert.deepEqual(parseOptionEdit('tamam köri kalsın ikincisi napolitan', MAKARNA, [{ name: 'Köri' }]), { add: ['Napolitan'], remove: [], keep: ['Köri'] });
+  // OT-TR-380 / TR-383 / TR-384: the customer takes the change back himself — nothing changes, not a pick
+  for (const t of [
+    'pardon icetea limon yerine mango olsun bi dk yok yok limon kalsın',
+    'yok yok akdeniz doğru',
+    'na na yanlış söyledim napolitan değil o yok yok napolitan doğru habibi',
+  ]) assert.ok(isQuestionNotPick(t), t);
+  assert.deepEqual(parseOptionEdit('yok yok akdeniz doğru', GURME7, [{ name: 'Akdeniz', group: 'Gurme Pizza Seçimi (2x)' }]), { add: [], remove: [], keep: ['Akdeniz'] });
+  // OT-TR-383: the past ("geçen hafta ... almıştım") is not an order change
+  assert.ok(isQuestionNotPick('aslında geçen hafta akdeniz yerine karışık almıştım galiba'));
+  assert.deepEqual(parseOptionEdit('aslında geçen hafta akdeniz yerine karışık almıştım galiba', GURME7), { add: [], remove: [] });
+  // false positives guarded: a plain second pick is never a replace; "X kalsın" alone is a pick
+  assert.deepEqual(parseOptionEdit('and for the second one meat five please', EFSANE, [{ name: 'HİFAİİ', group: 'Efsane Pizza Seçimi (2x)' }]), { add: ['Meat Five'], remove: [] });
+  assert.deepEqual(parseOptionEdit('margherita kalsın', EKO), { add: ['Margherita'], remove: [] });
+  assert.deepEqual(parseOptionEdit("I'd rather have pesto", MAKARNA, [{ name: 'Köri' }]), { add: ['Pesto'], remove: [] });
+  // OT-TR-324: "biber olmasın" negates the pepper, not the pizza
+  assert.deepEqual(parseOptionEdit('high five özel biber olmasın', EFSANE), { add: ['High Five Özel'], remove: [] });
+  assert.ok(!isQuestionNotPick('high five özel biber olmasın'));
+  assert.deepEqual(parseOptionEdit('pesto da olmasın', MAKARNA), { add: [], remove: ['Pesto'] });
+});
+
+test('G2 cause 2: a number after set / selection or before ":" "." is a position, not a multiplier', () => {
+  // OT-EN-106, OT-EN-402, OT-EN-452
+  assert.deepEqual(parseOptionPicks('set two: hifaii', EFSANE), ['HİFAİİ']);
+  assert.deepEqual(parseOptionPicks('Selection 2: Arabiatta.', MAKARNA), ['Arabiatta']);
+  assert.deepEqual(parseOptionPicks('Selection 2: meat five', EFSANE), ['Meat Five']);
+  assert.deepEqual(parseOptionPicks('2. pizza karışık olsun', GURME7), ['Karışık']);
+  assert.deepEqual(parseOptionPicks('2. pesto', MAKARNA), ['Pesto']);
+  assert.deepEqual(parseOptionPicks('second one: cazip, misir sosis, cazip', EKO), ['Cazip Pizza', 'Mısır Sosis', 'Cazip Pizza']);
+  // a real multiplier still counts, before or after the name (OT-TR-151 / TR-152)
+  assert.deepEqual(parseOptionPicks('2 pesto', MAKARNA), ['Pesto', 'Pesto']);
+  assert.deepEqual(parseOptionPicks('two hifaii', EFSANE), ['HİFAİİ', 'HİFAİİ']);
+  assert.deepEqual(parseOptionPicks('ikincide füme cheddar yarım iki tane', YARIM), ['Füme Cheddar Yarım', 'Füme Cheddar Yarım']);
+  assert.deepEqual(parseOptionPicks('çocuklarınkinde salamanca tam iki tane', TAM), ['Salamanca Tam', 'Salamanca Tam']);
+  assert.deepEqual(parseOptionPicks('pesto x2', MAKARNA), ['Pesto', 'Pesto']);
+});
+
+test('G2 short names and English drink words: "cazip" = Cazip Pizza, "italiano" = İtaliano Yarım, "big ayran" = Büyük Ayran', () => {
+  // OT-EN-355, OT-TR-153, OT-TR-061, OT-EN-281
+  assert.deepEqual(parseOptionPicks('first: cazip, salamanca', EKO), ['Cazip Pizza', 'Salamanca']);
+  assert.deepEqual(parseOptionPicks('ilkinde cazip ve mısır sosis', EKO), ['Cazip Pizza', 'Mısır Sosis']);
+  assert.deepEqual(parseOptionPicks('3lü olsun cazip salamanca margherita', EKO), ['Cazip Pizza', 'Salamanca', 'Margherita']);
+  assert.deepEqual(parseOptionPicks('ok. italiano', YARIM), ['İtaliano Yarım']);
+  // OT-EN-277 / OT-EN-451
+  assert.deepEqual(parseOptionPicks('big ayran', DRINKS), ['Büyük Ayran']);
+  assert.deepEqual(parseOptionPicks('ice tea lemon', DRINKS), ['İceTea Limon']);
+  assert.deepEqual(parseOptionPicks('ayran', DRINKS), ['Ayran']);
+  // never a guess from a generic or shared word
+  assert.deepEqual(parseOptionPicks('pizza', EKO), []);
+  assert.deepEqual(parseOptionPicks('high five', EFSANE), [], '"high five" alone is two options (and the restaurant)');
+  assert.deepEqual(parseOptionPicks('yarım', YARIM), []);
+  assert.deepEqual(parseOptionPicks('how big is a half?', YARIM), []);
+});
+
+test('G2 cause 3: an information question is not a pick, even with take / have / pick / choose in it', async () => {
+  const { isQuestionNotPick } = await import('../nlu/option-answer');
+  for (const t of [
+    "what's on the karisik exactly? does it have mushrooms?", // OT-EN-304
+    'wait, can I pick the same drink 3 times?', // OT-EN-353
+    'before I choose, whats in the pesto and the kori?', // OT-EN-454
+    'cazip pizzada ne var', // OT-TR-054
+    'anadolunun içinde ne var', // OT-TR-079
+    'pepperoninin içinde ne var', // OT-TR-104
+    'meat five içinde ne var', // OT-TR-271
+    'hâlâ aynı fiyat mı', // OT-TR-493
+    'Query: is Kori vegan? Data needed before selection 3.', // OT-EN-402
+    'can I get half hifaii half anadolu on one pizza?', // OT-EN-105 turn 1
+    'hepsi aynı pizza olabilir mi',
+    'do you have pesto?',
+    'is the kori spicy? i dont like very spicy',
+  ]) assert.ok(isQuestionNotPick(t), t);
+  // with the open options: a question followed by a sentence without a name stays a question
+  assert.ok(isQuestionNotPick("what's in the pesto? ok let me think", { options: MAKARNA }));
+  assert.ok(!isQuestionNotPick("what's in the pesto? ok kori", { options: MAKARNA }));
+});
+
+test('G2 cause 3: "the same" — "can I take the same one again?" asks FOR the same one; "same price" / "same drink 3 times" do not', async () => {
+  const { isSameAgainAnswer, isQuestionNotPick, sameAgainOrdinal } = await import('../nlu/option-answer');
+  // OT-EN-142: a request in question form — the caller may repeat the last pick
+  assert.ok(isSameAgainAnswer('can I take the same one again?'));
+  assert.ok(!isQuestionNotPick('can I take the same one again?'));
+  // OT-EN-353: a question about the rules — the caller answers it (flow: same-again only when !typedQuestion)
+  assert.ok(isQuestionNotPick('wait, can I pick the same drink 3 times?'));
+  // OT-TR-493: the price, not the pick
+  assert.ok(!isSameAgainAnswer('hâlâ aynı fiyat mı'));
+  assert.ok(!isSameAgainAnswer('is it the same price?'));
+  assert.ok(isSameAgainAnswer('eşim aynısından olsun diyor'));
+  // OT-EN-454: "same as the first one" points at the first pick, not the last
+  assert.equal(sameAgainOrdinal('third, same as the first one'), 1);
+  assert.equal(sameAgainOrdinal('ilkinin aynısı olsun'), 1);
+  assert.equal(sameAgainOrdinal('the same again'), null);
+});
+
+test('G2 cause 4: a pick in question form or after a short "no? ok." is a pick', async () => {
+  const { isQuestionNotPick, parseOptionEdit } = await import('../nlu/option-answer');
+  // OT-TR-266
+  assert.ok(!isQuestionNotPick("Birinci seçim olarak Anadolu'yu alabilir miyim?"));
+  assert.deepEqual(parseOptionEdit("Birinci seçim olarak Anadolu'yu alabilir miyim?", EFSANE), { add: ['Anadolu'], remove: [] });
+  assert.ok(!isQuestionNotPick('anadolu olur mu?'));
+  assert.ok(!isQuestionNotPick('can I get the pepperoni?'));
+  // OT-EN-105
+  assert.ok(!isQuestionNotPick('no? ok. high five ozel'));
+  assert.deepEqual(parseOptionEdit('no? ok. high five ozel', EFSANE), { add: ['High Five Özel'], remove: [] });
+  // OT-EN-104: thinking out loud about Arabiatta, then the pick
+  assert.ok(!isQuestionNotPick('hmm then arabiatta is spicy too probably. ok kori'));
+  assert.deepEqual(parseOptionEdit('hmm then arabiatta is spicy too probably. ok kori', MAKARNA), { add: ['Köri'], remove: [] });
+  // false positives guarded: a list keeps every name; an info question with a name stays a question
+  assert.deepEqual(parseOptionEdit('pesto. ok and napolitan', MAKARNA), { add: ['Pesto', 'Napolitan'], remove: [] });
+  assert.deepEqual(parseOptionEdit('first one: margherita, margherita, salamanca', EKO), { add: ['Margherita', 'Margherita', 'Salamanca'], remove: [] });
+  assert.ok(isQuestionNotPick("Affedersiniz, HİFAİİ'nin üzerinde ananas mı var, bir öğrencim sorarsa bilmem gerek?"));
+  assert.ok(!isQuestionNotPick('pesto olsun mu? evet pesto olsun'));
+});
+
+test('flow OPTION_SELECTION: "Selection 2: Arabiatta." fills ONE step; "napolitanın içinde ne var" stores nothing', async () => {
+  const f = setupOptionFlow();
+  await send('Selection 1: Napolitan.');
+  await send('Selection 2: Arabiatta.');
+  assert.deepEqual(f.line.optionsJson.map((o: any) => o.optionName), ['Napolitan', 'Arabiatta']);
+  await send('pestonun içinde ne var');
+  assert.deepEqual(f.line.optionsJson.map((o: any) => o.optionName), ['Napolitan', 'Arabiatta']);
+});
+
+test('flow OPTION_SELECTION: "hifaii ananaslı mıymış yok onu geri alın"-style take-back by pronoun removes the pick', async () => {
+  const f = setupOptionFlow();
+  await send('köri');
+  await send('köri acı mıymış yok onu geri alın');
+  assert.deepEqual(f.line.optionsJson, []);
+  await send('pesto olsun');
+  assert.deepEqual(f.line.optionsJson.map((o: any) => o.optionName), ['Pesto']);
+});

@@ -353,6 +353,7 @@ const RULES: Rule[] = [
   [new RegExp(`Bir sonraki acilis: ${DAY_RE} `, 'g'), (_m, d) => `Next opening: ${DAYS[d]} `],
   [/Su an siparis alamiyoruz\. Bugunun calisma saati: /g, 'We cannot take orders right now. Today\'s hours: '],
   [/Tahmini teslimat suresi: ~(\d+) dakika\./g, 'Estimated delivery time: ~$1 minutes.'],
+  [/^Tamam, paketi \*(.+)\* olarak degistirdim\.$/gm, 'OK, I changed the pack to *$1*.'],
   // favourites
   [/^En cok siparis verdiginiz (\d+) urun$/gm, 'Your $1 most ordered items'],
   // category list (nlu/category-request)

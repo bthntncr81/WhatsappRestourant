@@ -15,6 +15,12 @@ const SLANG_MAP: Record<string, string[]> = {
   // found no candidate and the bot said there is no water; "half sandwich",
   // "pasta", "spicy" likewise). Word level only; the original text is kept too.
   water: ['su'],
+  waters: ['su'],
+  sweet: ['tatli'],
+  sweets: ['tatli'],
+  pastas: ['makarna'], // plural is English only (Turkish "pasta" is a cake)
+  hawaiian: ['hifaii'],
+  legend: ['efsane'],
   // (no 'pasta': in Turkish it is a cake)
   sandwich: ['sandvic'],
   sandwiches: ['sandvic'],
