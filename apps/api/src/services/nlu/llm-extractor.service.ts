@@ -272,6 +272,13 @@ ADET DEGISTIRME (action "set", COK ONEMLI):
 URUN DEGISTIRME:
 - "X yerine Y", "yok X olmasin Y olsun", "aslinda Y", "make it Y instead": X icin action:"remove", Y icin action:"add". Ikisini birden sepette birakma.
 - Sorulan ama istenmeyen urun ("Y nasil, acili mi?") EKLENMEZ.
+- Musteri az once eklenen urunu reddedip baska urun soyluyorsa ("no, 1 pepperoni", "yok calzopeppe", "pizza kalsin margherita mantarli", "Y daha iyi"): reddedilen urun icin "remove", yenisi icin "add". "sulari da istemiyorum" → o urun icin "remove".
+PAKET ESLEME:
+- Musteri paketin boyunu ("2'li / 3'lu / 4'lu", "three pizza deal", "3 pizza package") ve eklerini ("with drinks" / "icecekli" = "+ Icecek", "and dessert / sweet" / "tatlili" = "+ Tatli") soylediyse adaylardan TAM o boy ve eklerle yazilmis paketi sec; eki eksik ya da fazla paket secme.
+- "three sandwiches deal", "4 pastas with drinks" bir paketin BOYUDUR: o boydaki paket, qty 1. "2 of the 3 gurme packs" = 3'lu paket, qty 2. Makarna / pasta istegini pizza paketine eslestirme.
+BELIRSIZ ISTEK:
+- "anything cold", "something small for my kid", "bir sey icecek" gibi belirsiz isteklerde urun EKLEME; clarificationQuestion ile menuden birkac secenek sor.
+- Menude olmayan urunu (Pepsi Max, corba, pide) benzer bir urune CEVIRME; eklemeden menude olani sor.
 `;
 
 /** LLM_EXTRACTION_SCHEMA with the Haiku-only "set" action (absolute quantity). */

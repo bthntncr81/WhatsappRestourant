@@ -1636,3 +1636,24 @@ test('G5 UPSELL_OFFERED: "PAKET OLSUN" / "Paket servis olsun lütfen" answer the
   await send('evet ekle');
   assert.ok(said(s.sent, /Kola sepete eklendi/), bodies(s.sent));
 });
+
+test('G6 ORDER_REVIEW: "add extra cheddar on the acili" adds the optional extra (+60) to that line, no NLU', async () => {
+  const lines = [
+    { id: 'oi-a', menuItemId: 'mi-acili', menuItemName: 'Acılı', qty: 1, unitPrice: 500, optionsJson: null, extrasJson: null, notes: null },
+    { id: 'oi-p', menuItemId: 'mi-pep', menuItemName: 'Pepperoni', qty: 1, unitPrice: 500, optionsJson: null, extrasJson: null, notes: null },
+  ];
+  const s = setupFlow({ phase: 'ORDER_REVIEW', order: draftOrder({ items: lines.map((l) => ({ ...l })), totalPrice: 1000 }) });
+  fake.__handlers.menuItem = {
+    findUnique: async (a: any) => ({
+      id: a.where.id,
+      optionGroups: [{ group: { name: 'Seçenekler', required: false, minSelect: 0, maxSelect: 1, options: [{ name: 'ekstra cheddar', priceDelta: 60 }] } }],
+    }),
+  };
+  const ups: any[] = [];
+  fake.__handlers.orderItem = { update: async (a: any) => (ups.push(a), a.data) };
+  await send('add extra cheddar on the acili');
+  assert.equal(s.nluCalls.length, 0, bodies(s.sent));
+  assert.equal(ups[0]?.where.id, 'oi-a');
+  assert.equal(ups[0]?.data.unitPrice, 560);
+  assert.ok(said(s.sent, /Acılı \(ekstra cheddar\)/), bodies(s.sent));
+});

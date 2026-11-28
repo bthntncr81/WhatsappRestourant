@@ -255,3 +255,80 @@ export function parseConfiguredOptionSwap(raw: string, lines: SwapLine[]): Optio
   }
   return swaps;
 }
+
+// ---------------------------------------------------------------- optional extras ("extra cheddar on the acili")
+
+export interface ToggleLine {
+  name: string;
+  qty: number;
+  options: Array<{ groupName: string; optionName: string; priceDelta?: number }>;
+  /** Optional (not required) groups of the line's product */
+  optionalGroups: Array<{ name: string; options: Array<{ name: string; priceDelta: number }> }>;
+}
+
+export interface OptionToggle {
+  lineIdx: number;
+  mode: 'add' | 'remove';
+  groupName: string;
+  option: { name: string; priceDelta: number };
+}
+
+const EXTRA_ALIASES: Array<[RegExp, string]> = [[/\b(extra|ekstra|more|bol)\b/g, 'ekstra']];
+const REMOVE_RE = /\b(olmasin|yok|istemiyorum|vazgectim|vazgec|no|without|remove|cikar|cikarin|kaldir|kaldirin|sil|silin|iptal|dont|don t)\b/;
+const ONE_OF_RE = /\b(one of|birine|birisine|bir tanesine|tanesine|birinde)\b/;
+
+/**
+ * An optional extra named for a cart line: "add extra cheddar on the acili",
+ * "margherita mantarlıya ekstra cheddar koyun", "hıfaiiye cheddar yok
+ * vazgeçtim". 28.11.2026 copy-env: 14 scenarios wrote it as a note or said
+ * the menu has no such option. Null when the line is unclear (several lines
+ * could take it and none is named, or "one of" a multi-quantity line).
+ */
+export function parseOptionalToggle(raw: string, lines: ToggleLine[]): OptionToggle | null {
+  if (!raw || lines.length === 0) return null;
+  let text = fold(raw);
+  for (const [re, to] of EXTRA_ALIASES) text = text.replace(re, to);
+  const words = text.split(' ').filter(Boolean);
+  const optionNames = [...new Set(lines.flatMap((l) => l.optionalGroups.flatMap((g) => g.options.map((o) => o.name))))];
+  let ms = mentioned(words, optionNames);
+  // "hıfaiiye cheddar yok": the option's last word alone, when it names one option
+  if (ms.length === 0) {
+    const tails = new Map<string, string[]>();
+    for (const n of optionNames) {
+      const last = fold(n).split(' ').pop()!;
+      if (last.length >= 5 && fold(n).split(' ').length > 1) tails.set(last, [...(tails.get(last) ?? []), n]);
+    }
+    for (const [tail, ns] of tails) {
+      if (new Set(ns).size === 1 && words.includes(tail)) ms.push({ name: ns[0], start: words.indexOf(tail), end: words.indexOf(tail) + 1 });
+    }
+  }
+  const names = [...new Set(ms.map((m) => m.name))];
+  if (names.length !== 1) return null;
+  const optName = names[0];
+  const mode: 'add' | 'remove' = REMOVE_RE.test(text) ? 'remove' : 'add';
+
+  const holders = lines
+    .map((l, i) => ({ l, i }))
+    .filter(({ l }) => l.optionalGroups.some((g) => g.options.some((o) => o.name === optName)))
+    .filter(({ l }) => (mode === 'remove' ? l.options.some((o) => o.optionName === optName) : !l.options.some((o) => o.optionName === optName)));
+  if (holders.length === 0) return null;
+  let pick = holders.length === 1 ? holders[0] : null;
+  if (!pick) {
+    // the line named in the text (a product name, or its first word: "acili", "the margherita")
+    const named = holders.filter(({ l }) => {
+      if (findMentions(words, l.name).length > 0) return true;
+      const first = fold(l.name).split(' ')[0];
+      return first.length >= 4 && words.some((w) => w.startsWith(first) && w.length - first.length <= 4);
+    });
+    // "margherita" names both Margherita and Margherita Mantarlı: the full name wins
+    const longest = new Set(mentioned(words, holders.map(({ l }) => l.name)).map((m) => m.name));
+    const full = named.filter(({ l }) => longest.has(l.name));
+    const cands = full.length > 0 ? full : named;
+    if (cands.length === 1) pick = cands[0];
+  }
+  if (!pick) return null;
+  if (pick.l.qty > 1 && ONE_OF_RE.test(text)) return null; // one of a 2x line: the NLU splits it
+  const group = pick.l.optionalGroups.find((g) => g.options.some((o) => o.name === optName))!;
+  const option = group.options.find((o) => o.name === optName)!;
+  return { lineIdx: pick.i, mode, groupName: group.name, option: { name: option.name, priceDelta: option.priceDelta } };
+}

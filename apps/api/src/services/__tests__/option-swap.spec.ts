@@ -100,3 +100,27 @@ test('not a change: additions, questions without a change word, unknown names', 
   // nothing configured → nothing to swap
   assert.equal(parseConfiguredOptionSwap('su yerine pepsi olsun', [line([ICECEK], [])]), null);
 });
+
+import { parseOptionalToggle, type ToggleLine } from '../nlu/option-swap';
+
+const extra = (pizza: string) => ({ name: `${pizza} Seçenekleri`, options: [{ name: 'ekstra cheddar', priceDelta: 60 }] });
+const tl = (name: string, qty = 1, has = false): ToggleLine => ({
+  name,
+  qty,
+  options: has ? [{ groupName: `${name} Seçenekleri`, optionName: 'ekstra cheddar', priceDelta: 60 }] : [],
+  optionalGroups: [extra(name)],
+});
+const tg = (r: ReturnType<typeof parseOptionalToggle>) => (r ? `${r.lineIdx}:${r.mode}:${r.option.name}:${r.option.priceDelta}` : null);
+
+test('optional extra: add / remove on the named line (G6)', () => {
+  const cart = [tl('Acılı'), tl('Margherita Mantarlı'), tl('Margherita')];
+  assert.equal(tg(parseOptionalToggle('add extra cheddar on the acili', cart)), '0:add:ekstra cheddar:60');
+  assert.equal(tg(parseOptionalToggle('margherita mantarlıya ekstra cheddar koyun', cart)), '1:add:ekstra cheddar:60');
+  assert.equal(tg(parseOptionalToggle('put extra cheddar on the margherita', cart)), '2:add:ekstra cheddar:60');
+  assert.equal(tg(parseOptionalToggle('pizzaya ekstra cheddar da koyun', [tl('Karışık'), { name: 'Ayran', qty: 1, options: [], optionalGroups: [] }])), '0:add:ekstra cheddar:60');
+  assert.equal(tg(parseOptionalToggle('hıfaiiye cheddar yok vazgeçtim', [tl('HİFAİİ', 1, true), tl('Pepperoni')])), '0:remove:ekstra cheddar:60');
+  // unclear target / one of a 2x line → null (NLU)
+  assert.equal(parseOptionalToggle('extra cheddar please', cart), null);
+  assert.equal(parseOptionalToggle('ekstra cheddar koyun meat fivelardan birine', [tl('Meat Five', 2)]), null);
+  assert.equal(parseOptionalToggle('2 pepperoni ekle', cart), null);
+});

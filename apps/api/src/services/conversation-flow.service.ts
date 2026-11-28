@@ -74,7 +74,7 @@ import { createLogger } from '../logger';
 import { customerLanguageService } from './customer-language.service';
 import { whatsappConfigService } from './whatsapp-config.service';
 import { whatsappProviderService } from './whatsapp-provider.service';
-import { parseConfiguredOptionSwap, type SwapLine } from './nlu/option-swap';
+import { parseConfiguredOptionSwap, parseOptionalToggle, type SwapLine, type ToggleLine } from './nlu/option-swap';
 import { findPackSwitch } from './nlu/pack-switch';
 import { parseOptionPicks, parseOptionEdit, isSameAgainAnswer, isQuestionNotPick, isYouChooseAnswer } from './nlu/option-answer';
 import { haikuGatewayService } from './ai/haiku-gateway.service';
@@ -1303,9 +1303,10 @@ export class ConversationFlowService {
       return 'ORDER_COLLECTING';
     }
 
-    // Cancel — only full order cancel if text is purely a cancel keyword
+    // Cancel — only full order cancel if text is purely a cancel keyword or an
+    // explicit whole-order phrase ("iptal hepsi boşaltın sepeti");
     // "salata iptal" gibi urun+iptal ifadelerini NLU'ya gonder (urun cikarma)
-    if (this.isFullCancelIntent(text)) {
+    if (this.isFullCancelIntent(text) || (message.kind === 'TEXT' && (await this.isWholeOrderCancel(ctx, message.text || '')))) {
       await this.cancelActiveOrder(ctx);
       await this.sendText(ctx, TEMPLATES.orderCancelled);
       return 'IDLE';
@@ -1488,6 +1489,8 @@ export class ConversationFlowService {
 
     // A choice changed inside a configured pack ("meat five yerine hifaii olsun")
     if (await this.tryConfiguredOptionSwap(ctx, message.text || '')) return 'ORDER_REVIEW';
+    // An optional extra for a line ("add extra cheddar on the acili")
+    if (await this.tryOptionalExtraToggle(ctx, message.text || '')) return 'ORDER_REVIEW';
 
     // "X iptal" / "kolayi cikar" / "ayrani kaldir" — item-level removal goes to
     // the NLU. REMOVE_KEYWORDS is included because 'cikar' and 'kaldir' used to
@@ -4223,6 +4226,74 @@ export class ConversationFlowService {
   }
 
   /**
+   * An optional extra named for a cart line at the summary ("add extra cheddar
+   * on the acili", "hıfaiiye cheddar yok vazgeçtim"). The menu has it as an
+   * optional group (+60 TL); through the NLU it became a note or "we don't
+   * have that" (28.11.2026 copy-env: 14 scenarios). See nlu/option-swap.
+   */
+  private async tryOptionalExtraToggle(ctx: FlowContext, raw: string): Promise<boolean> {
+    if (ctx.message.kind !== 'TEXT' || !raw.trim()) return false;
+    try {
+      const order = await this.getDraftOrder(ctx);
+      const items = (order?.items ?? []) as any[];
+      if (!order || items.length === 0) return false;
+      const menus = new Map<string, any>();
+      for (const it of items) {
+        if (!menus.has(it.menuItemId)) {
+          menus.set(
+            it.menuItemId,
+            await prisma.menuItem.findUnique({
+              where: { id: it.menuItemId },
+              include: { optionGroups: { include: { group: { include: { options: true } } } } },
+            }),
+          );
+        }
+      }
+      const lines: ToggleLine[] = items.map((it) => ({
+        name: it.menuItemName,
+        qty: it.qty,
+        options: Array.isArray(it.optionsJson) ? (it.optionsJson as any[]) : [],
+        optionalGroups: ((menus.get(it.menuItemId)?.optionGroups ?? []) as any[])
+          .filter((og) => !og.group.required)
+          .map((og) => ({
+            name: og.group.name,
+            options: (og.group.options ?? []).map((o: any) => ({ name: o.name, priceDelta: Number(o.priceDelta) || 0 })),
+          })),
+      }));
+      if (!lines.some((l) => l.optionalGroups.length > 0)) return false;
+      const tg = parseOptionalToggle(raw, lines);
+      if (!tg) return false;
+      const it = items[tg.lineIdx];
+      let opts = Array.isArray(it.optionsJson) ? [...(it.optionsJson as any[])] : [];
+      let unit = Number(it.unitPrice);
+      if (tg.mode === 'add') {
+        opts.push({ groupName: tg.groupName, optionName: tg.option.name, priceDelta: tg.option.priceDelta });
+        unit += tg.option.priceDelta;
+      } else {
+        const idx = opts.map((o) => o.optionName).lastIndexOf(tg.option.name);
+        if (idx < 0) return false;
+        unit -= Number(opts[idx].priceDelta) || 0;
+        opts = opts.filter((_o, k) => k !== idx);
+      }
+      await prisma.orderItem.update({
+        where: { id: it.id },
+        data: { optionsJson: opts.length > 0 ? opts : Prisma.JsonNull, unitPrice: unit },
+      });
+      it.optionsJson = opts.length > 0 ? opts : null;
+      it.unitPrice = unit;
+      const total = items.reduce((sum, x) => sum + Number(x.unitPrice) * x.qty, 0);
+      await prisma.order.update({ where: { id: order.id }, data: { totalPrice: total } });
+      (order as any).totalPrice = total;
+      logger.info({ conversationId: ctx.conversationId, mode: tg.mode, option: tg.option.name, line: it.menuItemName }, 'Optional extra toggled at summary');
+      await this.sendOrderConfirmButtons(ctx, `Guncellendi! Guncel siparisiniz:\n\n${this.buildOrderSummary(order)}`);
+      return true;
+    } catch (err) {
+      logger.warn({ err, conversationId: ctx.conversationId }, 'Optional extra toggle failed — falling back to NLU');
+      return false;
+    }
+  }
+
+  /**
    * Current draft order, looked up by conversation rather than by the possibly
    * stale activeOrderId snapshot on ctx.conversation. Used by the answer layer
    * and the flow-order guards, which run right after the NLU may have created
@@ -6174,7 +6245,11 @@ export class ConversationFlowService {
       /(^| )cancel (the |my |this |our )?(whole |entire )?(order|everything|all)( |$)/.test(t) ||
       /(^| )(forget|scrap|drop) (the |my |this |our )?(whole |entire )?order( |$)/.test(t) ||
       /(^| )(cancel|forget|scrap) (it|that|this) (all|everything)( |$)/.test(t) ||
-      /(^| )cancel all of it( |$)/.test(t);
+      /(^| )cancel all of it( |$)/.test(t) ||
+      // "iptal hepsi boşaltın sepeti", "sepeti temizleyin", "empty the cart"
+      /(^| )iptal (hepsi|hepsini|tumu|tumunu)( |$)/.test(t) ||
+      /(^| )sepet\w* (bosalt|temizle|sifirla)\w*/.test(t) ||
+      /(^| )(empty|clear) (the |my )?(cart|basket|order)( |$)/.test(t);
     // Or a bare cancel with only interjections around it ("yok iptal et", "of ya iptal", "wait cancel it pls").
     const FILL = new Set(['yok', 'abi', 'abla', 'tamam', 'ya', 'lan', 'of', 'off', 'hayir', 'evet', 'hocam', 'kardesim', 'ok',
       'please', 'pls', 'plz', 'wait', 'no', 'just', 'actually', 'aslinda', 'neyse', 'o', 'zaman', 'it', 'that', 'lutfen', 'artik']);

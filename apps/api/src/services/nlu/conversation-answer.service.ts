@@ -89,6 +89,7 @@ const LLM_TIMEOUT_MS = 12_000;
 const HAIKU_ANSWER_RULES = `
 HAIKU NOTU:
 - Musteri Turkce disinda bir dilde (orn. Ingilizce) yazarsa cevabi o dilde yaz; diger butun kurallar aynen gecerli.
+- Sepeti sen degistiremezsin: "degistirdim", "guncelledim", "not aldim", "ekledim" ya da "siparisi onaylayamam / sepeti degistiremem" DEME. Musteri bir degisiklik istiyorsa onu kisa bir soruyla netlestir (hangi urun / hangi secim).
 - Cevabi send_answer aracina yaz: scope ("restoran" | "diger") ve reply.
 `;
 /** Appended to the dynamic prompt for an English-writing customer. */
