@@ -104,3 +104,24 @@ test('a failed payment change and the normal (DRAFT) online payment: no notice',
   assert.equal(s2.submitted.length, 1);
   assert.equal(s2.staff.length, 0);
 });
+
+test('review 29.11 third DÜŞÜK-11: a courier fee told on the delivery → the staff notice says it is NOT in the online amount; the customer text is unchanged', async () => {
+  const s = setup(confirmed({ deliveryType: 'DELIVERY', deliveryFee: 25 }), 1);
+  const selects: any[] = [];
+  const find = fake.__handlers.order.findFirst;
+  fake.__handlers.order.findFirst = async (a: any) => (selects.push(a.select), find(a));
+  await conversationFlowService.handlePaymentCompleted('t1', 'c1', 'o1', true);
+  assert.equal(s.staff.length, 1, JSON.stringify(s.staff));
+  assert.ok(s.staff[0].endsWith('\nKurye ücreti (25.00 TL) online ödemeye dahil değil.'), s.staff[0]);
+  assert.deepEqual(s.customer, [TEMPLATES.paymentChangeSuccess(42)]);
+  assert.equal(selects[0].deliveryType, true);
+  assert.equal(selects[0].deliveryFee, true);
+  for (const over of [{ deliveryType: 'DELIVERY', deliveryFee: null }, { deliveryType: 'DELIVERY', deliveryFee: 0 }, { deliveryType: 'PICKUP', deliveryFee: 25 }, {}]) {
+    restores.splice(0).reverse().forEach((r) => r());
+    fake.__reset();
+    const t = setup(confirmed(over), 1);
+    await conversationFlowService.handlePaymentCompleted('t1', 'c1', 'o1', true);
+    assert.equal(t.staff.length, 1, JSON.stringify(over));
+    assert.ok(!t.staff[0].includes('Kurye ücreti'), `${JSON.stringify(over)}: ${t.staff[0]}`);
+  }
+});
