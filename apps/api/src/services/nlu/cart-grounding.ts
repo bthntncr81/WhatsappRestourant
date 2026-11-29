@@ -193,6 +193,8 @@ export interface GroundingInput {
   message: string;
   /** our last message to the customer (null when none) */
   lastBotText: string | null;
+  /** our messages before the last one, newest first (a pack we offered two messages ago: "köri olsun bir tane") */
+  earlierBotTexts?: string[];
   /** the candidates of this turn (and the cart products) */
   menu: GroundingMenuItem[];
   /** indices of ops our own deterministic code produced (pending pack, plural swap): passed through */
@@ -203,6 +205,18 @@ export interface GroundingResult {
   apply: LlmExtractedItem[];
   ask: string | null;
   reasons: GroundingReason[];
+}
+
+/**
+ * Our messages the check reads, from the conversation history (the customer's
+ * current message, when it is the last entry, left out): the last one, and up
+ * to three before it, newest first.
+ */
+export function groundingBotTexts(history: Array<{ role: 'user' | 'assistant'; content: string }>): { lastBotText: string | null; earlierBotTexts: string[] } {
+  const h = history.slice();
+  if (h.length > 0 && h[h.length - 1].role === 'user') h.pop();
+  const ours = h.reverse().filter((x) => x.role === 'assistant').map((x) => x.content);
+  return { lastBotText: ours[0] ?? null, earlierBotTexts: ours.slice(1, 4) };
 }
 
 // ---------------------------------------------------------------- tokens
@@ -609,7 +623,7 @@ const OWN_ONE_MORE_Q = [/Sepetinizde (\d+) (.+?) var\. Bir tane daha ekleyeyim m
 
 type Anchor = { key: string; start: number; end: number; clause: number };
 type Num = { pos: number; n: number; weak: boolean; partitive: boolean; old?: boolean; ctx?: boolean; dative?: boolean };
-type Grounded = 'name' | 'variant' | 'catref' | 'bot' | 'repeat' | 'partitive' | null;
+type Grounded = 'name' | 'variant' | 'catref' | 'bot' | 'repeat' | 'partitive' | 'pick' | null;
 
 const toNumber = (f: string): number | undefined =>
   /^\d{1,2}$/.test(f) ? Number(f) : /^(\d{1,2})x$|^x(\d{1,2})$/.test(f) ? Number(f.replace(/x/g, '')) : NUM_WORDS[f];
@@ -918,6 +932,21 @@ export function verifyCartChange(input: GroundingInput): GroundingResult {
   type Judged = { op: LlmExtractedItem; keep: boolean; grounded: Grounded; replaced?: boolean; mention?: Mention; trusted?: boolean; via?: string };
   const judged: Judged[] = [];
 
+  // R1b: the answer to a pick of a pack we offered or that is in the cart is the pick's name alone
+  // ("napolitan", "birincide hifaii ve anadolu", "köri olsun bir tane"): the model's pack op with
+  // those picks is grounded by them (TR-052, TR-256, TR-276, TR-392)
+  const earlierBot = (input.earlierBotTexts ?? []).slice(0, 3).map((x) => tokenize(x));
+  for (const b of earlierBot) for (const t of b.toks) t.known = vocab.has(t.f);
+  const packOffered = (id: string) => cartIds.has(id) || (botMentions.get(id) ?? []).length > 0 ||
+    earlierBot.some((b) => (mentionsIn(b, { items: new Map([[id, cat.items.get(id)!]]) }, false).get(id) ?? []).length > 0);
+  const pickSaid = (op: LlmExtractedItem) =>
+    op.optionSelections.length > 0 &&
+    op.optionSelections.every((sel) => {
+      const ws = nameWords(String(sel.optionName ?? '').replace(/\s*\+\s*\d+.*$/, ''));
+      return ws.length > 0 && findSpans(ws, txt).some((pos) => !negated(mk(op.menuItemId, 'full', pos, txt)));
+    });
+  const pickPacks = new Set(input.ops.filter((op) => (op.action === 'add' || op.action === 'set') && isPack(op.menuItemId) && pickSaid(op)).map((op) => op.menuItemId));
+
   input.ops.forEach((op, idx) => {
     if (input.trusted?.has(idx) || (op.action !== 'add' && op.action !== 'set') || !cat.items.has(op.menuItemId)) {
       judged.push({ op, keep: true, grounded: 'name', trusted: true });
@@ -950,6 +979,10 @@ export function verifyCartChange(input: GroundingInput): GroundingResult {
       return;
     }
     // no mention of the product itself
+    if (pickPacks.has(id) && packOffered(id)) {
+      judged.push({ op, keep: true, grounded: 'pick' });
+      return;
+    }
     const inCart = cartIds.has(id);
     const category = catOf(id);
     const lineWords = nameWords(nameOf(id));
@@ -1114,6 +1147,8 @@ export function verifyCartChange(input: GroundingInput): GroundingResult {
   const near = (from: number, to: number, test: (t: Tok) => boolean) => txt.toks.slice(Math.max(0, from), Math.max(0, to + 1)).some(test);
   for (const j of judged) {
     if (!j.keep || (j.op.action !== 'add' && j.op.action !== 'set') || isTrusted(j) || !cat.items.has(j.op.menuItemId)) continue;
+    // the picks of a pack: the model's pack op as it is
+    if (j.grounded === 'pick') continue;
     const id = j.op.menuItemId;
     let said = [...(bound.get(id) ?? []), ...(j.via ? bound.get(j.via) ?? [] : [])];
     if (j.grounded === 'catref') said.push(...catMentioned(catOf(id)).flatMap((c) => bound.get(`cat:${c.category}`) ?? []));

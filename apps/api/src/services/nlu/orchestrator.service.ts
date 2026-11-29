@@ -41,6 +41,7 @@ import {
   sameCategoryFamily,
   spokenNumbers,
   verifyCartChange,
+  groundingBotTexts,
   GroundingReason,
 } from './cart-grounding';
 import { parseOptionPicks } from './option-answer';
@@ -1571,9 +1572,7 @@ export class NluOrchestratorService {
       for (const r of rows) {
         if (!menu.has(r.id)) menu.set(r.id, { menuItemId: r.id, name: r.name, category: r.category ?? '', synonyms: [], description: r.description ?? null });
       }
-      const h = o.history.slice();
-      if (h.length > 0 && h[h.length - 1].role === 'user') h.pop();
-      const lastBotText = [...h].reverse().find((x) => x.role === 'assistant')?.content ?? null;
+      const { lastBotText, earlierBotTexts } = groundingBotTexts(o.history);
       const trusted = new Set(ops.map((op, k) => (o.modelItems.has(op) ? -1 : k)).filter((k) => k >= 0));
       const r = verifyCartChange({
         cart: cart.map((c) => ({
@@ -1587,6 +1586,7 @@ export class NluOrchestratorService {
         ops,
         message: o.userText,
         lastBotText,
+        earlierBotTexts,
         menu: [...menu.values()],
         trusted,
       });

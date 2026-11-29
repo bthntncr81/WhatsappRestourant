@@ -10,7 +10,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { LlmExtractedItem } from '@whatres/shared';
-import { verifyCartChange, GroundingMenuItem, GroundingReason } from '../nlu/cart-grounding';
+import { verifyCartChange, groundingBotTexts, GroundingMenuItem, GroundingReason } from '../nlu/cart-grounding';
 import { toEnglish } from '../customer-text-en';
 
 // [name, category, synonyms, description] — the copy environment menu (hfkopya, 29.11)
@@ -196,7 +196,7 @@ function cartAfter(cart: string, apply: LlmExtractedItem[]): string {
   return [...m].sort((a, b) => a[0].localeCompare(b[0], 'tr')).map(([n, q]) => `${q} ${n}`).join(';');
 }
 
-function run(message: string, o: { cart?: string; ops?: string; last?: string | null; trusted?: number[] } = {}) {
+function run(message: string, o: { cart?: string; ops?: string; last?: string | null; earlier?: string[]; trusted?: number[] } = {}) {
   const cart = o.cart ?? '';
   const ops = opsOf(o.ops ?? '');
   const r = verifyCartChange({
@@ -204,6 +204,7 @@ function run(message: string, o: { cart?: string; ops?: string; last?: string | 
     ops,
     message,
     lastBotText: o.last ?? null,
+    earlierBotTexts: o.earlier,
     menu: MENU,
     trusted: o.trusted ? new Set(o.trusted) : undefined,
   });
@@ -340,4 +341,83 @@ test('R1a: size + parts alone name no pack ("2li tatlılı menü" is no 2\'li Ma
   // no size: the single products of the category are listed as before (EN-215 "2 pieces of sandwich half")
   r = run('I want to order 2 pieces of sandwich half', { ops: "add 1 2'li Yarım Sandviç" });
   assert.match(r.ask!, /^Hangisini istersiniz: /);
+});
+
+// ================================================================ R1b: the answer to a pick is the pick's name alone (8 lost conversations)
+
+test('R1b: "napolitan", "anadolu", "italiano yarım" after our pack offer keep the model\'s pack op with that pick (TR-052, TR-256, TR-127)', () => {
+  let r = run('napolitan', {
+    ops: "add 1 3'lü Makarna + İçecek + Tatlı [Napolitan]",
+    last: "Evet, 3'lü Makarna + İçecek + Tatlı menümüz var (1599 TL). Makarna seçenekleri: Napolitan, Arabiatta, Köri, Pesto, Kremalı Mantarlı. İçecek seçenekleri: Su, Pepsi, Damla Su, İceTea Mango, İceTea Limon, İceTea Şeftali, Seven Up, Tropicana (M. Suyu), Ayran, Yedigün, Büyük Ayran. Lütfen 3 makarna ve 3 içecek seçimlerinizi yazar mısınız?",
+  });
+  assert.equal(r.after, "1 3'lü Makarna + İçecek + Tatlı [Napolitan]");
+  assert.equal(r.ask, null);
+  r = run('anadolu', {
+    ops: "add 1 3'lü Efsane Pizza + Tatlı [Anadolu]",
+    last: "Evet knk, 3'lü Efsane Pizza + Tatlı menümüz var, fiyatı 2149 TL. Tatlı olarak Choco Five (tam) dahil. Pizza seçimlerini (High Five Özel, Anadolu, HİFAİİ, High Five Cheddar, Meat Five) 3 adet olarak belirtir misin?",
+  });
+  assert.equal(r.after, "1 3'lü Efsane Pizza + Tatlı [Anadolu]");
+  r = run('italiano yarım', {
+    ops: "add 1 3'lü Yarım Sandviç + İçecek + Tatlı [İtaliano Yarım]",
+    last: "Merhaba! Evet, 3'lü Yarım Sandviç + İçecek + Tatlı paketimiz tam size göre, fiyatı 1599 TL. Üç yarım sandviç için İtaliano Yarım, Salamanca Yarım veya Füme Cheddar Yarım seçebilirsiniz (karışık da olabilir).",
+  });
+  assert.equal(r.after, "1 3'lü Yarım Sandviç + İçecek + Tatlı [İtaliano Yarım]");
+});
+
+test('R1b: "birincide hifaii ve anadolu" — both packs of the turn stay, the second still without picks (TR-276, TR-275)', () => {
+  const r = run('birincide hifaii ve anadolu', {
+    ops: "add 1 2'li Efsane Pizza + Tatlı [HİFAİİ|Anadolu];add 1 2'li Efsane Pizza + Tatlı",
+    last: "Anladım, iki tatlının farklı olmasını siparişinize not ediyorum. 2'li Efsane Pizza + Tatlı menüsünden 2 adet olacak. Birinci menü için hangi 2 pizzayı istersiniz, ikinci menü için hangi 2 pizzayı istersiniz? Seçenekler: High Five Özel, Anadolu, HİFAİİ, High Five Cheddar, Meat Five.",
+  });
+  assert.equal(r.after, sorted("1 2'li Efsane Pizza + Tatlı [HİFAİİ|Anadolu];1 2'li Efsane Pizza + Tatlı"));
+  assert.equal(r.ask, null);
+});
+
+test('R1b: the pack offered two messages ago — "tamam o zaman ee köri olsun bir tane" (TR-392), "hifaii" (TR-027)', () => {
+  let r = run('tamam o zaman ee köri olsun bir tane', {
+    ops: "add 1 2'li Makarna + İçecek [Köri]",
+    last: 'Pesto acılı değildir, pesto soslu parmesan kremalı bir makarnadır. Makarnanızı Pesto seçmek isterseniz bildirin. Hangi iki makarnayı ve iki içeceği istediğinizi de yazar mısınız?',
+    earlier: [
+      "Köri kırmızı değil, köri sosuyla hazırlanan bir makarnadır. Kırmızı biberli sos istiyorsanız Arabiatta'yı tercih edebilirsiniz. Hangi iki makarnayı istediğinizi ve içeceklerinizi yazar mısınız?",
+      "Tabii, 2'li Makarna + İçecek paketini seçebilirsiniz. Makarna çeşitlerinden hangi iki tanesini istersiniz: Napolitan, Arabiatta, Köri, Pesto veya Kremalı Mantarlı?",
+    ],
+  });
+  assert.equal(r.after, "1 2'li Makarna + İçecek [Köri]");
+  assert.equal(r.ask, null);
+  r = run('hifaii', {
+    ops: "add 1 2'li Efsane Pizza + İçecek + Tatlı [HİFAİİ]",
+    last: 'Harika seçim! 2 pizzanın ikincisini ve 2 içeceğin seçimlerini belirtir misiniz? Pizza seçenekleri: High Five Özel, Anadolu, HİFAİİ, High Five Cheddar, Meat Five.',
+    earlier: ["Evet, 2'li Efsane Pizza + İçecek + Tatlı menüsümüz var, fiyatı 1649.00 TL. Siparişinizi vermek ister misiniz?"],
+  });
+  assert.equal(r.after, "1 2'li Efsane Pizza + İçecek + Tatlı [HİFAİİ]");
+});
+
+test('R1b: no pick without our pack offer, a pick the customer did not say or refused is not grounded', () => {
+  // no pack in our messages or the cart
+  let r = run('napolitan', { ops: "add 1 3'lü Makarna + İçecek + Tatlı [Napolitan]", last: 'Merhaba, size nasıl yardımcı olabilirim?' });
+  assert.equal(r.after, '');
+  // the model invented a pick
+  const last = "Evet, 3'lü Makarna + İçecek + Tatlı menümüz var (1599 TL). Makarna seçenekleri: Napolitan, Arabiatta, Köri, Pesto, Kremalı Mantarlı.";
+  r = run('napolitan', { ops: "add 1 3'lü Makarna + İçecek + Tatlı [Napolitan|Pesto]", last });
+  assert.equal(r.after, '');
+  // a refused pick
+  r = run('napolitan olmasın', { ops: "add 1 3'lü Makarna + İçecek + Tatlı [Napolitan]", last });
+  assert.equal(r.after, '');
+});
+
+test('R1b: the pack op keeps the model\'s quantity ("birincisi cazip pizza" after "… menüden iki tane kaç para", TR-405)', () => {
+  const r = run('birincisi cazip pizza', {
+    ops: "add 2 2'li Eko Pizza + İçecek + Tatlı [Cazip Pizza]",
+    last: "2'li Eko Pizza + İçecek + Tatlı menümüz 1099.00 TL. Siparişinize eklemek ister misiniz?",
+  });
+  assert.equal(r.after, "2 2'li Eko Pizza + İçecek + Tatlı [Cazip Pizza]");
+});
+
+test('R1b wiring: the orchestrator passes our last message and up to three before it, newest first', () => {
+  const h: Array<{ role: 'user' | 'assistant'; content: string }> = [
+    { role: 'assistant', content: 'b1' }, { role: 'user', content: 'u1' }, { role: 'assistant', content: 'b2' }, { role: 'assistant', content: 'b3' },
+    { role: 'user', content: 'u2' }, { role: 'assistant', content: 'b4' }, { role: 'user', content: 'u3' }, { role: 'assistant', content: 'b5' }, { role: 'user', content: 'bu mesaj' },
+  ];
+  assert.deepEqual(groundingBotTexts(h), { lastBotText: 'b5', earlierBotTexts: ['b4', 'b3', 'b2'] });
+  assert.deepEqual(groundingBotTexts([{ role: 'user', content: 'merhaba' }]), { lastBotText: null, earlierBotTexts: [] });
 });
