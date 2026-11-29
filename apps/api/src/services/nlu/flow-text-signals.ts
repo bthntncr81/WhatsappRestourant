@@ -1191,7 +1191,7 @@ export function isBareMenuMention(raw: string): boolean {
 // "yetkiliyle", "temsilciye"; never "sorumluluk", "temsilcilik", "operatörüm"
 // (an operator is counted only with a connect / talk verb, below).
 // STRONG: asks for a person by itself (with a request verb, or alone).
-const HUMAN_STRONG_TR = /\b(yetkili(ye|yle|le|yi|niz|nize|nizle|lerle|lerden|den)?|yetkili biri\w*|temsilci(ye|yle|le|yi|niz|nizle|den)?|mudurle|mudurunuz|mudurunuzle|mudurunuze|muduru|muduruyle|patron(la|a|u|unuz|unuzla|uyla|unuza)?|sorumlu(ya|yla|su|suyla|nuz|nuzla)?|canli destek|musteri hizmetleri|biri(yle|siyle) (gorus|konus)\w*|telefonla (gorus|konus)\w*|beni arayin|beni arasin)\b/;
+const HUMAN_STRONG_TR = /\b(yetkili(ye|yle|le|yi|niz|nize|nizle|lerle|lerden|den)?|yetkili biri\w*|temsilci(ye|yle|le|yi|niz|nizle|den)?|mudurle|mudurunuz|mudurunuzle|mudurunuze|muduru|muduruyle|sorumlu(ya|yla|su|suyla|nuz|nuzla)?|canli destek|musteri hizmetleri|biri(yle|siyle) (gorus|konus)\w*|telefonla (gorus|konus)\w*|beni arayin|beni arasin)\b/;
 // WEAK (review 29.11 A2): a person only with a TALK verb — "insan gibi pişmiş
 // 2 lahmacun", "2 insan için menü", "insan başı", "personel menü istiyorum",
 // "personeliniz çok ilgiliydi", "sen insan mısın" are not requests;
@@ -1199,6 +1199,11 @@ const HUMAN_STRONG_TR = /\b(yetkili(ye|yle|le|yi|niz|nize|nizle|lerle|lerden|den
 const HUMAN_WEAK_TR = /\b(insan|insanla|insana|insani|insanin|insanlarla|bir insan|personel(le|e|iniz|inizle|inize)?|gercek (bir )?(kisi|insan)\w*|bot degil\w*)\b/;
 const HUMAN_TALK_VERB = /\b(gorus\w*|konus\w*|bagla\w*|aktar\w*|yonlendir\w*)\b/;
 const HUMAN_REQUEST_VERB = /\b(ister|istiyorum|istiyoruz|isterim|lazim|verin|yazsin|ilgilensin|ara|arayin|arasin|arar misiniz)\b/;
+// "patron" alone is a menu name ("Patron burger istiyorum", "1 patron kebap
+// verin", "patron dürüm lazım" — review 29.11 third, ORTA-1): only an inflected
+// form with a talk / request verb ("patronla görüşmek istiyorum", "patronunuzu
+// verin", "patrona bağlayın").
+const PATRON_REQUEST = /\bpatron(la|a|u|unuz|unuzla|unuzu|unuza|uyla|unla)\b/;
 /** Words that may stand next to a bare request word ("evet yetkili", "temsilci lütfen", "canlı destek hemen"). */
 const HUMAN_FILLER = new Set(['lutfen', 'acil', 'hemen', 'bir', 'biri', 'ile', 'evet', 'ya', 'abi', 'hocam', 'merhaba', 'selam', 'simdi', 'rica', 'ederim', 'bana', 'var', 'mi', 'yok', 'mu', 'please', 'now', 'hi', 'hello']);
 const OPERATOR_REQUEST = /\boperator(e|le|la|u|un)?\b.*\b(bagla\w*|aktar\w*|konus\w*|gorus\w*|yonlendir\w*)|\b(bagla\w*|aktar\w*) .*\boperator/;
@@ -1340,11 +1345,12 @@ function humanRequestIn(t: string): boolean {
   if (HUMAN_WEAK_TR.test(t) && HUMAN_TALK_VERB.test(t)) return true;
   // "bot değil insan olsun lütfen": a person instead of the bot
   if (/\b(bir |gercek (bir )?)?insan olsun\b/.test(t)) return true;
+  if (PATRON_REQUEST.test(t) && (HUMAN_TALK_VERB.test(t) || HUMAN_REQUEST_VERB.test(t))) return true;
   if (HUMAN_STRONG_TR.test(t)) {
     if (HUMAN_TALK_VERB.test(t) || HUMAN_REQUEST_VERB.test(t)) return true;
     // "yetkili var mı", "canlı destek yok mu" — only right after the request word
     // ("yetkili servis gibi hızlı olsun" is not a request)
-    if (/\b(yetkili|temsilci|mudur\w*|sorumlu|destek|patron\w*) (var mi|yok mu|olsun)\b/.test(t)) return true;
+    if (/\b(yetkili|temsilci|mudur\w*|sorumlu|destek) (var mi|yok mu|olsun)\b/.test(t)) return true;
     // a bare request word: "yetkili", "evet yetkili", "temsilci lütfen" (not "yetkili bayi misiniz")
     return onlyHumanWordAndFiller(t, HUMAN_STRONG_TR);
   }
