@@ -657,3 +657,12 @@ test('review 29.11 third DÜŞÜK-8: «bir insan lazım», «need a human», «m
   assert.ok(!isHumanRequest('adrese gelince beni arayın'));
   assert.ok(!isExplicitHumanRequest('nakit, beni arayın'));
 });
+
+test('review 29.11 third DÜŞÜK-9: only a withdrawal aimed at the person closes an open request — «personel menü istemiyorum» declines a menu', async () => {
+  const { isHumanRequestWithdrawn } = await import('../nlu/flow-text-signals');
+  for (const t of ['personel menü istemiyorum', 'Personel menüsüne gerek yok', 'insan gibi pişmiş lahmacun istemiyorum', 'manager menu, no need for fries', 'yetkili bayi değilseniz istemiyorum kola'])
+    assert.ok(!isHumanRequestWithdrawn(t, { bare: false }), `not a withdrawal: ${t}`);
+  for (const t of ['yetkiliye gerek yok', 'tamam yetkiliye gerek kalmadı', 'yetkili istemiyorum artık', 'hayır yetkiliyle görüşmek istemiyorum', 'personelle konuşmaya gerek yok',
+    'aramanıza gerek yok', 'no need for a manager anymore', "I don't need a human", 'never mind the manager', 'müdürünüzle görüşmekten vazgeçtim'])
+    assert.ok(isHumanRequestWithdrawn(t, { bare: false }), `withdrawal: ${t}`);
+});

@@ -1133,6 +1133,11 @@ function onlyHumanWordAndFiller(t: string, word: RegExp): boolean {
   return rest.every((w) => HUMAN_FILLER.has(w));
 }
 
+const WITHDRAW_WHO = '(yetkili\\w*|insan\\w*|temsilci\\w*|mudur\\w*|personel\\w*|aramaniz\\w*|someone|somebody|staff|manager|person|human)';
+const WITHDRAW_WORD = '(gerek (yok|kalmadi)|vazgectim|bosver\\w*|istemiyorum|never ?mind|no need|not needed|dont need|don t need|forget it|cancel)';
+const WITHDRAW_GAP = '((gorus\\w*|konus\\w*|bagla\\w*|aktar\\w*|ile|de|da|artik|bir|biri\\w*|for|a|an|the|to|with|any|your|talk|speak|i|we|anymore) )*';
+const WITHDRAW_PERSON = new RegExp(`\\b${WITHDRAW_WHO} ${WITHDRAW_GAP}${WITHDRAW_WORD}\\b|\\b${WITHDRAW_WORD} ${WITHDRAW_GAP}${WITHDRAW_WHO}\\b`);
+
 /**
  * The customer withdraws a request for a person: "boşver gerek kalmadı",
  * "tamam yetkiliye gerek yok", "never mind", "no need anymore".
@@ -1150,11 +1155,13 @@ export function isHumanRequestWithdrawn(raw: string, opts: { bare?: boolean } = 
   const ws = t.split(' ').filter(Boolean);
   const bare = ws.length > 0 && ws.length <= 8 && ws.every((w) => FILL.has(w)) &&
     /\b(bosver\w*|gerek kalmadi|gerek yok|vazgectim|ihtiyac kalmadi|never ?mind|no need|not needed|its fine|it s fine|all good|forget it)\b/.test(t);
-  const person = /\b(yetkili\w*|insan\w*|temsilci\w*|mudur\w*|personel\w*|aramaniz\w*|someone|somebody|staff|manager|person|human)\b/.test(t);
-  const withdraw = /\b(gerek (yok|kalmadi)|vazgectim|bosver\w*|istemiyorum|never ?mind|no need|not needed|dont need|don t need|forget it|cancel)\b/.test(t);
   // `bare: false` (review 29.11 A9): a bare "gerek yok" may answer another
   // question (an upsell, a sauce) — only a withdrawal that names the person.
-  return (opts.bare !== false && bare) || (person && withdraw);
+  // Aimed AT the person (review 29.11 third, DÜŞÜK-9): "yetkiliye gerek yok",
+  // "yetkiliyle görüşmek istemiyorum", "no need for a manager" — the person and
+  // the withdrawal side by side, only talk verbs / small words between. "personel
+  // menü istemiyorum" declines a menu, not the request.
+  return (opts.bare !== false && bare) || WITHDRAW_PERSON.test(` ${t} `);
 }
 
 /**
