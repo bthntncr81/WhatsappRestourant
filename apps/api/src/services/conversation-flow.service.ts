@@ -336,6 +336,12 @@ export class ConversationFlowService {
       if (guardPhases.includes(currentPhase)) {
         const allClosed = await storeService.areAllStoresClosed(tenantId);
         if (allClosed) {
+          // A request for a person still reaches the staff (review 29.11 A10):
+          // recorded, "we are closed, we will get back when we open".
+          if (message.kind === 'TEXT' && message.text && conversation.flowSubState !== 'SURVEY_COMMENT' && isHumanRequest(message.text)) {
+            await this.handleHumanRequest(ctx, message.text);
+            return;
+          }
           // Only send if last outbound wasn't already the closed message
           const lastOut = await prisma.message.findFirst({
             where: { conversationId, tenantId, direction: 'OUT' },

@@ -39,7 +39,7 @@ import { whatsappProviderService } from '../whatsapp-provider.service';
 import { chatbotService } from '../chatbot.service';
 import { whisperService } from '../nlu/whisper.service';
 import { TEMPLATES } from '../message-templates';
-import { humanHandoffService, HUMAN_FORWARDED_REPLY } from '../human-handoff.service';
+import { humanHandoffService, HUMAN_FORWARDED_REPLY, HUMAN_CLOSED_REPLY } from '../human-handoff.service';
 import type { GeoCheckResult, MessageDto, WhatsAppWebhookPayload } from '@whatres/shared';
 
 const fake = prismaClient as unknown as FakePrisma;
@@ -1497,4 +1497,20 @@ test('A9: «iptal» cancels the order but keeps the person request open; «sıf�
   const closes2 = stub(humanHandoffService, 'close', async () => undefined);
   await send('sıfırla');
   assert.equal(closes2.length, 1);
+});
+
+test('A10: every store closed — «yetkiliyle görüşmek istiyorum» is recorded for the staff and answered "closed, we get back when we open"; an order message still gets the closed text', async () => {
+  const s = setupFlow({ phase: 'IDLE', order: null });
+  stub(storeService, 'areAllStoresClosed', async () => true);
+  await send('yetkiliyle görüşmek istiyorum');
+  assert.ok(personRequested(), `not recorded: ${bodies(s.sent)}`);
+  assert.ok(said(s.sent, new RegExp(HUMAN_CLOSED_REPLY.slice(0, 40))), bodies(s.sent));
+  assert.ok(!said(s.sent, new RegExp(TEMPLATES.storeClosed.slice(0, 20))), bodies(s.sent));
+  resetAll();
+
+  const o = setupFlow({ phase: 'IDLE', order: null });
+  stub(storeService, 'areAllStoresClosed', async () => true);
+  await send('2 lahmacun');
+  assert.ok(!personRequested());
+  assert.deepEqual(o.sent.map((m) => m.body), [TEMPLATES.storeClosed]);
 });
