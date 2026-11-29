@@ -491,9 +491,15 @@ test('PAYMENT_METHOD: the choice follows the last "no"; "kapıda kartla" is card
     assert.equal(f.cashPayments.length + f.cardPayments.length + f.statusChanges.length, 0, `${t}: ${bodies(f)}`);
     assert.ok(asked(f, 'pay_cash'), `${t}: the payment buttons again`);
   });
-  await each(['nakit değil kartla', 'kapıda değil kartla'], { phase: 'PAYMENT_METHOD_SELECTION' }, (f, t) => {
+  // Refusing the door is the online card
+  await each(['kapıda değil kartla'], { phase: 'PAYMENT_METHOD_SELECTION' }, (f, t) => {
     assert.equal(f.cashPayments.length, 0, t);
     assert.equal(f.cardPayments.length, 1, `${t}: online card: ${bodies(f)}`);
+  });
+  // A bare card after "no cash" (online not set up in this fixture): card at the door (owner default 29.11)
+  await each(['nakit değil kartla'], { phase: 'PAYMENT_METHOD_SELECTION' }, (f, t) => {
+    assert.equal(f.cardPayments.length, 0, `${t}: ${bodies(f)}`);
+    assert.ok(said(f, /Ödeme: Kapıda kredi kartı/), `${t}: card at the door: ${bodies(f)}`);
   });
   await each(['kapıda kartla ödeyeceğim', 'kapıda nakit değil kartla'], { phase: 'PAYMENT_METHOD_SELECTION' }, (f, t) => {
     assert.equal(f.cardPayments.length, 0, `${t}: ${bodies(f)}`);

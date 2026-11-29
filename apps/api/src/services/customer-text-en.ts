@@ -166,6 +166,8 @@ const PHRASES: Array<[string, string]> = [
   ['Lütfen 1-5 arası bir puan verin veya butonlardan seçim yapın.', 'Please give a rating from 1 to 5 or use the buttons.'],
   ['Lütfen yazılı mesaj gönderin.', 'Please send a text message.'],
   ['Lütfen butonlardan birini seçin.', 'Please choose one of the buttons.'],
+  [TEMPLATES.cardWhereQuestion.body, 'Would you like to pay by card at the door, or online now?'],
+  [TEMPLATES.cardWhereQuestionPickup.body, 'Would you like to pay by card at the counter, or online now?'],
   [TEMPLATES.onlinePaymentUnavailable, 'Online payment is not available right now. You can pay cash or card on delivery.'],
   [TEMPLATES.onlinePaymentUnavailablePickup, 'Online payment is not available right now. You can pay cash or card at the counter.'],
   ['Ödeme linki oluşturulamadı. Nakit ödemek için "nakit" yazın.', 'The payment link could not be created. Type "cash" to pay in cash.'],

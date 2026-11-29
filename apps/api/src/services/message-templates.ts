@@ -405,6 +405,22 @@ export const TEMPLATES = {
   // The online card link could not be created (iyzico not set up for the
   // tenant, or an iyzico error). The reason goes to the log and to the staff;
   // the customer only learns that online payment is off and what is left.
+  // A bare "kart" when online payment is set up: one question (owner default 29.11)
+  cardWhereQuestion: {
+    body: 'Kartla kapıda mı ödemek istersiniz, yoksa şimdi online mı?',
+    buttons: [
+      { id: 'pay_card_door', title: 'Kart (kapıda)' },
+      { id: 'pay_card_online', title: 'Online Kredi Kartı' },
+    ],
+  },
+  cardWhereQuestionPickup: {
+    body: 'Kartla kasada mı ödemek istersiniz, yoksa şimdi online mı?',
+    buttons: [
+      { id: 'pay_card_door', title: 'Kart (kasada)' },
+      { id: 'pay_card_online', title: 'Online Kredi Kartı' },
+    ],
+  },
+
   onlinePaymentUnavailable:
     'Online ödeme şu an kullanılamıyor. Kapıda nakit ya da kart ile ödeyebilirsiniz.',
   onlinePaymentUnavailablePickup:

@@ -219,9 +219,9 @@ function assertNoLeak(sent: Sent[]) {
 
 // ---------------------------------------------------------------- (a) iyzico not set up
 
-test('kart without iyzico keys: "online payment is off", door choices again, one staff notice, no error text', async () => {
+test('online button without iyzico keys (stale button): "online payment is off", door choices again, one staff notice, no error text', async () => {
   const s = setupFlow({ iyzico: false });
-  await send('kart');
+  await send('Online Kredi Kartı', 'pay_card_online');
 
   assertNoLeak(s.sent);
   assert.equal(s.fetches.length, 0, 'iyzico never called');
@@ -243,7 +243,7 @@ test('kart without iyzico keys: "online payment is off", door choices again, one
 
 test('after the failure: a typed "kart" is card at the door, the buttons stay without online, no second notice', async () => {
   const s = setupFlow({ iyzico: false });
-  await send('kart');
+  await send('Online Kredi Kartı', 'pay_card_online');
   assert.equal(s.staff.length, 1);
 
   // An unclear reply re-sends the choice: still no online button
@@ -270,7 +270,7 @@ test('after the failure: a typed "kart" is card at the door, the buttons stay wi
 
 test('pickup without iyzico keys: the counter wording and counter buttons', async () => {
   const s = setupFlow({ iyzico: false, deliveryType: 'PICKUP' });
-  await send('kartla ödeyeceğim');
+  await send('Online Kredi Kartı', 'pay_card_online');
   assertNoLeak(s.sent);
   assert.ok(s.sent.some((m) => m.body === TEMPLATES.onlinePaymentUnavailablePickup), bodies(s.sent));
   assert.deepEqual(lastButtons(s.sent)?.buttons?.map((b) => b.title), ['Nakit (kasada)', 'Kart (kasada)']);
@@ -290,18 +290,63 @@ test('an iyzico error answer (keys set, request refused) is not shown either', a
 
 // ---------------------------------------------------------------- iyzico set up: unchanged
 
-test('iyzico set up: the choice shows the online button, "kart" sends the link, no staff notice', async () => {
+test('iyzico set up: the choice shows the online button, the online button sends the link, no staff notice', async () => {
   const s = setupFlow({ iyzico: true });
   await send('hmm');
   assert.deepEqual(lastButtons(s.sent)?.buttons?.map((b) => b.id), ['pay_cash', 'pay_card_door', 'pay_card_online']);
 
   s.sent.length = 0;
-  await send('kart');
+  await send('Online Kredi Kartı', 'pay_card_online');
   assert.equal(s.fetches.length, 1, 'iyzico checkout requested');
   assert.deepEqual(s.sent.map((m) => m.body), [TEMPLATES.paymentLinkSent('https://pay.test/checkout/tok-1')]);
   assert.equal(s.conv.phase, 'PAYMENT_PENDING');
   assert.equal(s.staff.length, 0);
   assert.equal(s.conv.flowMetadata, null, 'nothing written to flowMetadata');
+});
+
+// ---------------------------------------------------------------- bare "kart" (owner default 29.11)
+
+test('bare "kart", online set up: ONE question (door / online), nothing submitted, no link yet', async () => {
+  const s = setupFlow({ iyzico: true });
+  await send('kart');
+  assert.equal(s.fetches.length, 0, bodies(s.sent));
+  assert.equal(s.submitted.length, 0);
+  const q = lastButtons(s.sent);
+  assert.equal(q?.body, TEMPLATES.cardWhereQuestion.body);
+  assert.deepEqual(q?.buttons?.map((b) => b.id), ['pay_card_door', 'pay_card_online']);
+  assert.equal(s.conv.phase, 'PAYMENT_METHOD_SELECTION');
+});
+
+test('bare "kart" again after the question → card at the door; "online" → the link', async () => {
+  const s = setupFlow({ iyzico: true });
+  await send('kart');
+  s.sent.length = 0;
+  await send('kart');
+  assert.equal(s.submitted.length, 1, bodies(s.sent));
+  assert.equal(s.submitted[0][2].paymentMethod, 'CREDIT_CARD');
+  assert.equal(s.fetches.length, 0);
+
+  const o = setupFlow({ iyzico: true });
+  await send('kart');
+  await send('online kartla');
+  assert.equal(o.fetches.length, 1, bodies(o.sent));
+});
+
+test('bare "kart", online NOT set up: card at the door at once, no question, no staff notice, no online button ever', async () => {
+  const s = setupFlow({ iyzico: false });
+  await send('hmm');
+  assert.deepEqual(lastButtons(s.sent)?.buttons?.map((b) => b.id), ['pay_cash', 'pay_card_door']);
+  await send('kartla ödeyeceğim');
+  assert.equal(s.submitted.length, 1, bodies(s.sent));
+  assert.equal(s.submitted[0][2].paymentMethod, 'CREDIT_CARD');
+  assert.equal(s.staff.length, 0);
+  assert.equal(s.fetches.length, 0);
+  assertNoLeak(s.sent);
+});
+
+test('English: the door / online question', () => {
+  assert.equal(toEnglish(TEMPLATES.cardWhereQuestion.body), 'Would you like to pay by card at the door, or online now?');
+  assert.equal(toEnglish(TEMPLATES.cardWhereQuestionPickup.body), 'Would you like to pay by card at the counter, or online now?');
 });
 
 // ---------------------------------------------------------------- English

@@ -2596,6 +2596,29 @@ export class ConversationFlowService {
       return this.handleCardDoorPayment(ctx);
     }
 
+    // A bare "kart" / "card" (owner default 29.11, holdout: 13 of 55 faults): most
+    // customers mean card AT THE DOOR / COUNTER, but it started an online link.
+    // Online payment not set up → it is the card at the door; set up → ONE
+    // question with two buttons; asked already for this order → card at the door.
+    // "kapıda değil kartla" / "not at the door" refuses the door: that is the online card.
+    const doorRefused = /\b(kapida|kasada|door|counter)\s+(degil|olmasin|istemiyorum)|\bnot\s+(at\s+the\s+)?(door|counter)/.test(deaccentTr(raw));
+    if (
+      !buttonId &&
+      !doorRefused &&
+      this.matchesKeyword(choiceText, CARD_KEYWORDS) &&
+      !/\b(online|link|internet|internetten)/.test(choiceText)
+    ) {
+      const orderId = ctx.conversation.activeOrderId;
+      if (!(await this.onlinePaymentConfigured(ctx.tenantId)) || this.flowMetaValue(ctx, 'cardWhereAsked') === orderId) {
+        return this.handleCardDoorPayment(ctx);
+      }
+      await this.writeFlowMeta(ctx.conversationId, { cardWhereAsked: orderId ?? undefined });
+      const order = await this.getActiveOrder(ctx);
+      const q = order?.deliveryType === 'PICKUP' ? TEMPLATES.cardWhereQuestionPickup : TEMPLATES.cardWhereQuestion;
+      await whatsappService.sendInteractiveButtons(ctx.tenantId, ctx.conversationId, q.body, q.buttons);
+      return 'PAYMENT_METHOD_SELECTION';
+    }
+
     if (buttonId === 'pay_card_online' || buttonId === 'pay_card' || this.matchesKeyword(choiceText, CARD_KEYWORDS)) {
       return this.handleCardPayment(ctx);
     }
@@ -3055,6 +3078,21 @@ export class ConversationFlowService {
     }
 
     return this.offerPaymentWithoutOnline(ctx, orderId);
+  }
+
+  /** Online card payment is set up for the tenant (iyzico keys present). */
+  private async onlinePaymentConfigured(tenantId: string): Promise<boolean> {
+    const t = await prisma.tenant.findUnique({ where: { id: tenantId }, select: { iyzicoApiKey: true, iyzicoSecretKey: true } });
+    return !!(t?.iyzicoApiKey && t?.iyzicoSecretKey);
+  }
+
+  /** One flowMetadata value (turn-start snapshot). */
+  private flowMetaValue(ctx: FlowContext, key: string): unknown {
+    try {
+      return JSON.parse(ctx.conversation.flowMetadata || '{}')?.[key];
+    } catch {
+      return undefined;
+    }
   }
 
   /** This order's online card link already failed in this conversation (flowMetadata, turn-start snapshot). */
@@ -4372,7 +4410,10 @@ export class ConversationFlowService {
     // Check if this is a pickup order to adjust button labels
     const order = await this.getActiveOrder(ctx);
     const isPickup = order?.deliveryType === 'PICKUP';
-    const online = opts.online ?? !this.onlinePaymentMarkedUnavailable(ctx, ctx.conversation.activeOrderId);
+    // No online button when online payment is not set up for the tenant (29.11)
+    const online =
+      opts.online ??
+      (!this.onlinePaymentMarkedUnavailable(ctx, ctx.conversation.activeOrderId) && (await this.onlinePaymentConfigured(ctx.tenantId)));
     const keep = (b: { id: string }) => online || b.id !== 'pay_card_online';
 
     if (isPickup) {
