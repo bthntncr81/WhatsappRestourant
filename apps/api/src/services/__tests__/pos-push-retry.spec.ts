@@ -348,9 +348,11 @@ test('pos-alerts: only this tenant, open, given-up in the last 24 h, not yet in 
   const { posIntegrationService: svc } = await import('../pos-integration.service');
   const fakeP = (await import('../../db/prisma')).default as any;
   let where: any;
+  let args: any;
   fakeP.__handlers.order = {
     findMany: async (a: any) => {
       where = a.where;
+      args = a;
       return [{ id: 'o9', orderNumber: 12, posPushFailedAt: new Date('2026-11-29T10:00:00Z'), posPushLastError: 'POS yanıt vermedi (zaman aşımı)' }];
     },
   };
@@ -360,6 +362,8 @@ test('pos-alerts: only this tenant, open, given-up in the last 24 h, not yet in 
   assert.equal(where.externalOrderId, null);
   assert.deepEqual(where.status, { notIn: ['DRAFT', 'CANCELLED', 'DELIVERED'] });
   assert.equal(+where.posPushFailedAt.gte, +now - 24 * 3600 * 1000);
+  assert.deepEqual(args.orderBy, { posPushFailedAt: 'desc' }, 'the newest 20, not the oldest');
+  assert.equal(args.take, 20);
   assert.deepEqual(out, [{ orderId: 'o9', orderNumber: 12, failedAt: '2026-11-29T10:00:00.000Z', reason: 'POS yanıt vermedi (zaman aşımı)' }]);
 });
 
