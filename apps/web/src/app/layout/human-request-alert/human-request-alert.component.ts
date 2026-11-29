@@ -4,6 +4,9 @@ import { HumanRequestDto, InboxService } from '../../services/inbox.service';
 import { OrderService, PosFailureAlertDto } from '../../services/order.service';
 import { NotificationService } from '../../services/notification.service';
 import { AuthService } from '../../services/auth.service';
+import { afterRing, planRing, RingState } from './ring-plan';
+
+const RING_STATE_KEY = 'otorder_uyari_calan';
 
 /** Names shown in the banner; the rest is "+N kişi daha" (29.11: ~50 open requests covered half the screen). */
 const MAX_NAMES = 3;
@@ -17,9 +20,12 @@ const MAX_NAMES = 3;
  *     push gave up after all retries rings the same way and stays on the
  *     banner while it is open — a tenant without notify phones must not miss it.
  *
- * Sound (review 28.11): an alert counts as rung only when the sound really
- * played (or sound is off) — a browser that blocked autoplay is retried on
- * the next poll, after the first click / key on the page unlocks audio.
+ * Sound (ring-plan.ts, manager 29.11): a NEW alert rings once (3 beeps), then
+ * only the banner and badge stay; while something is open a 1-beep reminder
+ * at most every 2 minutes. What rang is kept in sessionStorage, so a page
+ * change or reload does not ring again. An alert counts as rung only when
+ * the sound really played (or sound is off) — a blocked autoplay is retried
+ * on the next poll, after the first click / key unlocks audio.
  * Sound off: banner and title still show. A system notification only with
  * permission already granted (never asked from here).
  */
@@ -123,8 +129,8 @@ export class HumanRequestAlertComponent implements OnInit, OnDestroy {
   posFailures = signal<PosFailureAlertDto[]>([]);
   shownNames = computed(() => this.unseen().slice(0, MAX_NAMES));
   moreNames = computed(() => Math.max(0, this.unseen().length - MAX_NAMES));
-  /** Rung alert keys: "h:<conversationId>" / "p:<orderId>". */
-  private rung = new Set<string>();
+  /** Rung alert keys ("h:<conversationId>" / "p:<orderId>") + last ring time, per browser session. */
+  private ringState: RingState = this.loadRingState();
   private ringing = false;
   private timer: ReturnType<typeof setInterval> | null = null;
   private titleTimer: ReturnType<typeof setInterval> | null = null;
@@ -158,19 +164,20 @@ export class HumanRequestAlertComponent implements OnInit, OnDestroy {
   }
 
   private poll(): void {
+    // Both lists first, then ONE sound decision (two separate decisions rang twice)
+    let pending = 2;
+    const done = () => {
+      if (--pending === 0) this.afterPoll();
+    };
     this.inbox.getHumanRequests().subscribe({
-      next: (res) => {
-        this.unseen.set((res.data || []).filter((r) => !r.seen));
-        this.afterPoll();
-      },
-      error: () => undefined,
+      next: (res) => this.unseen.set((res.data || []).filter((r) => !r.seen)),
+      error: () => done(),
+      complete: () => done(),
     });
     this.orders.getPosAlerts().subscribe({
-      next: (res) => {
-        this.posFailures.set(res.data || []);
-        this.afterPoll();
-      },
-      error: () => undefined,
+      next: (res) => this.posFailures.set(res.data || []),
+      error: () => done(),
+      complete: () => done(),
     });
   }
 
@@ -182,25 +189,49 @@ export class HumanRequestAlertComponent implements OnInit, OnDestroy {
     for (const p of this.posFailures()) {
       live.set(`p:${p.orderId}`, { title: "POS'a ulaşmayan sipariş", body: `#${p.orderNumber || '—'} — elle girin`, tag: p.orderId });
     }
-    // Opened (or gone) alerts are forgotten: if they come back, they ring again
-    for (const k of [...this.rung]) if (!live.has(k)) this.rung.delete(k);
-    const fresh = [...live.entries()].filter(([k]) => !this.rung.has(k));
-    if (fresh.length > 0 && !this.ringing) void this.ring(fresh);
+    const plan = planRing([...live.keys()], this.ringState, Date.now());
+    this.ringState = plan.state;
+    this.saveRingState();
+    if (plan.action !== 'none' && !this.ringing) {
+      const first = live.get(plan.mark[0] ?? [...live.keys()][0])!;
+      void this.ring(plan.action === 'new' ? 3 : 1, plan.mark, plan.action === 'new' ? first : null);
+    }
     const n = live.size;
     if (n > 0) this.startTitle(n);
     else this.stopTitle();
   }
 
-  private async ring(fresh: Array<[string, { title: string; body: string; tag: string }]>): Promise<void> {
+  private async ring(beeps: number, mark: string[], notice: { title: string; body: string; tag: string } | null): Promise<void> {
     this.ringing = true;
     try {
-      const played = await this.sound.playHumanRequestAlert();
+      const played = await this.sound.playHumanRequestAlert(beeps);
       // Remembered only when it really rang (or sound is off): a blocked
       // autoplay is retried on the next poll
-      if (played || !this.sound.soundEnabled()) fresh.forEach(([k]) => this.rung.add(k));
-      this.systemNotice(fresh[0][1]);
+      if (played || !this.sound.soundEnabled()) {
+        this.ringState = afterRing(this.ringState, mark, Date.now());
+        this.saveRingState();
+      }
+      if (notice) this.systemNotice(notice);
     } finally {
       this.ringing = false;
+    }
+  }
+
+  private loadRingState(): RingState {
+    try {
+      const v = JSON.parse(sessionStorage.getItem(RING_STATE_KEY) || 'null');
+      if (v && Array.isArray(v.rung) && typeof v.lastRingAt === 'number') return v;
+    } catch {
+      /* private mode / blocked storage: in-memory only */
+    }
+    return { rung: [], lastRingAt: 0 };
+  }
+
+  private saveRingState(): void {
+    try {
+      sessionStorage.setItem(RING_STATE_KEY, JSON.stringify(this.ringState));
+    } catch {
+      /* in-memory only */
     }
   }
 

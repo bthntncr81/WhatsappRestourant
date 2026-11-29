@@ -61,15 +61,29 @@ export class NotificationService {
    * "Customer wants a person": three rings. Returns false when sound is off
    * or the browser blocked playback (the banner still shows).
    */
-  async playHumanRequestAlert(): Promise<boolean> {
+  async playHumanRequestAlert(times = 3): Promise<boolean> {
     if (!this.soundEnabled()) return false;
-    let ok = false;
-    for (let i = 0; i < 3; i++) {
-      ok = (await this.playOnceChecked()) || ok;
-      await new Promise((r) => setTimeout(r, 1500));
+    // Silent test mode (29.11: a test panel kept ringing on the owner's speakers):
+    // localStorage otorder_ses_sinama = "sessiz" → only the log line, no audio.
+    if (this.silentTest()) {
+      console.info(`[insan-istegi] ses calindi (sessiz sinama, ${times} bip)`);
+      return true;
     }
-    console.info(`[insan-istegi] ses ${ok ? 'calindi' : 'calinamadi (tarayici engeli)'}`);
+    let ok = false;
+    for (let i = 0; i < times; i++) {
+      ok = (await this.playOnceChecked()) || ok;
+      if (i < times - 1) await new Promise((r) => setTimeout(r, 1500));
+    }
+    console.info(`[insan-istegi] ses ${ok ? 'calindi' : 'calinamadi (tarayici engeli)'} (${times} bip)`);
     return ok;
+  }
+
+  private silentTest(): boolean {
+    try {
+      return localStorage.getItem('otorder_ses_sinama') === 'sessiz';
+    } catch {
+      return false;
+    }
   }
 
   /** Reuses the element unlocked by the first click (Safari / iPad block new ones). */
