@@ -450,6 +450,11 @@ model Order {
   discountAmount  Decimal?    @db.Decimal(10, 2) // İndirim tutarı
   rejectionReason String?     // Reason text when restaurant rejects
   externalOrderId String?     // POS order ID
+  // POS push retry (28.11.2026): a failed push is retried by the worker 1, 5, 15 min later
+  posPushAttempts  Int       @default(0)  // pushes tried so far (first push included)
+  posPushNextAt    DateTime? // next retry due (null = nothing scheduled)
+  posPushLastError String?   // short reason, max 300 chars, never a secret
+  posPushFailedAt  DateTime? // the last retry failed too: staff must enter it by hand
   createdAt       DateTime    @default(now())
   updatedAt       DateTime    @updatedAt
   confirmedAt     DateTime?
@@ -468,6 +473,7 @@ model Order {
   @@index([tenantId, orderNumber])
   @@index([tenantId, storeId])
   @@index([tenantId, parentOrderId])
+  @@index([posPushNextAt])
   @@map("orders")
 }
 

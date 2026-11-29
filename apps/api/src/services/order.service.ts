@@ -15,7 +15,7 @@ import { whatsappProviderService } from './whatsapp-provider.service';
 import { whatsappConfigService } from './whatsapp-config.service';
 import { TEMPLATES, TYPED_ADDRESS_NOTE } from './message-templates';
 import { orderPaymentService } from './order-payment.service';
-import { posIntegrationService } from './pos-integration.service';
+import { posIntegrationService, posPushStateOf, notifyStaffPhones } from './pos-integration.service';
 import { inboxService } from './inbox.service';
 import { billingService } from './billing.service';
 
@@ -166,9 +166,10 @@ export class OrderService {
       'Order set to PENDING_CONFIRMATION',
     );
 
-    // Push order to POS if integration is configured (non-blocking)
-    posIntegrationService.pushOrder(tenantId, orderId).catch((err) => {
-      logger.error({ tenantId, orderId, error: err.message }, 'POS pushOrder failed');
+    // Push order to POS if integration is configured (non-blocking).
+    // A failure is recorded on the order and retried by the worker.
+    posIntegrationService.pushOrderWithRetry(tenantId, orderId).catch((err) => {
+      logger.error({ tenantId, orderId, error: err?.message }, 'POS pushOrder failed');
     });
 
     // Send WhatsApp notification to configured phones (non-blocking)
@@ -663,45 +664,11 @@ export class OrderService {
    * 'order_alert' template as fallback when the 24h window is closed (the
    * template carries only `templateParam`). Used for "customer wants a
    * person" (review 28.11: text-only notices were silently lost outside the
-   * window).
+   * window). The body lives in pos-integration (notifyStaffPhones) so the
+   * worker can send POS-retry notices without loading the conversation flow.
    */
   async notifyStaff(tenantId: string, message: string, templateParam: string): Promise<number> {
-    const tenant = await prisma.tenant.findUnique({ where: { id: tenantId }, select: { orderNotifyPhones: true } });
-    const phones = tenant?.orderNotifyPhones ?? [];
-    if (phones.length === 0) {
-      logger.warn({ tenantId }, 'No order notify phones — staff notice not sent');
-      return 0;
-    }
-    const waConfig = await whatsappConfigService.getDecryptedConfig(tenantId);
-    if (!waConfig) {
-      logger.warn({ tenantId }, 'WhatsApp config not found, staff notice not sent');
-      return 0;
-    }
-    const cfg = { phoneNumberId: waConfig.phoneNumberId, accessToken: waConfig.accessToken };
-    let sent = 0;
-    for (const phone of phones) {
-      try {
-        await whatsappProviderService.sendTextWithConfig(phone, message, cfg);
-        sent += 1;
-      } catch (textErr: unknown) {
-        try {
-          await whatsappProviderService.sendTemplateWithConfig(
-            phone,
-            'order_alert',
-            'tr',
-            [{ type: 'body', parameters: [{ type: 'text', text: templateParam.slice(0, 60) }] }],
-            cfg,
-          );
-          sent += 1;
-        } catch (templateErr: unknown) {
-          logger.error(
-            { tenantId, phone, textError: String(textErr), templateError: String(templateErr) },
-            'Staff notice failed via both text and template',
-          );
-        }
-      }
-    }
-    return sent;
+    return notifyStaffPhones(tenantId, message, templateParam);
   }
 
   private async sendOrderNotification(tenantId: string, order: any, conversation: any): Promise<void> {
@@ -829,6 +796,7 @@ export class OrderService {
       createdAt: order.createdAt.toISOString(),
       updatedAt: order.updatedAt.toISOString(),
       confirmedAt: order.confirmedAt?.toISOString() || null,
+      posPushState: posPushStateOf(order),
     };
   }
 

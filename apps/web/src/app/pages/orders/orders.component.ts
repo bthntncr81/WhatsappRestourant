@@ -96,6 +96,11 @@ import { DialogService } from '../../shared/dialog.service';
                   {{ getStatusLabel(order.status) }}
                 </span>
               </div>
+              @if (order.posPushState === 'failed') {
+                <div class="pos-badge failed" title="Otomatik yeniden denemeler de başarısız oldu; siparişi POS'a elle girin.">POS'a ulaşmadı — elle girin</div>
+              } @else if (order.posPushState === 'retrying') {
+                <div class="pos-badge retrying" title="İlk gönderim başarısız oldu; sistem otomatik olarak yeniden deniyor.">POS'a yeniden deneniyor</div>
+              }
               
               <div class="order-customer">
                 <span class="customer-name">{{ order.customerName || 'Misafir' }}</span>
@@ -569,6 +574,17 @@ import { DialogService } from '../../shared/dialog.service';
     .status-badge.ready { background: rgba(34, 197, 94, 0.15); color: var(--color-success); }
     .status-badge.delivered { background: rgba(34, 197, 94, 0.1); color: var(--color-success); }
     .status-badge.cancelled { background: rgba(239, 68, 68, 0.15); color: var(--color-danger); }
+
+    .pos-badge {
+      display: inline-block;
+      margin-bottom: var(--spacing-sm);
+      padding: 4px 10px;
+      border-radius: var(--radius-sm);
+      font-size: 0.75rem;
+      font-weight: 600;
+    }
+    .pos-badge.failed { background: rgba(239, 68, 68, 0.15); color: var(--color-danger); border: 1px solid var(--color-danger); }
+    .pos-badge.retrying { background: rgba(245, 158, 11, 0.15); color: var(--color-warning); }
 
     .order-customer {
       display: flex;

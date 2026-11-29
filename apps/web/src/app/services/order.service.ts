@@ -59,6 +59,8 @@ export interface OrderDto {
   createdAt: string;
   updatedAt: string;
   confirmedAt: string | null;
+  /** Did it reach the POS? 'failed' = enter it by hand, 'retrying' = the worker retries. */
+  posPushState?: 'ok' | 'retrying' | 'failed' | 'none';
 }
 
 export interface PrintJobPayload {
@@ -126,6 +128,13 @@ export interface CustomerDetailDto {
   }[];
 }
 
+export interface PosFailureAlertDto {
+  orderId: string;
+  orderNumber: number | null;
+  failedAt: string;
+  reason: string | null;
+}
+
 @Injectable({
   providedIn: 'root',
 })
@@ -156,6 +165,11 @@ export class OrderService {
       `${environment.apiBaseUrl}/orders${query}`,
       this.headers
     );
+  }
+
+  /** Orders that never reached the POS (panel shell alert). */
+  getPosAlerts(): Observable<ApiResponse<PosFailureAlertDto[]>> {
+    return this.http.get<ApiResponse<PosFailureAlertDto[]>>(`${environment.apiBaseUrl}/orders/pos-alerts`, this.headers);
   }
 
   getOrder(id: string): Observable<ApiResponse<OrderDto>> {

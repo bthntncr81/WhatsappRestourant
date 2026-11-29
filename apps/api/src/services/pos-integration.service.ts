@@ -1,6 +1,9 @@
 import prisma from '../db/prisma';
 import { createLogger } from '../logger';
 import { menuService } from './menu.service';
+import { whatsappConfigService } from './whatsapp-config.service';
+import { whatsappProviderService } from './whatsapp-provider.service';
+import type { PosPushState } from '@whatres/shared';
 
 const logger = createLogger();
 
@@ -68,7 +71,148 @@ interface MenuSyncResult {
   categoriesFound: number;
 }
 
+/**
+ * What a push did. 'sent' also covers OtOrder's 409 (an order with this
+ * externalOrderId already exists — an earlier try reached the POS although its
+ * reply was lost): never a second order, the POS id is taken from the body.
+ */
+export type PosPushResult =
+  | { status: 'sent'; externalOrderId: string; duplicate: boolean }
+  | { status: 'already'; externalOrderId: string }
+  | { status: 'not_configured' }
+  | { status: 'no_items' };
+
+/**
+ * A push that did not reach the POS. `reason` is short, Turkish and safe to
+ * show to staff and to store (no response body, no key, no customer data);
+ * the full detail goes to the log only.
+ */
+export class PosPushError extends Error {
+  constructor(readonly reason: string, detail: string) {
+    super(detail);
+    this.name = 'PosPushError';
+  }
+}
+
+// ==================== POS PUSH RETRY (28.11.2026) ====================
+// A push that did not reach the POS is retried by the worker (state on the
+// order, so a restart loses nothing), staff are told, the panel shows it.
+// The customer is never told anything about it.
+
+/** Minutes until the 1st, 2nd and 3rd retry (each after the previous try). */
+export const POS_RETRY_DELAYS_MIN = [1, 5, 15] as const;
+/** The first push plus the retries. */
+export const POS_MAX_ATTEMPTS = 1 + POS_RETRY_DELAYS_MIN.length;
+/** A claimed retry whose worker died mid-way is due again after this. */
+const POS_LEASE_MS = 2 * 60_000;
+/** A retry this overdue (worker was down) is not sent late: staff enter it by hand. */
+const POS_LATE_MS = 30 * 60_000;
+/** Never pushed: not submitted yet, cancelled / rejected, or already delivered. */
+const POS_SKIP_STATUSES = ['DRAFT', 'CANCELLED', 'DELIVERED'] as const;
+/** Prefix of the staff-only SYSTEM notes in the conversation. */
+export const POS_NOTE_MARKER = '[pos]';
+
+/** Panel state of the POS push (see PosPushState). */
+export function posPushStateOf(order: {
+  status?: string | null;
+  externalOrderId?: string | null;
+  posPushNextAt?: Date | string | null;
+  posPushFailedAt?: Date | string | null;
+}): PosPushState {
+  if (order.externalOrderId) return 'ok';
+  if (order.status && (POS_SKIP_STATUSES as readonly string[]).includes(order.status)) return 'none';
+  if (order.posPushFailedAt) return 'failed';
+  if (order.posPushNextAt) return 'retrying';
+  return 'none';
+}
+
+function posFailureReason(err: unknown): string {
+  return (err instanceof PosPushError ? err.reason : 'Beklenmeyen hata').slice(0, 300);
+}
+const POS_NO_ITEMS_REASON = 'Ürünler POS menüsüyle eşleşmedi (menü senkronu gerekebilir)';
+
+/**
+ * A notice to the restaurant's notify phones: rich text first, the approved
+ * 'order_alert' template as fallback when the 24h window is closed (the
+ * template carries only `templateParam`). orderService.notifyStaff delegates
+ * here; it lives in this light module so the worker can send the POS-retry
+ * notices without loading the whole conversation flow.
+ */
+export async function notifyStaffPhones(tenantId: string, message: string, templateParam: string): Promise<number> {
+  const tenant = await prisma.tenant.findUnique({ where: { id: tenantId }, select: { orderNotifyPhones: true } });
+  const phones = tenant?.orderNotifyPhones ?? [];
+  if (phones.length === 0) {
+    logger.warn({ tenantId }, 'No order notify phones — staff notice not sent');
+    return 0;
+  }
+  const waConfig = await whatsappConfigService.getDecryptedConfig(tenantId);
+  if (!waConfig) {
+    logger.warn({ tenantId }, 'WhatsApp config not found, staff notice not sent');
+    return 0;
+  }
+  const cfg = { phoneNumberId: waConfig.phoneNumberId, accessToken: waConfig.accessToken };
+  let sent = 0;
+  for (const phone of phones) {
+    try {
+      await whatsappProviderService.sendTextWithConfig(phone, message, cfg);
+      sent += 1;
+    } catch (textErr: unknown) {
+      try {
+        await whatsappProviderService.sendTemplateWithConfig(
+          phone,
+          'order_alert',
+          'tr',
+          [{ type: 'body', parameters: [{ type: 'text', text: templateParam.slice(0, 60) }] }],
+          cfg,
+        );
+        sent += 1;
+      } catch (templateErr: unknown) {
+        logger.error(
+          { tenantId, phone, textError: String(textErr), templateError: String(templateErr) },
+          'Staff notice failed via both text and template',
+        );
+      }
+    }
+  }
+  return sent;
+}
+
+export interface PosFailureAlert {
+  orderId: string;
+  orderNumber: number | null;
+  failedAt: string;
+  reason: string | null;
+}
+
+/** Panel alert window: a failed push older than this no longer rings (the shift has moved on). */
+const POS_ALERT_WINDOW_MS = 24 * 60 * 60 * 1000;
+
 export class PosIntegrationService {
+  /**
+   * Orders whose POS push gave up (all retries failed) in the last 24 h and
+   * are still open — the panel shell rings for them on every page (manager
+   * 29.11: a tenant without notify phones must not miss them).
+   */
+  async listPosFailures(tenantId: string, now = new Date()): Promise<PosFailureAlert[]> {
+    const rows = await prisma.order.findMany({
+      where: {
+        tenantId,
+        externalOrderId: null,
+        posPushFailedAt: { not: null, gte: new Date(now.getTime() - POS_ALERT_WINDOW_MS) },
+        status: { notIn: [...POS_SKIP_STATUSES] },
+      },
+      orderBy: { posPushFailedAt: 'asc' },
+      take: 20,
+      select: { id: true, orderNumber: true, posPushFailedAt: true, posPushLastError: true },
+    });
+    return rows.map((r) => ({
+      orderId: r.id,
+      orderNumber: r.orderNumber,
+      failedAt: (r.posPushFailedAt as Date).toISOString(),
+      reason: r.posPushLastError,
+    }));
+  }
+
   /**
    * Pull menu from POS and sync to WhatRes
    */
@@ -339,16 +483,17 @@ export class PosIntegrationService {
   }
 
   /**
-   * Push a WhatRes order to POS
+   * Push a WhatRes order to POS. Throws PosPushError when it did not reach
+   * the POS (network, timeout, non-2xx other than 409).
    */
-  async pushOrder(tenantId: string, orderId: string): Promise<void> {
+  async pushOrder(tenantId: string, orderId: string): Promise<PosPushResult> {
     const tenant = await prisma.tenant.findUnique({
       where: { id: tenantId },
     });
 
     if (!tenant?.posApiUrl || !tenant?.posApiKey) {
       logger.warn({ tenantId }, 'POS entegrasyonu yapılandırılmamış, sipariş gönderilmiyor');
-      return;
+      return { status: 'not_configured' };
     }
 
     const order = await prisma.order.findFirst({
@@ -363,7 +508,7 @@ export class PosIntegrationService {
     // Already pushed?
     if (order.externalOrderId) {
       logger.info({ tenantId, orderId, externalOrderId: order.externalOrderId }, 'Sipariş zaten POS\'a gönderilmiş');
-      return;
+      return { status: 'already', externalOrderId: order.externalOrderId };
     }
 
     // Map WhatRes items to POS format
@@ -407,7 +552,7 @@ export class PosIntegrationService {
 
     if (items.length === 0) {
       logger.warn({ tenantId, orderId }, 'Hiçbir ürün eşleştirilemedi, sipariş gönderilmiyor');
-      return;
+      return { status: 'no_items' };
     }
 
     const apiUrl = tenant.posApiUrl.replace(/\/$/, '');
@@ -429,34 +574,277 @@ export class PosIntegrationService {
       discount: order.discountAmount ? Number(order.discountAmount) : undefined,
     };
 
-    const response = await fetch(`${apiUrl}/api/external/orders`, {
-      method: 'POST',
-      headers: {
-        'X-API-Key': tenant.posApiKey,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(15000),
-    });
-
-    if (!response.ok) {
-      const error = await response.text();
-      logger.error({ tenantId, orderId, status: response.status, error }, 'POS sipariş gönderme hatası');
-      throw new Error(`POS sipariş hatası: ${response.status} - ${error}`);
+    let response: Response;
+    try {
+      response = await fetch(`${apiUrl}/api/external/orders`, {
+        method: 'POST',
+        headers: {
+          'X-API-Key': tenant.posApiKey,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(15000),
+      });
+    } catch (err) {
+      const name = (err as { name?: string })?.name;
+      const timeout = name === 'TimeoutError' || name === 'AbortError';
+      logger.error({ tenantId, orderId, error: String(err) }, 'POS sipariş gönderme hatası (bağlantı)');
+      throw new PosPushError(timeout ? 'POS yanıt vermedi (zaman aşımı)' : 'POS sunucusuna bağlanılamadı', String(err));
     }
 
-    const result = await response.json();
+    // 409 = OtOrder already has an order with this externalOrderId (an
+    // earlier try got through): success, the body names the POS order.
+    if (response.status === 409) {
+      const body = (await response.json().catch(() => null)) as { orderId?: unknown; orderNumber?: unknown } | null;
+      const posOrderId = body?.orderId != null && body.orderId !== '' ? String(body.orderId) : null;
+      if (!posOrderId) {
+        logger.warn({ tenantId, orderId }, 'POS 409 yanıtında orderId yok — sipariş POS\'ta var sayıldı');
+      }
+      // Without an id the WhatRes id stands in: the order must count as sent
+      // (a retry would only get 409 again; a hand entry would be a duplicate).
+      const externalOrderId = posOrderId ?? orderId;
+      await prisma.order.updateMany({
+        where: { id: orderId, tenantId, externalOrderId: null },
+        data: { externalOrderId },
+      });
+      logger.info(
+        { tenantId, orderId, posOrderId: externalOrderId, posOrderNumber: body?.orderNumber },
+        'Sipariş POS\'ta zaten vardı (409) — çift sipariş açılmadı',
+      );
+      return { status: 'sent', externalOrderId, duplicate: true };
+    }
+
+    if (!response.ok) {
+      const error = await response.text().catch(() => '');
+      logger.error({ tenantId, orderId, status: response.status, error }, 'POS sipariş gönderme hatası');
+      throw new PosPushError(`POS hata döndü (HTTP ${response.status})`, `POS sipariş hatası: ${response.status} - ${error}`);
+    }
+
+    const result = (await response.json().catch(() => null)) as { orderId?: unknown; orderNumber?: unknown } | null;
+    if (result?.orderId == null || result.orderId === '') {
+      // 2xx but no id: the POS took it; same stand-in as for 409.
+      logger.warn({ tenantId, orderId, status: response.status }, 'POS yanıtında orderId yok');
+    }
+    const externalOrderId = result?.orderId != null && result.orderId !== '' ? String(result.orderId) : orderId;
 
     // Save POS orderId
     await prisma.order.update({
       where: { id: orderId },
-      data: { externalOrderId: result.orderId },
+      data: { externalOrderId },
     });
 
     logger.info(
-      { tenantId, orderId, posOrderId: result.orderId, posOrderNumber: result.orderNumber },
+      { tenantId, orderId, posOrderId: externalOrderId, posOrderNumber: result?.orderNumber },
       'Sipariş POS\'a başarıyla gönderildi',
     );
+    return { status: 'sent', externalOrderId, duplicate: false };
+  }
+
+  // ==================== POS PUSH + RETRY ====================
+
+  /**
+   * The first push (order just submitted). Not reached → attempts 1, the
+   * first retry 1 min later, one staff notice, a SYSTEM note.
+   */
+  async pushOrderWithRetry(tenantId: string, orderId: string, now = new Date()): Promise<void> {
+    let reason: string;
+    try {
+      const r = await this.pushOrder(tenantId, orderId);
+      if (r.status === 'sent') {
+        await this.warnIfCancelledAfterPush(tenantId, orderId);
+        return;
+      }
+      if (r.status !== 'no_items') return; // no POS, or already there
+      reason = POS_NO_ITEMS_REASON;
+    } catch (err) {
+      reason = posFailureReason(err);
+    }
+    const recorded = await prisma.order.updateMany({
+      where: { id: orderId, tenantId, externalOrderId: null, posPushAttempts: 0 },
+      data: {
+        posPushAttempts: 1,
+        posPushNextAt: new Date(now.getTime() + POS_RETRY_DELAYS_MIN[0] * 60_000),
+        posPushLastError: reason,
+        posPushFailedAt: null,
+      },
+    });
+    if (recorded.count !== 1) return;
+    const order = await prisma.order.findFirst({
+      where: { id: orderId, tenantId },
+      select: { orderNumber: true, conversationId: true },
+    });
+    if (!order) return;
+    const no = order.orderNumber || 0;
+    logger.warn({ tenantId, orderId, reason }, 'POS push failed — retry scheduled');
+    await this.posNote(
+      tenantId,
+      order.conversationId,
+      `Sipariş #${no} POS'a ulaşmadı (${reason}). ${POS_RETRY_DELAYS_MIN[0]} dk sonra otomatik yeniden denenecek (en çok ${POS_RETRY_DELAYS_MIN.length} kez, ${POS_RETRY_DELAYS_MIN.join(' / ')} dk arayla).`,
+    );
+    await notifyStaffPhones(
+      tenantId,
+      `*POS'A ULAŞMADI #${no}*\n\nSipariş POS'a gönderilemedi: ${reason}.\nSistem ${POS_RETRY_DELAYS_MIN[0]} dakika sonra otomatik olarak yeniden deneyecek (en çok ${POS_RETRY_DELAYS_MIN.length} kez); yine olmazsa ayrıca haber verilecek.\nÇift kayıt olmaması için şimdilik POS'a elle girmeyin.`,
+      `#${no} POS'a ulasmadi, yeniden deneniyor`,
+    ).catch((error) => logger.warn({ error, tenantId, orderId }, 'POS failure staff notice failed'));
+  }
+
+  /**
+   * Worker tick: retries every due push. Claimed with a conditional
+   * updateMany on the attempt count, so two workers never push the same
+   * order twice. Returns what happened.
+   */
+  async retryPosPushes(now = new Date()): Promise<{ sent: number; rescheduled: number; failed: number }> {
+    const out = { sent: 0, rescheduled: 0, failed: 0 };
+    const due = await prisma.order.findMany({
+      where: {
+        externalOrderId: null,
+        posPushFailedAt: null,
+        posPushNextAt: { lte: now },
+        status: { notIn: [...POS_SKIP_STATUSES] },
+        tenant: { posApiUrl: { not: null }, posApiKey: { not: null } },
+      },
+      orderBy: { posPushNextAt: 'asc' },
+      take: 50,
+      select: { id: true, tenantId: true, orderNumber: true, conversationId: true, posPushAttempts: true, posPushNextAt: true },
+    });
+    for (const o of due) {
+      try {
+        await this.retryOne(o, now, out);
+      } catch (error) {
+        // One order's DB error never blocks the others; it stays due.
+        logger.error({ error, tenantId: o.tenantId, orderId: o.id }, 'POS push retry tick failed for an order');
+      }
+    }
+    return out;
+  }
+
+  private async retryOne(
+    o: { id: string; tenantId: string; orderNumber: number | null; conversationId: string; posPushAttempts: number; posPushNextAt: Date | null },
+    now: Date,
+    out: { sent: number; rescheduled: number; failed: number },
+  ): Promise<void> {
+    const attempts = o.posPushAttempts;
+    const claimWhere = {
+      id: o.id,
+      tenantId: o.tenantId,
+      externalOrderId: null,
+      posPushFailedAt: null,
+      posPushAttempts: attempts,
+      posPushNextAt: { lte: now },
+      status: { notIn: [...POS_SKIP_STATUSES] },
+    };
+    const overdue = !!o.posPushNextAt && now.getTime() - new Date(o.posPushNextAt).getTime() > POS_LATE_MS;
+    if (attempts >= POS_MAX_ATTEMPTS || overdue) {
+      // Out of tries (a worker died during the last one) or far too late.
+      const gaveUp = await prisma.order.updateMany({
+        where: claimWhere,
+        data: {
+          posPushNextAt: null,
+          posPushFailedAt: now,
+          ...(overdue ? { posPushLastError: 'Yeniden deneme zamanında yapılamadı' } : {}),
+        },
+      });
+      if (gaveUp.count === 1) {
+        out.failed += 1;
+        await this.reportPosGaveUp(o.tenantId, o.id, o.conversationId, o.orderNumber, overdue ? 'Yeniden deneme zamanında yapılamadı' : null);
+      }
+      return;
+    }
+    // Claim: only the process whose write changed the row pushes.
+    const claimed = await prisma.order.updateMany({
+      where: claimWhere,
+      data: { posPushAttempts: attempts + 1, posPushNextAt: new Date(now.getTime() + POS_LEASE_MS) },
+    });
+    if (claimed.count !== 1) return;
+    const retryNo = attempts; // attempts 1 → the 1st retry
+    let reason: string;
+    try {
+      const r = await this.pushOrder(o.tenantId, o.id);
+      if (r.status === 'sent' || r.status === 'already') {
+        await prisma.order.updateMany({
+          where: { id: o.id, tenantId: o.tenantId },
+          data: { posPushNextAt: null, posPushLastError: null, posPushFailedAt: null },
+        });
+        out.sent += 1;
+        await this.posNote(o.tenantId, o.conversationId, `Sipariş #${o.orderNumber || 0} POS'a ulaştı (${retryNo}. yeniden denemede).`);
+        if (r.status === 'sent') await this.warnIfCancelledAfterPush(o.tenantId, o.id);
+        return;
+      }
+      if (r.status === 'not_configured') {
+        // POS settings removed meanwhile: nothing left to retry.
+        await prisma.order.updateMany({ where: { id: o.id, tenantId: o.tenantId }, data: { posPushNextAt: null } });
+        return;
+      }
+      reason = POS_NO_ITEMS_REASON;
+    } catch (err) {
+      reason = posFailureReason(err);
+    }
+    const mine = { id: o.id, tenantId: o.tenantId, externalOrderId: null, posPushAttempts: attempts + 1 };
+    if (attempts + 1 >= POS_MAX_ATTEMPTS) {
+      const last = await prisma.order.updateMany({
+        where: mine,
+        data: { posPushNextAt: null, posPushFailedAt: now, posPushLastError: reason },
+      });
+      if (last.count === 1) {
+        out.failed += 1;
+        await this.reportPosGaveUp(o.tenantId, o.id, o.conversationId, o.orderNumber, reason);
+      }
+    } else {
+      await prisma.order.updateMany({
+        where: mine,
+        data: {
+          posPushNextAt: new Date(now.getTime() + POS_RETRY_DELAYS_MIN[attempts] * 60_000),
+          posPushLastError: reason,
+        },
+      });
+      out.rescheduled += 1;
+      logger.warn({ tenantId: o.tenantId, orderId: o.id, retryNo, reason }, 'POS push retry failed — rescheduled');
+    }
+  }
+
+  /** Every retry failed: staff enter it by hand; a SYSTEM note. Nothing to the customer. */
+  private async reportPosGaveUp(
+    tenantId: string,
+    orderId: string,
+    conversationId: string,
+    orderNumber: number | null,
+    reason: string | null,
+  ): Promise<void> {
+    const no = orderNumber || 0;
+    const why = reason ? ` (${reason})` : '';
+    logger.error({ tenantId, orderId, reason }, 'POS push gave up — staff must enter the order by hand');
+    await this.posNote(
+      tenantId,
+      conversationId,
+      `Sipariş #${no} POS'a ulaşmadı${why}; yeniden denemeler de başarısız. Personele «siparişi POS'a elle girin» bildirimi gönderildi.`,
+    );
+    await notifyStaffPhones(
+      tenantId,
+      `*POS'A ULAŞMADI — SİPARİŞİ ELLE GİRİN #${no}*\n\nSipariş otomatik yeniden denemelere rağmen POS'a gönderilemedi${why}.\nLütfen siparişi POS'a elle girin; sistem artık yeniden denemeyecek.`,
+      `#${no} POS'a ulasmadi, elle girin`,
+    ).catch((error) => logger.warn({ error, tenantId, orderId }, 'POS gave-up staff notice failed'));
+  }
+
+  /**
+   * The customer may cancel while a push is on its way (cancel is allowed
+   * until externalOrderId is set): then the POS has an order the customer
+   * cancelled — staff are told to cancel it in the POS.
+   */
+  private async warnIfCancelledAfterPush(tenantId: string, orderId: string): Promise<void> {
+    const o = await prisma.order.findFirst({ where: { id: orderId, tenantId }, select: { status: true, orderNumber: true } });
+    if (o?.status !== 'CANCELLED') return;
+    await notifyStaffPhones(
+      tenantId,
+      `*İPTAL EDİLEN SİPARİŞ POS'A DÜŞTÜ #${o.orderNumber || 0}*\n\nSipariş POS'a gönderilirken iptal edildi. Lütfen POS'tan da iptal edin; hazırlamayın.`,
+      `#${o.orderNumber || 0} iptal, POS'tan silin`,
+    ).catch((error) => logger.warn({ error, tenantId, orderId }, 'Cancelled-after-push staff notice failed'));
+  }
+
+  /** Staff-only SYSTEM note in the conversation (the panel inbox shows it). */
+  private async posNote(tenantId: string, conversationId: string, text: string): Promise<void> {
+    await prisma.message
+      .create({ data: { tenantId, conversationId, direction: 'OUT', kind: 'SYSTEM', text: `${POS_NOTE_MARKER} ${text}` } })
+      .catch((error) => logger.warn({ error, tenantId, conversationId }, 'POS SYSTEM note failed'));
   }
 
   /**
