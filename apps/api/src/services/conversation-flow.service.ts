@@ -4304,6 +4304,12 @@ export class ConversationFlowService {
       LEGACY_TEXTS.inactivityResumed,
       // Rows stored before the 29.11 «var mı» fix.
       LEGACY_MIXED_TEXTS.menuMediaFooter,
+      // Person request replies and the busy notice are no question of a step
+      // (review 29.11 A11): the step's own question is re-sent, not these.
+      HUMAN_FORWARDED_REPLY,
+      HUMAN_FORWARDED_SHORT,
+      HUMAN_CLOSED_REPLY,
+      HUMAN_BUSY_NOTICE,
     ]);
     try {
       const inAt = message.createdAt ? new Date(message.createdAt) : null;
