@@ -615,3 +615,22 @@ test('review 29.11 A3: "biriyle görüşmek istiyorum", "telefonla görüşmek i
     'canlı destek yok mu', 'patronla görüşmek istiyorum', 'patronunuzla konuşmak istiyorum'])
     assert.ok(isHumanRequest(t), t);
 });
+
+test('review 29.11 A2: "insan" / "personel" need a talking verb, "manager" / "destek" alone in a sentence are no request', async () => {
+  const { isHumanRequest } = await import('../nlu/flow-text-signals');
+  for (const t of ['insan gibi pişmiş 2 lahmacun istiyorum', 'insan gibi bir pide lazım', '2 insan için menü istiyorum', 'insan başı bir porsiyon istiyorum',
+    'teşekkürler, personeliniz çok ilgiliydi bir de 1 kola istiyorum', 'Personel menü istiyorum', 'Personel yemeği istiyorum 3 tane', 'Manager menü', 'manager menü 1 adet',
+    'I want a manager pizza', 'destek menü', 'destek paket menü', 'Destek sok 5', 'sen insan mısın', 'insan mısın', 'yetkili bayi misiniz', 'yetkili misiniz', 'bu fiyata insana bir ayran verin'])
+    assert.ok(!isHumanRequest(t), `not a request: ${t}`);
+  for (const t of ['insanla konuşmak istiyorum', 'personelinizle görüşmek istiyorum', 'bir insana bağlayın', 'yetkili', 'evet yetkili', 'temsilci lütfen', 'canlı destek',
+    'destek', 'destek lazım', 'a manager please', 'can I talk to the manager', 'manager', 'bot değil insan olsun lütfen', 'yetkili var mı'])
+    assert.ok(isHumanRequest(t), `request: ${t}`);
+});
+
+test('review 29.11 A2 (EN): "manager" / "human" alone in a sentence are no request; "talk to a manager" is', async () => {
+  const { isHumanRequest } = await import('../nlu/flow-text-signals');
+  for (const t of ['are you a human?', 'are you human', 'the manager special pizza', '2 manager menus please', 'I want a manager pizza'])
+    assert.ok(!isHumanRequest(t), `not a request: ${t}`);
+  for (const t of ['I want to talk to a manager', 'I want to speak with your manager', 'connect me to a manager', 'can I talk to a human', 'human please', 'is there a manager?', 'I need a real person'])
+    assert.ok(isHumanRequest(t), `request: ${t}`);
+});

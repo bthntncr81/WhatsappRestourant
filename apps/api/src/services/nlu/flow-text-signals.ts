@@ -1187,13 +1187,31 @@ export function isBareMenuMention(raw: string): boolean {
 // ==================== HUMAN REQUEST (owner decision 28.11) ====================
 
 // "mudur" alone is the question particle "-mudur" folded ("Kola soğuk mudur?"):
-// only the inflected forms count. "personel" needs a talking verb (below).
-// Case endings only (review 28.11): "yetkiliyle", "temsilciye", "insana";
-// never "sorumluluk", "temsilcilik", "operatörüm" (an operator is counted only
-// with a connect / talk verb, below).
-const HUMAN_REQUEST_TR = /\b(destek|insan|insanla|insana|insani|insanin|insanlarla|bir insan|yetkili biri\w*|bot degil|yetkili(ye|yle|le|yi|niz|nizle|lerle|lerden|den)?|temsilci(ye|yle|le|yi|niz|nizle|den)?|mudurle|mudurunuz|mudurunuzle|muduru|muduruyle|sorumlu(ya|yla|su|suyla|nuz|nuzla)?|personel(le|iniz|inizle)?|patron(la|a|u|unuz|unuzla|uyla|unuza)?|canli destek|gercek (bir )?(kisi|insan)|biri(yle|siyle) (gorus|konus)\w*|telefonla (gorus|konus)\w*|beni arayin|beni arasin)\b/;
+// only the inflected forms count. Case endings only (review 28.11):
+// "yetkiliyle", "temsilciye"; never "sorumluluk", "temsilcilik", "operatörüm"
+// (an operator is counted only with a connect / talk verb, below).
+// STRONG: asks for a person by itself (with a request verb, or alone).
+const HUMAN_STRONG_TR = /\b(yetkili(ye|yle|le|yi|niz|nize|nizle|lerle|lerden|den)?|yetkili biri\w*|temsilci(ye|yle|le|yi|niz|nizle|den)?|mudurle|mudurunuz|mudurunuzle|mudurunuze|muduru|muduruyle|patron(la|a|u|unuz|unuzla|uyla|unuza)?|sorumlu(ya|yla|su|suyla|nuz|nuzla)?|canli destek|musteri hizmetleri|biri(yle|siyle) (gorus|konus)\w*|telefonla (gorus|konus)\w*|beni arayin|beni arasin)\b/;
+// WEAK (review 29.11 A2): a person only with a TALK verb — "insan gibi pişmiş
+// 2 lahmacun", "2 insan için menü", "insan başı", "personel menü istiyorum",
+// "personeliniz çok ilgiliydi", "sen insan mısın" are not requests;
+// "insanla konuşmak istiyorum", "personelinizle görüşmek istiyorum" are.
+const HUMAN_WEAK_TR = /\b(insan|insanla|insana|insani|insanin|insanlarla|bir insan|personel(le|e|iniz|inizle|inize)?|gercek (bir )?(kisi|insan)\w*|bot degil\w*)\b/;
+const HUMAN_TALK_VERB = /\b(gorus\w*|konus\w*|bagla\w*|aktar\w*|yonlendir\w*)\b/;
+const HUMAN_REQUEST_VERB = /\b(ister|istiyorum|istiyoruz|isterim|lazim|verin|yazsin|ilgilensin|ara|arayin|arasin|arar misiniz)\b/;
+/** Words that may stand next to a bare request word ("evet yetkili", "temsilci lütfen", "canlı destek hemen"). */
+const HUMAN_FILLER = new Set(['lutfen', 'acil', 'hemen', 'bir', 'biri', 'ile', 'evet', 'ya', 'abi', 'hocam', 'merhaba', 'selam', 'simdi', 'rica', 'ederim', 'bana', 'var', 'mi', 'yok', 'mu', 'please', 'now', 'hi', 'hello']);
 const OPERATOR_REQUEST = /\boperator(e|le|la|u|un)?\b.*\b(bagla\w*|aktar\w*|konus\w*|gorus\w*|yonlendir\w*)|\b(bagla\w*|aktar\w*) .*\boperator/;
-const HUMAN_REQUEST_EN = /\b(human|real person|real human|manager|supervisor|representative|staff member|(talk|speak) (to|with) (someone|somebody|a person|staff|the owner|the manager|a manager|an employee)|call me( back)?|customer service|live support|connect me( to (someone|somebody|a person|staff|the owner|a manager))?|transfer me|put me through|(give|get) (me|us) (a|an|some) (person|human|employee)|someone real|need to talk to the owner)\b/;
+// "manager" alone is a menu name ("Manager menü", "I want a manager pizza"):
+// only "talk to the manager", "a manager please", "manager" as the whole message
+// ("is there a manager?" as the whole message too — like "yetkili var mı").
+const HUMAN_REQUEST_EN = /\b(real person|real human|supervisor|representative|human agent|live agent|staff member|(talk|speak) (to|with) (someone|somebody|a person|a human|a real person|staff|the owner|the manager|a manager|your manager|an employee)|call me( back)?|customer service|live support|connect me( to (someone|somebody|a person|staff|the owner|a manager|a human))?|transfer me|put me through|(give|get) (me|us) (a|an|some|the) (person|human|employee|manager)|someone real|need to talk to the owner)\b|^ (a |the |your )?(real )?(human|manager|person)( please| now)? $|\b(want|need) (a|the|your) manager( please| now)? $|\bis there (a |an |any )?(manager|supervisor|human|real person|someone)( i can (talk|speak) (to|with))?( here)? $/;
+
+/** Every word but the request words is filler ("evet yetkili", "canlı destek lütfen"). */
+function onlyHumanWordAndFiller(t: string, word: RegExp): boolean {
+  const rest = t.replace(new RegExp(word.source, 'g'), ' ').trim().split(/\s+/).filter(Boolean);
+  return rest.every((w) => HUMAN_FILLER.has(w));
+}
 
 /**
  * The customer withdraws a request for a person: "boşver gerek kalmadı",
@@ -1234,16 +1252,22 @@ export function isHumanRequest(raw: string): boolean {
   if (/\b(gerek (yok|kalmadi)|istemiyorum|istemem|lazim degil|no need|not needed|dont need|don t need)\b/.test(t)) return false;
   if (HUMAN_REQUEST_EN.test(t)) return true;
   if (OPERATOR_REQUEST.test(t)) return true;
-  if (!HUMAN_REQUEST_TR.test(t)) return false;
-  const ws = t.trim().split(' ');
-  const talkVerb =
-    /\b(gorus\w*|konus\w*|bagla\w*|aktar\w*|yonlendir\w*|ara|arayin|arasin|arar misiniz|ister|istiyorum|istiyoruz|lazim|verin|yazsin|ilgilensin)\b/.test(t) ||
-    // "yetkili var mı", "insan olsun" — only right after the request word
-    // ("personel indirimi var mı", "yetkili servis gibi hızlı olsun" are not requests)
-    /\b(yetkili|insan|temsilci|mudur\w*|sorumlu|destek) (var mi|yok mu|olsun)\b/.test(t);
-  // a bare request word ("yetkili", "canlı destek lütfen"), never "personel …" alone
-  const onlyStaffWord = /\bpersonel\w*\b/.test(t) && !/\b(destek|insan|yetkili|temsilci|mudur\w*|sorumlu)\b/.test(t);
-  return talkVerb || (ws.length <= 3 && !onlyStaffWord);
+  if (HUMAN_WEAK_TR.test(t) && HUMAN_TALK_VERB.test(t)) return true;
+  // "bot değil insan olsun lütfen": a person instead of the bot
+  if (/\b(bir |gercek (bir )?)?insan olsun\b/.test(t)) return true;
+  if (HUMAN_STRONG_TR.test(t)) {
+    if (HUMAN_TALK_VERB.test(t) || HUMAN_REQUEST_VERB.test(t)) return true;
+    // "yetkili var mı", "canlı destek yok mu" — only right after the request word
+    // ("yetkili servis gibi hızlı olsun" is not a request)
+    if (/\b(yetkili|temsilci|mudur\w*|sorumlu|destek|patron\w*) (var mi|yok mu|olsun)\b/.test(t)) return true;
+    // a bare request word: "yetkili", "evet yetkili", "temsilci lütfen" (not "yetkili bayi misiniz")
+    return onlyHumanWordAndFiller(t, HUMAN_STRONG_TR);
+  }
+  // "destek" alone or "destek lazım"; never "destek menü", "Destek sok 5", "destek olur musunuz"
+  if (/\bdestek\b/.test(t)) {
+    return /\bdestek (lazim|istiyorum|isterim|var mi|yok mu)\b/.test(t) || onlyHumanWordAndFiller(t, /\bdestek\b/);
+  }
+  return false;
 }
 
 /**
