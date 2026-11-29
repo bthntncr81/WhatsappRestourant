@@ -668,6 +668,8 @@ test('review 29.11 A1 (EN): "call me when you arrive", "ring me at the gate" are
   assert.equal(humanRequestRemainder('Main st 5 I want to talk to a manager'), 'Main st 5');
   assert.equal(humanRequestRemainder('cash and can I speak to someone please'), 'cash');
   assert.equal(humanRequestRemainder('hi, I want to talk to a manager please'), '');
+});
+
 test('review 29.11 third ORTA-1: «patron» alone is a menu name — only «patronla görüşmek istiyorum», «patronunuzu verin» ask for a person', async () => {
   const { isHumanRequest, isExplicitHumanRequest } = await import('../nlu/flow-text-signals');
   for (const t of ['Patron burger istiyorum', 'patron menü istiyorum', '1 patron kebap verin', 'patron dürüm lazım', '1 patron menü daha istiyorum',
