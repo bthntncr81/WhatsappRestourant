@@ -327,13 +327,14 @@ function karsilastir(s: Senaryo, g: Sonuc['gercek']): { kusurlar: string[]; uyar
 
     // Çıkarılan malzeme: ürün notunda ya da sipariş notunda geçmeli
     for (const k of b.kalemler) {
-      const gercek = g.kalemler.find((x) => norm(x.ad) === norm(k.ad));
+      // Aynı adlı ürün birden çok satırda olabilir (biri notlu): not hepsinde aranır (EN-017, 29.11).
+      const satirNotlari = g.kalemler.filter((x) => norm(x.ad) === norm(k.ad)).map((x) => x.not ?? '').join(' ');
       for (const c of k.cikarilan ?? []) {
-        const metin = `${gercek?.not ?? ''} ${g.siparisNotu ?? ''}`;
+        const metin = `${satirNotlari} ${g.siparisNotu ?? ''}`;
         if (!kokVar(metin, c)) kusurlar.push(`çıkarılan malzeme notta yok: ${k.ad} → ${c}`);
       }
       if (k.not) {
-        const metin = `${gercek?.not ?? ''} ${g.siparisNotu ?? ''}`;
+        const metin = `${satirNotlari} ${g.siparisNotu ?? ''}`;
         if (!kokVar(metin, k.not)) uyarilar.push(`not eksik olabilir: ${k.ad} → "${k.not}"`);
       }
     }
