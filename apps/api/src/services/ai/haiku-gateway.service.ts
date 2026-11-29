@@ -14,8 +14,8 @@ const logger = createLogger();
  *  - JSON forced through a single tool (`tool_choice: {type:'tool'}`),
  *  - prompt caching: the stable system block carries `cache_control`,
  *    request-specific text comes after it,
- *  - 40 s timeout, no SDK retries — on any failure the caller falls back to
- *    today's path,
+ *  - 15 s timeout, ONE retry on timeout only (SDK retries off) — on any other
+ *    failure, or a second timeout, the caller falls back to today's path,
  *  - a daily USD cap (Istanbul day) — over the cap the gateway refuses and
  *    the caller falls back.
  *
@@ -24,7 +24,8 @@ const logger = createLogger();
  */
 
 export const HAIKU_DEFAULT_MODEL = 'claude-haiku-5-5';
-const DEFAULT_TIMEOUT_MS = 40_000;
+/** 15 s + ONE retry on timeout (manager 29.11): the guest waits ≲ 30 s, never 40+ s. */
+const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_DAILY_USD = 10;
 
 /** USD per 1M tokens (Anthropic first-party, prompt ≤100K tokens). */
@@ -106,10 +107,12 @@ interface Totals extends HaikuUsage {
   costMicroUsd: number;
   /** Answered from the loop-run response cache (free); 0 outside scenario loops. */
   responseCacheHits: number;
+  /** Calls that timed out (each retried once); counted apart for the measurement. */
+  timeouts: number;
 }
 
 function emptyTotals(): Totals {
-  return { calls: 0, failures: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costMicroUsd: 0, responseCacheHits: 0 };
+  return { calls: 0, failures: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costMicroUsd: 0, responseCacheHits: 0, timeouts: 0 };
 }
 
 /** Istanbul calendar day (UTC+3, no DST) — the spend cap resets at local midnight. */
@@ -212,18 +215,50 @@ export class HaikuGatewayService {
    * messages.create, or — in scenario loop runs only (see response-cache.ts) —
    * the stored answer to the identical request, with zero usage (free).
    */
-  private async create(params: Anthropic.MessageCreateParamsNonStreaming): Promise<{ resp: Anthropic.Message; cacheHit: boolean }> {
+  private async create(
+    params: Anthropic.MessageCreateParamsNonStreaming,
+    feature = 'unknown',
+  ): Promise<{ resp: Anthropic.Message; cacheHit: boolean }> {
     const dir = responseCacheDir();
-    if (!dir) return { resp: await this.getClient().messages.create(params), cacheHit: false };
+    if (!dir) return { resp: await this.callWithRetry(params, feature), cacheHit: false };
     const key = responseCacheKey(params);
     const hit = readCached<Anthropic.Message>(dir, key);
     if (hit) {
       const usage = { ...hit.usage, input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
       return { resp: { ...hit, usage } as Anthropic.Message, cacheHit: true };
     }
-    const resp = await this.getClient().messages.create(params);
+    const resp = await this.callWithRetry(params, feature);
     writeCached(dir, key, resp);
     return { resp, cacheHit: false };
+  }
+
+  /**
+   * One model call; a TIMEOUT is retried once (nothing has been applied yet —
+   * the caller only acts on the returned answer, so a retry can not apply a
+   * message twice). Other errors are not retried (fall back at once).
+   */
+  private async callWithRetry(params: Anthropic.MessageCreateParamsNonStreaming, feature: string): Promise<Anthropic.Message> {
+    try {
+      return await this.getClient().messages.create(params);
+    } catch (error) {
+      if (!(error instanceof Anthropic.APIConnectionTimeoutError)) throw error;
+      this.countTimeout(feature);
+      logger.warn({ feature, timeoutMs: this.timeoutMs() }, 'Haiku call timed out, retrying once');
+      try {
+        return await this.getClient().messages.create(params);
+      } catch (again) {
+        if (again instanceof Anthropic.APIConnectionTimeoutError) this.countTimeout(feature);
+        throw again;
+      }
+    }
+  }
+
+  private countTimeout(feature: string): void {
+    for (const key of [feature, '_all']) {
+      const t = this.totals.get(key) ?? emptyTotals();
+      t.timeouts += 1;
+      this.totals.set(key, t);
+    }
   }
 
   getTotals(): Record<string, Totals> {
@@ -279,7 +314,8 @@ export class HaikuGatewayService {
     let resp: Anthropic.Message;
     let cacheHit = false;
     try {
-      ({ resp, cacheHit } = await this.create({
+      ({ resp, cacheHit } = await this.create(
+        {
         model,
         max_tokens: req.maxTokens ?? 1024,
         system,
@@ -293,7 +329,9 @@ export class HaikuGatewayService {
         ],
         // Forced tool call: Haiku 5.5 accepts it and skips thinking (cheap, fast).
         tool_choice: { type: 'tool', name: req.tool.name },
-      }));
+        },
+        req.feature,
+      ));
     } catch (error) {
       this.addTotals(req.feature, null, 0, true);
       const timeout = error instanceof Anthropic.APIConnectionTimeoutError;
@@ -356,14 +394,17 @@ export class HaikuGatewayService {
     if (req.dynamicSystem && req.dynamicSystem.trim()) system.push({ type: 'text', text: req.dynamicSystem });
     const started = Date.now();
     try {
-      const { resp, cacheHit } = await this.create({
-        model,
-        max_tokens: req.maxTokens ?? 1024,
-        system,
-        messages: normalizeMessages(req.messages),
-        // A short rewrite: little or no thinking (Haiku 5.5 thinks by default).
-        ...(/^claude-haiku-5/.test(model) ? { output_config: { effort: 'low' as const } } : {}),
-      });
+      const { resp, cacheHit } = await this.create(
+        {
+          model,
+          max_tokens: req.maxTokens ?? 1024,
+          system,
+          messages: normalizeMessages(req.messages),
+          // A short rewrite: little or no thinking (Haiku 5.5 thinks by default).
+          ...(/^claude-haiku-5/.test(model) ? { output_config: { effort: 'low' as const } } : {}),
+        },
+        req.feature,
+      );
       const usage: HaikuUsage = {
         inputTokens: resp.usage?.input_tokens ?? 0,
         outputTokens: resp.usage?.output_tokens ?? 0,

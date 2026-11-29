@@ -144,10 +144,10 @@ test('structured(): forced tool, cached stable system block, dynamic block after
   assert.deepEqual(b.messages, [{ role: 'user', content: 'merhaba\n\nbir pizza' }]);
 });
 
-test('client is built with a 40 s timeout and no retries', () => {
+test('client is built with a 15 s timeout and no SDK retries', () => {
   enable();
   const c = gw.getClient();
-  assert.equal(c.timeout, 40_000);
+  assert.equal(c.timeout, 15_000);
   assert.equal(c.maxRetries, 0);
 });
 
@@ -363,4 +363,32 @@ test('loop-run response cache is never used outside NODE_ENV=test', async () => 
   await haikuGatewayService.structured(req);
   assert.equal(bodies.length, 2);
   assert.equal(haikuGatewayService.getTotals()._all.responseCacheHits, 0);
+});
+
+test('timeout: retried ONCE with the same request; the answer is used once', async () => {
+  enable();
+  let n = 0;
+  const bodies = fakeClient(() => (++n === 1 ? new Anthropic.APIConnectionTimeoutError() : toolMessage('t', { items: ['ayran'] })));
+  const req = { feature: 'extract', stableSystem: 'kural', messages: [{ role: 'user' as const, content: '2 ayran' }], tool: { name: 't', description: 'd', inputSchema: { type: 'object' } } };
+  const r = await haikuGatewayService.structured<{ items: string[] }>(req);
+  assert.deepEqual(r.data, { items: ['ayran'] });
+  assert.equal(bodies.length, 2);
+  assert.deepEqual(bodies[0], bodies[1]);
+  const t = haikuGatewayService.getTotals();
+  assert.equal(t._all.timeouts, 1);
+  assert.equal(t._all.calls, 1);
+  assert.equal(t._all.failures, 0);
+});
+
+test('two timeouts → HaikuUnavailableError(timeout), never a third try; other errors are not retried', async () => {
+  enable();
+  const bodies = fakeClient(() => new Anthropic.APIConnectionTimeoutError());
+  const req = { feature: 'extract', stableSystem: 'kural', messages: [{ role: 'user' as const, content: 'x' }], tool: { name: 't', description: 'd', inputSchema: { type: 'object' } } };
+  await assert.rejects(haikuGatewayService.structured(req), (e: any) => e instanceof HaikuUnavailableError && e.reason === 'timeout');
+  assert.equal(bodies.length, 2);
+  assert.equal(haikuGatewayService.getTotals()._all.timeouts, 2);
+  haikuGatewayService.resetTotals();
+  const b2 = fakeClient(() => new Anthropic.APIError(500, undefined, 'boom', undefined as any));
+  await assert.rejects(haikuGatewayService.structured(req));
+  assert.equal(b2.length, 1);
 });
