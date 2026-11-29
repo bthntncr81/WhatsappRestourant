@@ -608,3 +608,10 @@ test('sınıflama 28.11 C: a removal wish written with a pick is kept for the li
     assert.equal(removalWish(t, opts), null, t);
   }
 });
+
+test('review 29.11 A3: "biriyle görüşmek istiyorum", "telefonla görüşmek istiyorum", "canlı destek yok mu", "patronla görüşmek istiyorum" are requests', async () => {
+  const { isHumanRequest } = await import('../nlu/flow-text-signals');
+  for (const t of ['biriyle görüşmek istiyorum', 'biriyle konuşabilir miyim', 'birisiyle görüşmem lazım', 'telefonla görüşmek istiyorum', 'telefonla konuşalım',
+    'canlı destek yok mu', 'patronla görüşmek istiyorum', 'patronunuzla konuşmak istiyorum'])
+    assert.ok(isHumanRequest(t), t);
+});
