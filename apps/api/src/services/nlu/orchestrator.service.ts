@@ -14,7 +14,8 @@ import {
   IntentAnalysis,
   SpecialRequest,
 } from './intent-analysis.service';
-import { stripTypedAddressNote } from '../message-templates';
+import { stripTypedAddressNote, TEMPLATES } from '../message-templates';
+import { HaikuUnavailableError } from '../ai/haiku-gateway.service';
 import {
   classifyAddressText,
   foldTr,
@@ -596,6 +597,12 @@ export class NluOrchestratorService {
           customerPreferencesContext
         );
       } catch (error) {
+        // The model did not answer in time (15 s + one retry): the customer wrote
+        // nothing wrong — never "I did not understand", never a hand-off (29.11).
+        if (error instanceof HaikuUnavailableError && error.reason === 'timeout') {
+          logger.warn({ tenantId, conversationId }, 'LLM extraction timed out twice — asking to resend');
+          return { success: true, itemsExtracted: false, clarificationQuestion: TEMPLATES.temporaryGlitch };
+        }
         logger.error({ error, tenantId, conversationId }, 'LLM extraction failed');
         return { success: false, needsAgentHandoff: true, error: 'LLM extraction failed' };
       }

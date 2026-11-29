@@ -23,6 +23,8 @@ import { modelRouterService } from '../ai/model-router.service';
 import { claudeClientService } from '../ai/claude-client.service';
 import { trainingCaptureService } from '../ai/training-capture.service';
 import { menuService } from '../menu.service';
+import { HaikuUnavailableError } from '../ai/haiku-gateway.service';
+import { TEMPLATES } from '../message-templates';
 
 // ---------------------------------------------------------------- High Five menu (copy of 26.11, v21; singles + the packs the tests use)
 
@@ -468,7 +470,7 @@ afterEach(() => {
 });
 
 /** TR-057 turn 1: cart 2 İtaliano Yarım, "yarım az gelir tam yapın", the model adds 2 İtaliano Tam. */
-async function tr057() {
+async function tr057(extract?: () => Promise<unknown>) {
   const yarim = byName.get('İtaliano Yarım')!;
   const tam = byName.get('İtaliano Tam')!;
   const draft = {
@@ -486,13 +488,13 @@ async function tr057() {
   ]);
   stub(menuCandidateService, 'getOptionGroupsForItems', async () => new Map());
   stub(preferencesService, 'getPreferences', async () => null);
-  stub(llmExtractorService, 'extractOrder', async () => ({
+  stub(llmExtractorService, 'extractOrder', extract ?? (async () => ({
     items: [{ menuItemId: tam.menuItemId, qty: 2, action: 'add', optionSelections: [], extras: [], notes: null, itemConfidence: 0.9 }],
     missingFields: [],
     confidence: 0.9,
     clarificationQuestion: null,
     orderNotes: null,
-  }));
+  })));
   stub(claudeClientService, 'generateReply', async () => null);
   stub(trainingCaptureService, 'capture', () => undefined);
   fake.__handlers.order = {
@@ -507,11 +509,11 @@ async function tr057() {
     ],
   };
   fake.__handlers.message = { findMany: async () => [{ direction: 'OUT', text: SUMMARY('2 İtaliano Yarım'), kind: 'TEXT' }] };
-  await nluOrchestratorService.processMessage('t1', 'c1', 'm1', 'yarım az gelir tam yapın');
+  const result = await nluOrchestratorService.processMessage('t1', 'c1', 'm1', 'yarım az gelir tam yapın');
   const upd = fake.__calls.find((c) => c.model === 'order' && c.method === 'update');
   const lines = (upd?.args?.data?.items?.create ?? []).map((i: any) => `${i.qty} ${i.menuItemName}`).sort().join(';');
   const intent = fake.__calls.find((c) => c.model === 'orderIntent' && c.method === 'create')?.args?.data?.extractedJson;
-  return { lines, intent };
+  return { lines, intent, result };
 }
 
 test('wiring: switch off (default) — the old path, no grounding record (TR-057: 2 Yarım stay, the unspoken-quantity rule adds 1 Tam)', async () => {
@@ -526,4 +528,15 @@ test('wiring: NLU_DAYANAK=1 — the change is applied as a change and the reason
   assert.equal(lines, '2 İtaliano Tam');
   assert.equal(intent?._grounding?.reasons?.[0]?.rule, 'R4');
   assert.equal(intent?._grounding?.ask, null);
+});
+
+test('timeout (model did not answer twice): "a short hiccup, please resend" — never "did not understand", no hand-off, cart untouched', async () => {
+  const { lines, result } = await tr057(async () => {
+    throw new HaikuUnavailableError('timeout');
+  });
+  assert.equal(result.success, true);
+  assert.equal(result.needsAgentHandoff, undefined);
+  assert.equal(result.clarificationQuestion, TEMPLATES.temporaryGlitch);
+  assert.equal(lines, '', 'no cart write');
+  assert.equal(toEnglish(TEMPLATES.temporaryGlitch), 'Sorry, there was a short hiccup. Could you send your message again?');
 });

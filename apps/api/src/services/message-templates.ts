@@ -405,6 +405,9 @@ export const TEMPLATES = {
   // The online card link could not be created (iyzico not set up for the
   // tenant, or an iyzico error). The reason goes to the log and to the staff;
   // the customer only learns that online payment is off and what is left.
+  // The model did not answer in time (twice): the customer did nothing wrong (29.11)
+  temporaryGlitch: 'Kısa bir aksaklık oldu, mesajınızı tekrar gönderir misiniz?',
+
   // A bare "kart" when online payment is set up: one question (owner default 29.11)
   cardWhereQuestion: {
     body: 'Kartla kapıda mı ödemek istersiniz, yoksa şimdi online mı?',

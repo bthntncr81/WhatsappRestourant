@@ -69,6 +69,8 @@ const env = {
   // Koşu başına güvenlik tavanı (USD); merkezdeki bütçeden ayrı, son kalkan.
   NLU_ANTHROPIC_DAILY_USD: process.env.NLU_ANTHROPIC_DAILY_USD || '25',
   AI_ROUTER_ENABLED: process.env.AI_ROUTER_ENABLED || 'true',
+  // Cart-grounding check (cart-grounding.ts): on only when the caller sets NLU_DAYANAK=1
+  NLU_DAYANAK: process.env.NLU_DAYANAK || '',
 };
 if (onbellek) {
   env.NLU_YANIT_ONBELLEGI_DIZIN = onbellek;
