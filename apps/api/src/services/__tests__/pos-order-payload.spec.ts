@@ -8,7 +8,7 @@ import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import prismaClient from '../../db/prisma';
 import type { FakePrisma } from './fakes/prisma';
-import { buildPosOrderPayload, optionIdKey, readChoices, type PosPayloadOrder } from '../pos-order-payload';
+import { buildPosOrderPayload, optionIdKey, posPaymentMethod, readChoices, type PosPayloadOrder } from '../pos-order-payload';
 import { posIntegrationService } from '../pos-integration.service';
 
 const fake = prismaClient as unknown as FakePrisma;
@@ -111,4 +111,13 @@ test('pushOrder really sends the choices (tenant-scoped reads)', async () => {
   assert.deepEqual(body.items[0].modifiers, ['Margherita', 'Salamanca', 'Margherita', 'Pepsi', 'Pepsi', 'Ayran']);
   assert.deepEqual(body.items[0].options.find((o: any) => o.name === 'Pepsi'), { id: 'I-pepsi', group: 'İçecek (3x)', name: 'Pepsi', quantity: 2, price: 0 });
   assert.deepEqual(body.items[1].modifiers, ['ekstra cheddar']);
+});
+
+test('payment method: cash / card at the door / paid online; a paid order never looks like "collect by card"', () => {
+  assert.equal(posPaymentMethod('CASH', false), 'CASH');
+  assert.equal(posPaymentMethod('CREDIT_CARD', false), 'CREDIT_CARD');
+  assert.equal(posPaymentMethod('CREDIT_CARD', true), 'ONLINE');
+  assert.equal(posPaymentMethod(null, false), undefined);
+  assert.equal(buildPosOrderPayload(order({ paymentMethod: 'CREDIT_CARD' }), IDS, new Map(), true).payload.paymentMethod, 'ONLINE');
+  assert.equal('paymentMethod' in buildPosOrderPayload(order(), IDS).payload, false, 'unknown → not sent (old body)');
 });
