@@ -614,3 +614,14 @@ test('review 29.11 A1: "beni arayın" with a bell / door / courier / delivery / 
   assert.equal(humanRequestRemainder('merhaba, yetkiliyle görüşmek istiyorum lütfen'), '');
   assert.equal(humanRequestRemainder('yetkiliyle görüşmek istiyorum'), '');
 });
+
+test('review 29.11 third ORTA-1: «patron» alone is a menu name — only «patronla görüşmek istiyorum», «patronunuzu verin» ask for a person', async () => {
+  const { isHumanRequest, isExplicitHumanRequest } = await import('../nlu/flow-text-signals');
+  for (const t of ['Patron burger istiyorum', 'patron menü istiyorum', '1 patron kebap verin', 'patron dürüm lazım', '1 patron menü daha istiyorum',
+    '2 patron burger istiyorum', 'patron', 'patron menü var mı', 'Patronun tavsiyesini istiyorum']) {
+    assert.ok(!isHumanRequest(t), `not a request: ${t}`);
+    assert.ok(!isExplicitHumanRequest(t), `not explicit: ${t}`);
+  }
+  for (const t of ['patronla görüşmek istiyorum', 'patronla konuşmak istiyorum', 'patronunuzu verin', 'patronunuzla konuşmak istiyorum', 'patrona bağlayın'])
+    assert.ok(isHumanRequest(t), `request: ${t}`);
+});
