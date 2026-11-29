@@ -15,7 +15,7 @@ import { whatsappProviderService } from './whatsapp-provider.service';
 import { whatsappConfigService } from './whatsapp-config.service';
 import { TEMPLATES, TYPED_ADDRESS_NOTE } from './message-templates';
 import { orderPaymentService } from './order-payment.service';
-import { posIntegrationService, posPushStateOf, notifyStaffPhones } from './pos-integration.service';
+import { posIntegrationService, posPushStateOf, notifyStaffPhones, POS_LEASE_MS } from './pos-integration.service';
 import { inboxService } from './inbox.service';
 import { billingService } from './billing.service';
 
@@ -143,12 +143,19 @@ export class OrderService {
       }
     }
 
+    // POS set up: the first push holds a lease on the order in the SAME write
+    // as the status (review 29.11), so an API restart during the push leaves
+    // the order to the worker's retry. No POS: nothing is written (no badge).
+    const pos = await prisma.tenant.findUnique({ where: { id: tenantId }, select: { posApiUrl: true, posApiKey: true } });
+    const hasPos = !!(pos?.posApiUrl && pos?.posApiKey);
+
     const updatedOrder = await prisma.order.update({
       where: { id: orderId },
       data: {
         status: 'PENDING_CONFIRMATION',
         orderNumber,
         storeId,
+        ...(hasPos ? { posPushNextAt: new Date(Date.now() + POS_LEASE_MS) } : {}),
         paymentMethod: dto.paymentMethod || order.paymentMethod,
         deliveryAddress: dto.deliveryAddress || order.deliveryAddress,
         notes: dto.notes || order.notes,

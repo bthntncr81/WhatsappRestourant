@@ -12,8 +12,8 @@ export type OrderStatus =
 /**
  * Did the order reach the POS? 'ok' = it did; 'retrying' = the first push
  * failed and the worker retries (1, 5, 15 min); 'failed' = every retry
- * failed, staff must enter it by hand; 'none' = no POS, never tried, or the
- * order is over (cancelled / delivered).
+ * failed, staff must enter it by hand; 'none' = no POS, never tried, the
+ * first push is being sent, or the order is over (cancelled / delivered).
  */
 export type PosPushState = 'ok' | 'retrying' | 'failed' | 'none';
 

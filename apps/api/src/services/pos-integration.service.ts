@@ -113,8 +113,13 @@ export function isPermanentPosStatus(status: number): boolean {
 export const POS_RETRY_DELAYS_MIN = [1, 5, 15] as const;
 /** The first push plus the retries. */
 export const POS_MAX_ATTEMPTS = 1 + POS_RETRY_DELAYS_MIN.length;
-/** A claimed retry whose worker died mid-way is due again after this. */
-const POS_LEASE_MS = 2 * 60_000;
+/**
+ * A claimed push whose process died mid-way is due again after this. The
+ * FIRST push holds it too (review 29.11): setPendingConfirmation writes
+ * posPushNextAt = now + this in the same update as the status, so an API
+ * restart during the first push leaves the order to the worker.
+ */
+export const POS_LEASE_MS = 2 * 60_000;
 /** A retry this overdue (worker was down) is not sent late: staff enter it by hand. */
 const POS_LATE_MS = 30 * 60_000;
 /** Never pushed: not submitted yet, cancelled / rejected, or already delivered. */
@@ -126,13 +131,15 @@ export const POS_NOTE_MARKER = '[pos]';
 export function posPushStateOf(order: {
   status?: string | null;
   externalOrderId?: string | null;
+  posPushAttempts?: number | null;
   posPushNextAt?: Date | string | null;
   posPushFailedAt?: Date | string | null;
 }): PosPushState {
   if (order.externalOrderId) return 'ok';
   if (order.status && (POS_SKIP_STATUSES as readonly string[]).includes(order.status)) return 'none';
   if (order.posPushFailedAt) return 'failed';
-  if (order.posPushNextAt) return 'retrying';
+  // attempts 0 + posPushNextAt = the first push's lease (being sent): no badge yet
+  if (order.posPushNextAt) return order.posPushAttempts === 0 ? 'none' : 'retrying';
   return 'none';
 }
 
@@ -619,7 +626,7 @@ export class PosIntegrationService {
       const externalOrderId = posOrderId ?? orderId;
       await prisma.order.updateMany({
         where: { id: orderId, tenantId, externalOrderId: null },
-        data: { externalOrderId },
+        data: { externalOrderId, posPushNextAt: null },
       });
       logger.info(
         { tenantId, orderId, posOrderId: externalOrderId, posOrderNumber: body?.orderNumber },
@@ -645,10 +652,10 @@ export class PosIntegrationService {
     }
     const externalOrderId = result?.orderId != null && result.orderId !== '' ? String(result.orderId) : orderId;
 
-    // Save POS orderId
+    // Save POS orderId (and end the first push's lease / a retry's schedule)
     await prisma.order.update({
       where: { id: orderId },
-      data: { externalOrderId },
+      data: { externalOrderId, posPushNextAt: null },
     });
 
     logger.info(
@@ -673,7 +680,15 @@ export class PosIntegrationService {
         await this.warnIfCancelledAfterPush(tenantId, orderId);
         return;
       }
-      if (r.status !== 'no_items') return; // no POS, or already there
+      if (r.status === 'already') {
+        // Already in the POS: the first push's lease is over.
+        await prisma.order.updateMany({
+          where: { id: orderId, tenantId, posPushAttempts: 0, posPushNextAt: { not: null } },
+          data: { posPushNextAt: null },
+        });
+        return;
+      }
+      if (r.status !== 'no_items') return; // no POS: nothing was written, nothing to write
       reason = POS_NO_ITEMS_REASON;
     } catch (err) {
       reason = posFailureReason(err);
@@ -705,11 +720,22 @@ export class PosIntegrationService {
       select: { orderNumber: true, conversationId: true },
     });
     if (!order) return;
-    const no = order.orderNumber || 0;
+    await this.reportFirstFailure(tenantId, orderId, order.conversationId, order.orderNumber, reason);
+  }
+
+  /** The first push did not reach the POS: one SYSTEM note, one staff notice ("will retry"). */
+  private async reportFirstFailure(
+    tenantId: string,
+    orderId: string,
+    conversationId: string,
+    orderNumber: number | null,
+    reason: string,
+  ): Promise<void> {
+    const no = orderNumber || 0;
     logger.warn({ tenantId, orderId, reason }, 'POS push failed — retry scheduled');
     await this.posNote(
       tenantId,
-      order.conversationId,
+      conversationId,
       `Sipariş #${no} POS'a ulaşmadı (${reason}). ${POS_RETRY_DELAYS_MIN[0]} dk sonra otomatik yeniden denenecek (en çok ${POS_RETRY_DELAYS_MIN.length} kez, ${POS_RETRY_DELAYS_MIN.join(' / ')} dk arayla).`,
     );
     await notifyStaffPhones(
@@ -798,7 +824,13 @@ export class PosIntegrationService {
           data: { posPushNextAt: null, posPushLastError: null, posPushFailedAt: null },
         });
         out.sent += 1;
-        await this.posNote(o.tenantId, o.conversationId, `Sipariş #${o.orderNumber || 0} POS'a ulaştı (${retryNo}. yeniden denemede).`);
+        await this.posNote(
+          o.tenantId,
+          o.conversationId,
+          retryNo === 0
+            ? `Sipariş #${o.orderNumber || 0} POS'a ulaştı (yarım kalan ilk gönderim tamamlandı).`
+            : `Sipariş #${o.orderNumber || 0} POS'a ulaştı (${retryNo}. yeniden denemede).`,
+        );
         if (r.status === 'sent') await this.warnIfCancelledAfterPush(o.tenantId, o.id);
         return;
       }
@@ -831,7 +863,12 @@ export class PosIntegrationService {
         },
       });
       out.rescheduled += 1;
-      logger.warn({ tenantId: o.tenantId, orderId: o.id, retryNo, reason }, 'POS push retry failed — rescheduled');
+      if (attempts === 0) {
+        // The first push was cut off (API restart) and this was it: the first-failure notice.
+        await this.reportFirstFailure(o.tenantId, o.id, o.conversationId, o.orderNumber, reason);
+      } else {
+        logger.warn({ tenantId: o.tenantId, orderId: o.id, retryNo, reason }, 'POS push retry failed — rescheduled');
+      }
     }
   }
 
