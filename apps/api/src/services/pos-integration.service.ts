@@ -89,10 +89,20 @@ export type PosPushResult =
  * the full detail goes to the log only.
  */
 export class PosPushError extends Error {
-  constructor(readonly reason: string, detail: string) {
+  /** `permanent`: the POS refused the order itself (4xx) — a retry would get the same answer. */
+  constructor(readonly reason: string, detail: string, readonly permanent = false) {
     super(detail);
     this.name = 'PosPushError';
   }
+}
+
+/**
+ * A POS answer that a retry cannot change (review 29.11): every 4xx except
+ * 408 (request timeout), 409 (already there = success, handled before) and
+ * 429 (rate limited). 5xx, network errors and timeouts stay retried.
+ */
+export function isPermanentPosStatus(status: number): boolean {
+  return status >= 400 && status < 500 && status !== 408 && status !== 409 && status !== 429;
 }
 
 // ==================== POS PUSH RETRY (28.11.2026) ====================
@@ -125,6 +135,10 @@ export function posPushStateOf(order: {
   if (order.posPushFailedAt) return 'failed';
   if (order.posPushNextAt) return 'retrying';
   return 'none';
+}
+
+function isPermanentFailure(err: unknown): boolean {
+  return err instanceof PosPushError && err.permanent;
 }
 
 function posFailureReason(err: unknown): string {
@@ -597,7 +611,11 @@ export class PosIntegrationService {
     if (!response.ok) {
       const error = await response.text().catch(() => '');
       logger.error({ tenantId, orderId, status: response.status, error }, 'POS sipariş gönderme hatası');
-      throw new PosPushError(`POS hata döndü (HTTP ${response.status})`, `POS sipariş hatası: ${response.status} - ${error}`);
+      throw new PosPushError(
+        `POS hata döndü (HTTP ${response.status})`,
+        `POS sipariş hatası: ${response.status} - ${error}`,
+        isPermanentPosStatus(response.status),
+      );
     }
 
     const result = (await response.json().catch(() => null)) as { orderId?: unknown; orderNumber?: unknown } | null;
@@ -628,6 +646,7 @@ export class PosIntegrationService {
    */
   async pushOrderWithRetry(tenantId: string, orderId: string, now = new Date()): Promise<void> {
     let reason: string;
+    let permanent = false;
     try {
       const r = await this.pushOrder(tenantId, orderId);
       if (r.status === 'sent') {
@@ -638,6 +657,18 @@ export class PosIntegrationService {
       reason = POS_NO_ITEMS_REASON;
     } catch (err) {
       reason = posFailureReason(err);
+      permanent = isPermanentFailure(err);
+    }
+    if (permanent) {
+      // The POS refused the order (4xx): no retry, staff enter it by hand now.
+      const gaveUp = await prisma.order.updateMany({
+        where: { id: orderId, tenantId, externalOrderId: null, posPushAttempts: 0 },
+        data: { posPushAttempts: 1, posPushNextAt: null, posPushFailedAt: now, posPushLastError: reason },
+      });
+      if (gaveUp.count !== 1) return;
+      const o = await prisma.order.findFirst({ where: { id: orderId, tenantId }, select: { orderNumber: true, conversationId: true } });
+      if (o) await this.reportPosGaveUp(tenantId, orderId, o.conversationId, o.orderNumber, reason, true);
+      return;
     }
     const recorded = await prisma.order.updateMany({
       where: { id: orderId, tenantId, externalOrderId: null, posPushAttempts: 0 },
@@ -738,6 +769,7 @@ export class PosIntegrationService {
     if (claimed.count !== 1) return;
     const retryNo = attempts; // attempts 1 → the 1st retry
     let reason: string;
+    let permanent = false;
     try {
       const r = await this.pushOrder(o.tenantId, o.id);
       if (r.status === 'sent' || r.status === 'already') {
@@ -758,16 +790,17 @@ export class PosIntegrationService {
       reason = POS_NO_ITEMS_REASON;
     } catch (err) {
       reason = posFailureReason(err);
+      permanent = isPermanentFailure(err);
     }
     const mine = { id: o.id, tenantId: o.tenantId, externalOrderId: null, posPushAttempts: attempts + 1 };
-    if (attempts + 1 >= POS_MAX_ATTEMPTS) {
+    if (permanent || attempts + 1 >= POS_MAX_ATTEMPTS) {
       const last = await prisma.order.updateMany({
         where: mine,
         data: { posPushNextAt: null, posPushFailedAt: now, posPushLastError: reason },
       });
       if (last.count === 1) {
         out.failed += 1;
-        await this.reportPosGaveUp(o.tenantId, o.id, o.conversationId, o.orderNumber, reason);
+        await this.reportPosGaveUp(o.tenantId, o.id, o.conversationId, o.orderNumber, reason, permanent);
       }
     } else {
       await prisma.order.updateMany({
@@ -789,18 +822,23 @@ export class PosIntegrationService {
     conversationId: string,
     orderNumber: number | null,
     reason: string | null,
+    refused = false,
   ): Promise<void> {
     const no = orderNumber || 0;
     const why = reason ? ` (${reason})` : '';
-    logger.error({ tenantId, orderId, reason }, 'POS push gave up — staff must enter the order by hand');
+    logger.error({ tenantId, orderId, reason, refused }, 'POS push gave up — staff must enter the order by hand');
     await this.posNote(
       tenantId,
       conversationId,
-      `Sipariş #${no} POS'a ulaşmadı${why}; yeniden denemeler de başarısız. Personele «siparişi POS'a elle girin» bildirimi gönderildi.`,
+      refused
+        ? `Sipariş #${no} POS tarafından kabul edilmedi${why}; yeniden denenmeyecek. Personele «siparişi POS'a elle girin» bildirimi gönderildi.`
+        : `Sipariş #${no} POS'a ulaşmadı${why}; yeniden denemeler de başarısız. Personele «siparişi POS'a elle girin» bildirimi gönderildi.`,
     );
     await notifyStaffPhones(
       tenantId,
-      `*POS'A ULAŞMADI — SİPARİŞİ ELLE GİRİN #${no}*\n\nSipariş otomatik yeniden denemelere rağmen POS'a gönderilemedi${why}.\nLütfen siparişi POS'a elle girin; sistem artık yeniden denemeyecek.`,
+      refused
+        ? `*POS'A ULAŞMADI — SİPARİŞİ ELLE GİRİN #${no}*\n\nPOS siparişi kabul etmedi${why}; yeniden denemek aynı sonucu verir.\nLütfen siparişi POS'a elle girin; sistem yeniden denemeyecek.`
+        : `*POS'A ULAŞMADI — SİPARİŞİ ELLE GİRİN #${no}*\n\nSipariş otomatik yeniden denemelere rağmen POS'a gönderilemedi${why}.\nLütfen siparişi POS'a elle girin; sistem artık yeniden denemeyecek.`,
       `#${no} POS'a ulasmadi, elle girin`,
     ).catch((error) => logger.warn({ error, tenantId, orderId }, 'POS gave-up staff notice failed'));
   }

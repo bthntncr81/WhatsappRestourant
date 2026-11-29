@@ -361,3 +361,75 @@ test('pos-alerts: only this tenant, open, given-up in the last 24 h, not yet in 
   assert.equal(+where.posPushFailedAt.gte, +now - 24 * 3600 * 1000);
   assert.deepEqual(out, [{ orderId: 'o9', orderNumber: 12, failedAt: '2026-11-29T10:00:00.000Z', reason: 'POS yanıt vermedi (zaman aşımı)' }]);
 });
+
+// ---------------------------------------------------------------- review 29.11: a refused order is not retried
+
+test('a permanent 4xx (400 / 401 / 403 / 404 / 422) on the first push: failed at once + ONE "enter it by hand", never retried', async () => {
+  for (const status of [400, 401, 403, 404, 422]) {
+    const now = new Date();
+    const w = world();
+    pos(w, [{ status, body: { error: 'no' } }]);
+    await posIntegrationService.pushOrderWithRetry('t1', 'o1', now);
+    const o = w.orders[0];
+    assert.equal(posPushStateOf(o), 'failed', `HTTP ${status}`);
+    assert.equal(o.posPushNextAt, null);
+    assert.equal(+o.posPushFailedAt, +now);
+    assert.equal(o.posPushAttempts, 1);
+    assert.equal(o.posPushLastError, `POS hata döndü (HTTP ${status})`);
+    assert.equal(w.staff.length, 1, `HTTP ${status}: one notice`);
+    assert.match(w.staff[0].text, /ELLE GİRİN #42/);
+    assert.match(w.staff[0].text, /kabul etmedi/);
+    assert.ok(!/yeniden deneyecek/.test(w.staff[0].text), 'no "will retry" promise');
+    assert.equal(w.notes.length, 1);
+    assert.match(w.notes[0], /kabul edilmedi/);
+    // the worker never tries it again
+    await posIntegrationService.retryPosPushes(at(now, 1));
+    await posIntegrationService.retryPosPushes(at(now, 60));
+    assert.equal(w.pushes, 1, `HTTP ${status}: pushed again`);
+    assert.equal(w.staff.length, 1);
+    assert.deepEqual(w.customer, []);
+    restores.splice(0).reverse().forEach((r) => r());
+    fake.__reset();
+  }
+});
+
+test('408 / 429 / 5xx / network / timeout stay retried (retry in 1 min, the "will retry" notice)', async () => {
+  for (const answer of [{ status: 408 }, { status: 429 }, { status: 500 }, { status: 503 }, 'network'] as const) {
+    const now = new Date();
+    const w = world();
+    pos(w, [answer as any]);
+    await posIntegrationService.pushOrderWithRetry('t1', 'o1', now);
+    const o = w.orders[0];
+    assert.equal(posPushStateOf(o), 'retrying', JSON.stringify(answer));
+    assert.equal(+o.posPushNextAt, now.getTime() + MIN);
+    assert.equal(w.staff.length, 1);
+    assert.match(w.staff[0].text, /POS'A ULAŞMADI #42/);
+    restores.splice(0).reverse().forEach((r) => r());
+    fake.__reset();
+  }
+  // a timeout (AbortSignal) is retried too
+  const w = world();
+  globalThis.fetch = (async () => {
+    w.pushes += 1;
+    throw Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
+  }) as any;
+  await posIntegrationService.pushOrderWithRetry('t1', 'o1');
+  assert.equal(posPushStateOf(w.orders[0]), 'retrying');
+  assert.match(w.orders[0].posPushLastError, /zaman aşımı/);
+});
+
+test('a retry that gets a permanent 4xx: failed at once (no 2nd / 3rd retry), one "enter it by hand"', async () => {
+  const now = new Date();
+  const w = world({ posPushAttempts: 1, posPushNextAt: new Date(now.getTime() - 1000), posPushLastError: 'POS hata döndü (HTTP 502)' });
+  pos(w, [{ status: 422, body: { error: 'item inactive' } }]);
+  const out = await posIntegrationService.retryPosPushes(now);
+  assert.deepEqual(out, { sent: 0, rescheduled: 0, failed: 1 });
+  const o = w.orders[0];
+  assert.equal(posPushStateOf(o), 'failed');
+  assert.equal(o.posPushAttempts, 2);
+  assert.equal(o.posPushLastError, 'POS hata döndü (HTTP 422)');
+  assert.equal(w.staff.length, 1);
+  assert.match(w.staff[0].text, /ELLE GİRİN #42/);
+  await posIntegrationService.retryPosPushes(at(now, 30));
+  assert.equal(w.pushes, 1);
+});
