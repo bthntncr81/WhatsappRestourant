@@ -543,3 +543,40 @@ test('R1: "2 tane meyve suyu" names Tropicana (M. Suyu) with its 2; "su" stays S
   r = run('1 su', { ops: 'add 1 Tropicana (M. Suyu)' });
   assert.equal(r.after, '');
 });
+
+// ================================================================ R1: the answer to our "X mı, Y mı?" by description
+
+const MARG_Q = "Evet, Margherita demiştiniz. Hangisini istediğinizi seçebilir misiniz: Eko Pizzalar'daki Margherita (450 TL) mı, yoksa Gurme Pizzalar'daki Margherita Mantarlı (500 TL) mı?";
+
+test('R1: "ee mantarlısından değil yok yok sade olanından" answers our "Margherita mı, Margherita Mantarlı mı?" — the model\'s 2 Margherita stay (TR-465)', () => {
+  let r = run('ee mantarlısından değil yok yok sade olanından', { ops: 'add 2 Margherita', last: MARG_Q });
+  assert.equal(r.after, '2 Margherita');
+  assert.equal(r.ask, null);
+  r = run('normal olanı', { ops: 'add 1 Margherita', last: MARG_Q });
+  assert.equal(r.after, '1 Margherita');
+  r = run('mantarlısı olsun', { ops: 'add 1 Margherita Mantarlı', last: MARG_Q });
+  assert.equal(r.after, '1 Margherita Mantarlı');
+});
+
+test('R1: our choice question grounds only its own options, not a question back nor a refused option', () => {
+  // a question back: "sade olan fesleğenli olan mı oluyormuş"
+  let r = run('ee sade olan fesleğenli olan mı oluyormuş', { ops: 'add 2 Margherita', last: MARG_Q });
+  assert.equal(r.after, '');
+  // the option the customer refused, and the other option when he chose this one
+  r = run('mantarlısından değil', { ops: 'add 1 Margherita Mantarlı', last: MARG_Q });
+  assert.equal(r.after, '');
+  r = run('mantarlısı olsun', { ops: 'add 1 Margherita', last: MARG_Q });
+  assert.equal(r.after, '');
+  // a question of ours that offers no choice
+  r = run('sade olanından', { ops: 'add 1 Margherita', last: 'Margherita (450 TL) ve Margherita Mantarlı (500 TL) menümüzde var. Kaç adet istersiniz?' });
+  assert.equal(r.after, '');
+  // a product that is not one of the options, though it shares a word with one
+  r = run('özel değil', { ops: 'add 1 Choco Five Tam', last: 'High Five Özel mi, yoksa High Five Cheddar mı?' });
+  assert.equal(r.after, '');
+  // the plain one is not grounded by "sade olan" when it is not one of the options
+  r = run('sade olanından', { ops: 'add 1 Salamanca', last: MARG_Q });
+  assert.equal(r.after, '');
+  // no choice question: our statement does not ground a description
+  r = run('sade olanından', { ops: 'add 1 Margherita', last: 'Margherita (450 TL) ve Margherita Mantarlı (500 TL) menümüzde var.' });
+  assert.equal(r.after, '');
+});

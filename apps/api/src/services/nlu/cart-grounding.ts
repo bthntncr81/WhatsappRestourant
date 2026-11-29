@@ -584,6 +584,7 @@ const BOTH_WORDS = /\b(ikisi|ikisini|ikiside|both)\b/;
 const COLLECTIVE = /\b(birer|ikiser|ucer|dorder|herkes\w*|each|everyone|everybody|apiece|hepsi\w*|her biri\w*|kisi basi)\b/;
 const NEG_PRE = new Set(['no', 'without', 'not', 'dont', 'don', 'scratch', 'remove', 'cancel', 'drop', 'minus', 'iptal', 'nix']);
 const NEG_POST = /^(alma\w*|almiyor\w*|almam|almayiz|istemiyor\w*|istemem|istemeyiz|istemedim|olmasin\w*|olmaz|olmayacak|degil\w*|eklemey\w*|ekleme|koymay\w*|koyma|haric|iptal|cikar\w*|kaldir\w*|sil|silin|vazgec\w*|remove|cancel)$/;
+const PLAIN = /^(sade|normal|duz|klasik|plain|regular|basic|simple)$/;
 const LEADING_NO = new Set(['no', 'nope', 'hayir', 'yok', 'nah']);
 const INTERJECTIONS = new Set(['hmm', 'hmmm', 'hm', 'himm', 'ee', 'eee', 'ya', 'ok', 'okay', 'tamam', 'wait', 'dur', 'bekle', 'pardon', 'sorry', 'aa', 'aaa', 'oh', 'yok', 'no', 'hayir']);
 const QUESTION_RE =
@@ -984,6 +985,30 @@ export function verifyCartChange(input: GroundingInput): GroundingResult {
       const ws = nameWords(String(sel.optionName ?? '').replace(/\s*\+\s*\d+.*$/, ''));
       return ws.length > 0 && findSpans(ws, txt).some((pos) => !negated(mk(op.menuItemId, 'full', pos, txt)));
     });
+  // "Margherita mı, yoksa Margherita Mantarlı mı?" → "mantarlısından değil … sade olanından" (TR-465):
+  // the product of our choice question is grounded by the other option refused, by "sade / normal
+  // olanı" for the plain one, or by its own distinguishing word
+  const botChoice = botAsked && !questionMessage && (bot.toks.some((t) => t.f === 'yoksa') || bot.toks.filter((t) => t.f === 'mi' || t.f === 'mu').length >= 2);
+  const stemHit = (t: Tok, w: string) => w.length >= 4 && (t.f.startsWith(w) || (w.length >= 6 && t.f.startsWith(w.slice(0, -1))));
+  const choiceAnswer = (id: string): boolean => {
+    if (!botChoice || (botMentions.get(id) ?? []).length === 0) return false;
+    const mine = nameWords(nameOf(id));
+    const others = [...botMentions.keys()].filter((o) => o !== id && !isPack(o));
+    for (const o of others) {
+      const theirs = nameWords(nameOf(o));
+      const extraOther = theirs.filter((w) => !mine.includes(w));
+      const extraMine = mine.filter((w) => !theirs.includes(w));
+      // they share a name word: two versions of one product
+      if (!mine.some((w) => theirs.includes(w))) continue;
+      const refusedOther = txt.toks.some((t, k) => extraOther.some((w) => stemHit(t, w)) &&
+        txt.toks.slice(k + 1, k + 3).some((n) => NEG_POST.test(n.f) || n.f === 'yok'));
+      const plain = extraMine.length === 0 && extraOther.length > 0 && txt.toks.some((t, k) => PLAIN.test(t.f) && /^olan\w*$/.test(txt.toks[k + 1]?.f ?? ''));
+      const ownWord = extraMine.length > 0 && txt.toks.some((t, k) => extraMine.some((w) => stemHit(t, w)) &&
+        !txt.toks.slice(k + 1, k + 3).some((n) => NEG_POST.test(n.f) || n.f === 'yok'));
+      if (refusedOther || plain || ownWord) return true;
+    }
+    return false;
+  };
   const pickPacks = new Set(input.ops.filter((op) => (op.action === 'add' || op.action === 'set') && isPack(op.menuItemId) && pickSaid(op)).map((op) => op.menuItemId));
 
   input.ops.forEach((op, idx) => {
@@ -1020,6 +1045,10 @@ export function verifyCartChange(input: GroundingInput): GroundingResult {
     // no mention of the product itself
     if (pickPacks.has(id) && packOffered(id)) {
       judged.push({ op, keep: true, grounded: 'pick' });
+      return;
+    }
+    if (choiceAnswer(id)) {
+      judged.push({ op, keep: true, grounded: 'bot' });
       return;
     }
     const inCart = cartIds.has(id);
