@@ -1313,45 +1313,95 @@ function foldSameLength(raw: string): string {
     .join('');
 }
 
-/** Where a request starts inside a clause ("Gül sokak no 5 yetkiliyle görüşmek istiyorum" → at "yetkiliyle"). */
-const HUMAN_REQUEST_START = /\b(yetkili|temsilci|mudur|patron|canli destek|musteri hizmetleri|insan|bir insan|personel|biriyle|birisiyle|telefonla|operator|sorumlu|destek|gercek|bot degil|beni ara)/;
-const HUMAN_REQUEST_START_EN = /\b(human|real person|real human|manager|supervisor|representative|someone|somebody|customer service|live support|live agent|talk to|talk with|speak to|speak with|connect me|transfer me|put me through|call me|ring me|phone me|give me a call)/;
+/** Where a request may start inside a clause ("Gül sokak no 5 yetkiliyle görüşmek istiyorum" → at "yetkiliyle"). */
+const HUMAN_REQUEST_START = /\b(yetkili|temsilci|mudur|patron|canli destek|musteri hizmet|insan|bir insan|personel|biriyle|birisiyle|telefonla|operator|sorumlu|destek|gercek|bot degil|beni ara|kimse)/g;
+const HUMAN_REQUEST_START_EN = /\b(human|real person|real human|manager|supervisor|representative|someone|somebody|customer service|live support|live agent|agent|talk to|talk with|speak to|speak with|connect me|transfer me|put me through|call me|ring me|phone me|give me a call|help from)/g;
+// A street / district name is never where a request starts: "Destek sokak",
+// "Gerçek Sok.", "İnsan Hakları Cad.", "Yetkili Sokak" (review 29.11 third, DÜŞÜK-6).
+const STREET_AFTER = /^\S*(\s+\S+(lari|leri))?\s+(sok|sokak|sokagi|sk|cad|cadde|caddesi|cd|mah|mahalle|mahallesi|mh|bulvar|bulvari|blv|apt|apartman\w*|sitesi)\b/;
 /** English words that lead into the request ("Main st 5, I want to | talk to a manager"): not part of the rest. */
-const EN_REQUEST_LEAD = new Set(['i', 'we', 'want', 'wanna', 'need', 'would', 'like', 'd', 'to', 'can', 'could', 'may', 'please', 'pls', 'let', 'me', 'you', 'will', 'get', 'give', 'have', 'a', 'an', 'the', 'is', 'there', 'just']);
+const EN_REQUEST_LEAD = new Set(['i', 'we', 'want', 'wanna', 'need', 'would', 'like', 'd', 'to', 'can', 'could', 'may', 'please', 'pls', 'let', 'me', 'you', 'will', 'get', 'give', 'have', 'a', 'an', 'the', 'is', 'there', 'just',
+  // the person of "please have a manager | call me"
+  'manager', 'human', 'person', 'real', 'staff', 'agent', 'supervisor', 'representative', 'employee']);
 const REMAINDER_FILLER = new Set([...HUMAN_FILLER, 'de', 'da', 've', 'ki', 'ayrica', 'iyi', 'gunler', 'aksamlar', 'tamam', 'tesekkurler', 'sagolun', 'acaba', 'also', 'and', 'thanks', 'ok', 'okay']);
+// "evet" / "yok" answer the step's question ("evet, yetkiliyle görüşmek
+// istiyorum" at the order summary confirms it, like "hayır, …" and "onayla, …"
+// already did) — never dropped as filler (DÜŞÜK-6).
+REMAINDER_FILLER.delete('evet');
+REMAINDER_FILLER.delete('yok');
+/** Small words dropped at the END of the kept part ("Gül sokak no 5 daire 2 lütfen bir yetkili ilgilensin" → "… daire 2"). */
+const REMAINDER_TAIL = new Set([...REMAINDER_FILLER, 'ama', 'fakat', 'ancak', 'bide',
+  // the English lead-in of the request ("Can I talk to a real person", "please have someone call me")
+  'a', 'an', 'the', 'to', 'with', 'i', 'we', 'can', 'could', 'may', 'want', 'need', 'would', 'like', 'let', 'me', 'us', 'get', 'have', 'talk', 'speak', 'someone', 'somebody']);
+/** Abbreviations whose "." does not end a sentence ("Atatürk Mah. Gerçek Sok. No. 4", "Main St. 5"). */
+const NOT_SENTENCE_END = /^(mah|mh|mahl|sok|sk|cad|cd|no|apt|ap|blv|bul|bulv|kat|d|dr|daire|sit|bl|blok|mev|km|prof|doc|op|av|vb|vs|st|ave|rd|blvd|ln|ste|fl|mr|mrs|ms)$/;
+
+function isAnyHumanRequest(c: string): boolean {
+  return isHumanRequest(c) || isExplicitHumanRequest(c);
+}
+
+/**
+ * Where the request starts: the LAST request word whose tail is a request and
+ * whose head is not ("Atatürk Mah. Gerçek Sok. No 4 yetkiliyle görüşmek
+ * istiyorum" → at "yetkiliyle", not "Gerçek"; "bir yetkili beni arasın" → at
+ * "yetkili"; "Main st 5 I want to talk to a manager" → at "manager"). `en`:
+ * an English request word, whose English lead-in is dropped too. at -1 when no
+ * request word is found.
+ */
+function humanRequestStart(c: string): { at: number; en: boolean } {
+  const f = foldSameLength(c);
+  const en = new Set([...f.matchAll(HUMAN_REQUEST_START_EN)].map((m) => m.index ?? 0));
+  const starts = [...new Set([...[...f.matchAll(HUMAN_REQUEST_START)].map((m) => m.index ?? 0), ...en])]
+    .filter((i) => !STREET_AFTER.test(f.slice(i)))
+    .sort((a, b) => a - b);
+  for (let k = starts.length - 1; k >= 0; k--) {
+    const i = starts[k];
+    if (isAnyHumanRequest(c.slice(i)) && !isAnyHumanRequest(c.slice(0, i))) return { at: i, en: en.has(i) };
+  }
+  return starts.length ? { at: starts[0], en: en.has(starts[0]) } : { at: -1, en: false };
+}
+
+/** The kept part without small words at its end ("…, lütfen bir" → "…"; "Main st 5 I want to" → "Main st 5"). */
+function trimRemainderTail(part: string, en: boolean): string {
+  const ws = part.trim().split(/\s+/).filter(Boolean);
+  while (ws.length) {
+    const w = foldTr(ws[ws.length - 1]).replace(/[^\p{L}\p{N}]/gu, '');
+    if (w && !REMAINDER_TAIL.has(w) && !(en && EN_REQUEST_LEAD.has(w)) && !/^alo+$/.test(w)) break;
+    ws.pop();
+  }
+  return ws.join(' ').replace(/[\s,;:.-]+$/, '');
+}
 
 /**
  * The part of a message that is NOT the request for a person (review 29.11
- * A1c): "Gül sokak no 5, yetkiliyle görüşmek istiyorum" → "Gül sokak no 5",
- * "nakit ve yetkiliyle görüşmek istiyorum" → "nakit". The original spelling is
- * kept. '' when nothing but the request (and filler) is left.
+ * A1c, third review DÜŞÜK-6): "Gül sokak no 5, yetkiliyle görüşmek istiyorum"
+ * → "Gül sokak no 5", "nakit ve yetkiliyle görüşmek istiyorum" → "nakit",
+ * "Yetkiliyle görüşmek istiyorum. Nakit ödeyeceğim" → "Nakit ödeyeceğim",
+ * "evet, yetkiliyle görüşmek istiyorum" → "evet", "Main st 5, I want to talk to
+ * a manager" → "Main st 5". The original spelling is kept. '' when nothing but
+ * the request (and filler) is left.
  */
 export function humanRequestRemainder(raw: string): string {
-  // not on "." — addresses carry "Cad.", "No.", "Mah."
-  const clauses = raw.split(/[,;!?\n]+|\s+(?:ve|ayrıca|ayrica|and|also)\s+/i).map((c) => c.trim()).filter(Boolean);
+  // a "." ends a sentence unless it follows an abbreviation or a number
+  // ("Cad.", "No.", "Mah.", "St.", "2. kat")
+  const sentences = raw.replace(/(\S+)\.(?=\s)/g, (all, w: string) => {
+    const f = foldTr(w).replace(/[^\p{L}\p{N}]/gu, '');
+    return NOT_SENTENCE_END.test(f) || /^\d+$/.test(f) ? all : `${w}\n`;
+  });
+  const clauses = sentences.split(/[,;!?\n]+|\s+(?:ve|ayrıca|ayrica|and|also)\s+/i).map((c) => c.trim()).filter(Boolean);
   const kept: string[] = [];
   for (const c of clauses) {
-    if (!isHumanRequest(c) && !isExplicitHumanRequest(c)) {
+    if (!isAnyHumanRequest(c)) {
       kept.push(c);
       continue;
     }
-    const folded = foldSameLength(c);
-    const atTr = folded.search(HUMAN_REQUEST_START);
-    const atEn = folded.search(HUMAN_REQUEST_START_EN);
-    const en = atEn >= 0 && (atTr < 0 || atEn < atTr);
-    const at = en ? atEn : atTr;
-    let before = at > 0 ? c.slice(0, at).trim() : '';
-    if (en) {
-      // "Main st 5 I want to talk to a manager" → "Main st 5"
-      const ws = before.split(/\s+/).filter(Boolean);
-      while (ws.length && EN_REQUEST_LEAD.has(foldSameLength(ws[ws.length - 1]).replace(/[^\p{L}\p{N}]/gu, ''))) ws.pop();
-      before = ws.join(' ');
-    }
+    const { at, en } = humanRequestStart(c);
+    const before = at > 0 ? trimRemainderTail(c.slice(0, at), en) : '';
     if (before) kept.push(before);
   }
   const rest = kept.join(', ');
   const words = foldTr(rest).replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(Boolean);
-  return words.some((w) => !REMAINDER_FILLER.has(w) && (w.length >= 2 || /\d/.test(w))) ? rest : '';
+  return words.some((w) => !REMAINDER_FILLER.has(w) && !/^alo+$/.test(w) && (w.length >= 2 || /\d/.test(w))) ? rest : '';
 }
 
 // "görüşürüz", "görüşmek üzere", "konuşuruz": a goodbye, not a talk verb

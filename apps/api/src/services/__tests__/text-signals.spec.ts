@@ -735,3 +735,47 @@ test('review 29.11 third DÜŞÜK-9: only a withdrawal aimed at the person close
     "I don't need to talk to a manager anymore", 'no need for staff'])
     assert.ok(isHumanRequestWithdrawn(t, { bare: false }), `withdrawal: ${t}`);
 });
+
+test('review 29.11 third DÜŞÜK-6: the rest of the message keeps the whole address, the next sentence and a yes; «Destek» / «Gerçek» street names are no request start', async () => {
+  const { humanRequestRemainder, isHumanRequest } = await import('../nlu/flow-text-signals');
+  const cases: Array<[string, string]> = [
+    ['Atatürk Mah. Gerçek Sok. No 4 yetkiliyle görüşmek istiyorum', 'Atatürk Mah. Gerçek Sok. No 4'],
+    ['Destek sokak no 5 yetkiliyle görüşmek istiyorum', 'Destek sokak no 5'],
+    ['Gül sokak no 5 daire 2 lütfen bir yetkili ilgilensin', 'Gül sokak no 5 daire 2'],
+    ['İnsan Hakları cad no 3 daire 5 müdürünüzle görüşmek istiyorum', 'İnsan Hakları cad no 3 daire 5'],
+    ['Yetkili Sokak no 3, yetkiliyle görüşmek istiyorum', 'Yetkili Sokak no 3'],
+    ['Atatürk Cad. No. 12 yetkiliyle görüşmek istiyorum', 'Atatürk Cad. No. 12'],
+    ['Gül sokak 2. kat yetkiliyle görüşmek istiyorum', 'Gül sokak 2. kat'],
+    ['Gül sokak no 5 yetkiliyle görüşmek istiyorum beni arayın', 'Gül sokak no 5'],
+    ['Yetkiliyle görüşmek istiyorum. Nakit ödeyeceğim', 'Nakit ödeyeceğim'],
+    ['Yetkiliyle görüşmek istiyorum. Adresim Gül sokak no 5', 'Adresim Gül sokak no 5'],
+    ['evet, yetkiliyle görüşmek istiyorum', 'evet'],
+    ['tamam onaylıyorum ama yetkiliyle de görüşmek istiyorum', 'tamam onaylıyorum'],
+    ['paket servis, bir de yetkiliyle görüşmek istiyorum', 'paket servis'],
+    ['insan gibi pişmiş lahmacun yetkiliyle görüşmek istiyorum', 'insan gibi pişmiş lahmacun'],
+    ['bir yetkili beni arasın', ''],
+    ['aloo kimse yok mu', ''],
+    ['Can I talk to a real person', ''],
+    ['please have someone call me', ''],
+    ['merhaba, yetkiliyle görüşmek istiyorum lütfen', ''],
+  ];
+  for (const [t, rest] of cases) assert.equal(humanRequestRemainder(t), rest, t);
+  for (const t of ['Destek sokak no 5', 'Gerçek sokak no 4', 'Atatürk Mah. Gerçek Sok. No 4', 'İnsan Hakları Cad. No 12', 'Yetkili Sokak no:3'])
+    assert.ok(!isHumanRequest(t), `street, not a request: ${t}`);
+});
+
+test('review 29.11 third DÜŞÜK-6 (EN): the rest keeps «Main St. 5», the next sentence and a «yes»; the English lead-in of the request is dropped', async () => {
+  const { humanRequestRemainder } = await import('../nlu/flow-text-signals');
+  const cases: Array<[string, string]> = [
+    ['Main St. 5, I want to talk to a manager', 'Main St. 5'],
+    ['Main st 5 apt 2 please have a manager call me', 'Main st 5 apt 2'],
+    ['I want to talk to a manager. I will pay cash', 'I will pay cash'],
+    ['yes, I want to talk to a manager', 'yes'],
+    ['I need help from a person', ''],
+    ['is there a manager I can talk to', ''],
+    ['agent please', ''],
+    ['need a human', ''],
+    ['Is this a bot? I want a human', 'Is this a bot'],
+  ];
+  for (const [t, rest] of cases) assert.equal(humanRequestRemainder(t), rest, t);
+});
