@@ -13,6 +13,7 @@ import {
 } from '@whatres/shared';
 import { inboxService } from '../services/inbox.service';
 import { assignmentService } from '../services/assignment.service';
+import { humanHandoffService } from '../services/human-handoff.service';
 import { requireAuth, requireRole } from '../middleware/auth.middleware';
 import { AppError } from '../middleware/error-handler';
 
@@ -63,6 +64,32 @@ router.get(
     }
   }
 );
+
+/**
+ * GET /inbox/human-requests
+ * Open "customer wants a person" requests (panel alert: sound + banner)
+ */
+router.get('/human-requests', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const items = await humanHandoffService.listOpen(req.tenantId!);
+    res.json({ success: true, data: items });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/**
+ * POST /inbox/conversations/:id/human-seen
+ * The request was opened in the panel: the alert stops (the badge stays until a reply)
+ */
+router.post('/conversations/:id/human-seen', requireRole(['OWNER', 'ADMIN', 'AGENT']), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    await humanHandoffService.markSeen(req.tenantId!, req.params.id);
+    res.json({ success: true, data: null });
+  } catch (error) {
+    next(error);
+  }
+});
 
 /**
  * GET /inbox/conversations

@@ -3,6 +3,7 @@ import { CommonModule } from '@angular/common';
 import { RouterLink } from '@angular/router';
 import { BillingService, SubscriptionDto } from '../../services/billing.service';
 import { ThemeService } from '../../services/theme.service';
+import { NotificationService } from '../../services/notification.service';
 import { IconComponent } from '../../shared/icon.component';
 
 @Component({
@@ -47,9 +48,16 @@ import { IconComponent } from '../../shared/icon.component';
           </a>
         }
 
-        <button class="topbar-action" title="Bildirimler">
-          <app-icon name="bell" [size]="18"/>
-          <span class="notification-badge">3</span>
+        <!-- Sound alerts on/off for THIS browser (new orders + "customer wants a person");
+             the banner and the tab title still show when off. Was a static bell with a fixed "3". -->
+        <button
+          class="topbar-action"
+          data-testid="sound-toggle"
+          (click)="notificationService.toggleSound()"
+          [title]="notificationService.soundEnabled() ? 'Sesli uyarılar açık (kapatmak için tıklayın)' : 'Sesli uyarılar kapalı (açmak için tıklayın)'"
+          [attr.aria-pressed]="notificationService.soundEnabled()"
+        >
+          <app-icon [name]="notificationService.soundEnabled() ? 'bell' : 'bell-off'" [size]="18"/>
         </button>
         <button class="topbar-action theme-toggle" (click)="themeService.toggleTheme()" [title]="themeService.isDark() ? 'Açık Tema' : 'Koyu Tema'">
           @if (themeService.isDark()) {
@@ -242,6 +250,7 @@ import { IconComponent } from '../../shared/icon.component';
 export class TopbarComponent implements OnInit {
   private billingService = inject(BillingService);
   themeService = inject(ThemeService);
+  notificationService = inject(NotificationService);
   
   subscription = signal<SubscriptionDto | null>(null);
 

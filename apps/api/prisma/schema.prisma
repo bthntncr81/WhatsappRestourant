@@ -78,6 +78,7 @@ model Tenant {
 
   // Order notification phones (WhatsApp)
   orderNotifyPhones String[] @default([])
+  humanBusyMinutes  Int      @default(3) // no staff reply to a "person please" in N min → one busy notice (0 = off)
 
   // Google Maps
   googleMapsApiKey  String?
@@ -349,6 +350,15 @@ model Conversation {
   // KVKK consent from WhatsApp customer
   kvkkConsentAt    DateTime?
 
+  // Customer asked for a person (owner decision 28.11.2026): the bot keeps
+  // going; the panel alerts until opened, a "busy" notice goes once if no
+  // staff reply within Tenant.humanBusyMinutes.
+  humanRequestedAt  DateTime?
+  humanSeenAt       DateTime?
+  humanRepliedAt    DateTime?
+  humanBusyNoticeAt DateTime?
+  humanClosedAt     DateTime?
+
   tenant         Tenant                   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   messages       Message[]
   orders         Order[]
@@ -365,6 +375,7 @@ model Conversation {
   @@index([tenantId, status])
   @@index([tenantId, lastMessageAt])
   @@index([tenantId, phase])
+  @@index([humanRequestedAt])
   @@map("conversations")
 }
 

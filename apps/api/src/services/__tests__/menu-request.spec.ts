@@ -1310,3 +1310,65 @@ test('L2 ORDER_COLLECTING: "doğru değil" / "tamam değil" are not the confirm 
     resetAll();
   }
 });
+
+// ---------------------------------------------------------------- human request (28.11.2026)
+
+test('human request (owner decision 28.11): staff-visible note, the bot answers and keeps the order going (never silenced)', async () => {
+  const s = setupFlow({ phase: 'ORDER_REVIEW' });
+  const created: any[] = [];
+  fake.__handlers.message = { ...(fake.__handlers.message || {}), findFirst: async () => null, create: async (a: any) => (created.push(a.data), { id: 'm-sys' }) };
+  await send('yetkili biriyle görüşmek istiyorum');
+  assert.ok(created.some((d) => d.kind === 'SYSTEM' && String(d.text).startsWith('[insan-istegi]')), JSON.stringify(created));
+  assert.ok(said(s.sent, /Talebinizi restoran ekibimize ilettim/), bodies(s.sent));
+  assert.equal(s.conv.status, 'OPEN', 'the bot is not silenced');
+  assert.equal(s.conv.phase, 'ORDER_REVIEW', 'the order step stays');
+});
+
+test('isHumanRequest: requests for a person, not other uses of the words', async () => {
+  const { isHumanRequest } = await import('../nlu/flow-text-signals');
+  for (const t of ['yetkili biriyle görüşmek istiyorum', 'bot değil insan olsun lütfen', 'canlı destek', 'destek', 'müdürle görüşebilir miyim', 'can I speak to a manager?', 'I want a real person', 'please call me back'])
+    assert.ok(isHumanRequest(t), t);
+  for (const t of ['2 pepperoni', 'personel indirimi var mı arkadaşlar için büyük sipariş vereceğiz', 'yetkili servis gibi hızlı olsun',
+    // review 28.11
+    'kapıya gelince beni arayın', 'Kurye gelmeden önce beni arasın lütfen', 'Please call me when you arrive', 'Kola soğuk mudur?',
+    'doğru mudur', 'personel kaç kişi', 'personeliniz çok ilgili', 'personel çok kabaydı arayan da olmadı', 'arada bir de kola ekle'])
+    assert.ok(!isHumanRequest(t), t);
+  for (const t of ['müdürünüzle görüşmek istiyorum', 'personelle konuşabilir miyim', 'yetkili var mı', 'merhaba yetkiliyle görüşmek istiyorum', 'temsilciyle konuşmak istiyorum', 'bir yetkiliye bağlar mısınız', 'operatöre bağlayın'])
+    assert.ok(isHumanRequest(t), t);
+});
+
+test('manager 28.11: a person request while closed → "we are closed, we will get back when we open"; no busy timer; open → "ilettim"', async () => {
+  const s = setupFlow({ phase: 'IDLE', order: null });
+  closedToday();
+  await send('yetkiliyle görüşmek istiyorum');
+  assert.ok(said(s.sent, /Şu an kapalıyız; açıldığımızda ekibimiz size dönecek/), bodies(s.sent));
+  const reqs = writes('conversation', 'updateMany').filter((c) => c.args?.data && 'humanRequestedAt' in c.args.data);
+  assert.ok(reqs.length >= 1 && reqs[0].args.data.humanBusyNoticeAt instanceof Date, 'busy timer not set when closed');
+  resetAll();
+  const s2 = setupFlow({ phase: 'IDLE', order: null });
+  await send('yetkiliyle görüşmek istiyorum');
+  assert.ok(said(s2.sent, /Talebinizi restoran ekibimize ilettim\. Bu arada/), bodies(s2.sent));
+  const reqs2 = writes('conversation', 'updateMany').filter((c) => c.args?.data && 'humanRequestedAt' in c.args.data);
+  assert.equal(reqs2[0].args.data.humanBusyNoticeAt, null, 'busy timer set when open');
+});
+
+test('review 28.11 handoff: an NLU failure is no person request; a request with an order keeps the order going', async () => {
+  const s = setupFlow({ phase: 'IDLE', order: null });
+  const target = nluOrchestratorService as any;
+  const orig = target.processMessage;
+  target.processMessage = async () => ({ success: false, needsAgentHandoff: true, itemsExtracted: false });
+  try {
+    await send('2 karışık pizza');
+  } finally {
+    target.processMessage = orig;
+  }
+  assert.ok(said(s.sent, /bunu işleyemedim/), bodies(s.sent));
+  assert.ok(!said(s.sent, /Talebinizi restoran ekibimize ilettim/), bodies(s.sent));
+  assert.equal(writes('message', 'create').filter((c) => String(c.args?.data?.text || '').startsWith('[insan-istegi]')).length, 0);
+  resetAll();
+
+  const s2 = setupFlow({ phase: 'IDLE', order: null, candidates: [{ menuItemId: 'mi-lah', name: 'Lahmacun', score: 0.9 }] });
+  await send('2 lahmacun ve yetkiliyle görüşmek istiyorum');
+  assert.ok(said(s2.sent, /Talebinizi restoran ekibimize ilettim/), bodies(s2.sent));
+  assert.equal(s2.nluCalls.length, 1, 'the order part reached the NLU');
+});

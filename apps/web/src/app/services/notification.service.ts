@@ -57,6 +57,36 @@ export class NotificationService {
     }, 2000);
   }
 
+  /**
+   * "Customer wants a person": three rings. Returns false when sound is off
+   * or the browser blocked playback (the banner still shows).
+   */
+  async playHumanRequestAlert(): Promise<boolean> {
+    if (!this.soundEnabled()) return false;
+    let ok = false;
+    for (let i = 0; i < 3; i++) {
+      ok = (await this.playOnceChecked()) || ok;
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+    console.info(`[insan-istegi] ses ${ok ? 'calindi' : 'calinamadi (tarayici engeli)'}`);
+    return ok;
+  }
+
+  /** Reuses the element unlocked by the first click (Safari / iPad block new ones). */
+  private async playOnceChecked(): Promise<boolean> {
+    try {
+      if (!this.audio) {
+        this.audio = new Audio('notification.wav');
+      }
+      this.audio.volume = 1.0;
+      this.audio.currentTime = 0;
+      await this.audio.play();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   private stopRepeating(): void {
     if (this.repeatTimer) {
       clearInterval(this.repeatTimer);

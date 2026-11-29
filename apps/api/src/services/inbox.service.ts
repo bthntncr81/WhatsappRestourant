@@ -58,8 +58,24 @@ export class InboxService {
       prisma.conversation.count({ where }),
     ]);
 
+    // Waiting "person please" requests first (oldest first), then by last
+    // message — on the first unfiltered page, also those outside the newest 50
+    // (review 28.11: a waiting conversation further down was never shown).
+    let all = conversations;
+    if (!query.offset && !query.status && !query.q) {
+      const waitingRows = await prisma.conversation.findMany({
+        where: { tenantId, humanRequestedAt: { not: null }, humanRepliedAt: null, humanClosedAt: null },
+        orderBy: { humanRequestedAt: 'asc' },
+        take: 50,
+        include: { messages: { orderBy: { createdAt: 'desc' }, take: 1 } },
+      });
+      const seen = new Set(conversations.map((c) => c.id));
+      all = [...waitingRows.filter((w) => !seen.has(w.id)), ...conversations];
+    }
+    const mapped = all.map((c) => this.mapConversationToDto(c));
+    const waiting = mapped.filter((c) => c.humanWaitingSince).sort((a, b) => a.humanWaitingSince!.localeCompare(b.humanWaitingSince!));
     return {
-      conversations: conversations.map((c) => this.mapConversationToDto(c)),
+      conversations: [...waiting, ...mapped.filter((c) => !c.humanWaitingSince)],
       total,
     };
   }
@@ -100,6 +116,10 @@ export class InboxService {
       data: {
         status: dto.status,
         customerName: dto.customerName,
+        // A conversation closed by staff closes its open "person please" request
+        ...(dto.status === 'CLOSED' && existing.humanRequestedAt && !existing.humanRepliedAt && !existing.humanClosedAt
+          ? { humanClosedAt: new Date() }
+          : {}),
       },
       include: {
         messages: {
@@ -265,8 +285,20 @@ export class InboxService {
     text: string,
     senderUserId: string,
   ): Promise<MessageDto> {
+    // 0. Marked answered BEFORE anything is written / sent: the busy-notice
+    // claim can no longer win in between (review 28.11)
+    // A staff reply answers an open "person please" request: no busy notice,
+    // the panel alert stops (human-handoff.service; inline to avoid a cycle).
+    await prisma.conversation
+      .updateMany({
+        where: { id: conversationId, tenantId, humanRequestedAt: { not: null }, humanRepliedAt: null, humanClosedAt: null },
+        data: { humanRepliedAt: new Date(), humanSeenAt: new Date() },
+      })
+      .catch((error: unknown) => logger.warn({ error, tenantId, conversationId }, 'Could not mark the person request answered'));
+
     // 1. Save the message to DB
     const message = await this.createMessage(tenantId, conversationId, 'OUT', 'TEXT', text, undefined, senderUserId);
+
 
     // 2. Actually send it via WhatsApp — this was previously missing,
     //    causing messages to appear in the inbox but never reach the customer.
@@ -407,6 +439,11 @@ export class InboxService {
       customerLng: conversation.customerLng,
       isWithinService: conversation.isWithinService,
       nearestStoreId: conversation.nearestStoreId,
+      humanWaitingSince:
+        conversation.humanRequestedAt && !conversation.humanRepliedAt && !conversation.humanClosedAt
+          ? new Date(conversation.humanRequestedAt).toISOString()
+          : null,
+      humanSeen: !!conversation.humanSeenAt,
     };
   }
 

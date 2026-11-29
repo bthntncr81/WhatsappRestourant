@@ -19,6 +19,8 @@ import {
   isExplicitConsentReply,
   isExplicitMidFlowEdit,
   isExplicitRefusalReply,
+  isHumanRequest,
+  isHumanRequestWithdrawn,
   hasNegatedAddVerb,
   isLocationRefusal,
   hasAddressEvidence,
@@ -64,6 +66,7 @@ import {
 import { Prisma } from '@prisma/client';
 import { WHATSAPP_KVKK_MESSAGE, WHATSAPP_KVKK_ACCEPTED, WHATSAPP_MARKETING_ASK, WHATSAPP_MARKETING_ACCEPTED, WHATSAPP_MARKETING_DECLINED } from './legal-texts';
 import { createLogger } from '../logger';
+import { humanHandoffService, isClosedByWorkingHours, HUMAN_CLOSED_REPLY } from './human-handoff.service';
 import {
   WhatsAppWebhookPayload,
   MessageDto,
@@ -383,6 +386,24 @@ export class ConversationFlowService {
         }
       }
 
+      // A request for a person (owner decision 28.11: hand over AND keep
+      // taking the order — the bot is not silenced, staff are told).
+      // "boşver, gerek kalmadı" / "never mind" while a person request is open:
+      // closed, no busy notice later (the message itself goes on as usual).
+      if (
+        message.kind === 'TEXT' && message.text && (conversation as any).humanRequestedAt &&
+        !(conversation as any).humanRepliedAt && !(conversation as any).humanClosedAt &&
+        isHumanRequestWithdrawn(message.text)
+      ) {
+        await humanHandoffService.close(tenantId, conversationId).catch(() => undefined);
+      }
+      if (message.kind === 'TEXT' && message.text && conversation.flowSubState !== 'SURVEY_COMMENT' && isHumanRequest(message.text)) {
+        await this.handleHumanRequest(ctx, message.text);
+        // "2 lahmacun ve yetkiliyle görüşmek istiyorum": the request is recorded
+        // AND the order part goes on through the phase handler (review 28.11)
+        if (!(await this.confirmTextNamesItem(ctx, message.text))) return;
+      }
+
       // Menu request — answered in EVERY phase, before a phase handler can take
       // it as the answer to its own question (a rating, a complaint comment, an
       // address, an address name, a yes). Everything above (agent lock,
@@ -676,9 +697,15 @@ export class ConversationFlowService {
         tenantId, conversationId, message.id, text,
       );
 
+      // Owner decision 28.11: a person is called AND the bot keeps going
+      // (the old path silenced the bot in AGENT_HANDOFF).
+      // needsAgentHandoff is set when the NLU itself failed (timeout, 429, bad
+      // JSON) — never a request for a person (review 28.11: every outage became a
+      // fake "customer wants a person" with a busy notice). Explicit requests are
+      // caught before (isHumanRequest).
       if (addResult.needsAgentHandoff) {
-        await this.sendText(ctx, TEMPLATES.agentHandoff);
-        return 'AGENT_HANDOFF';
+        await this.sendText(ctx, 'Kusura bakmayın, bunu işleyemedim. Ne yapmak istediğinizi tekrar yazar mısınız?');
+        return 'IDLE';
       }
 
       if (addResult.draftOrderId && addResult.itemsExtracted) {
@@ -722,9 +749,13 @@ export class ConversationFlowService {
       tenantId, conversationId, message.id, text,
     );
 
+    // needsAgentHandoff is set when the NLU itself failed (timeout, 429, bad
+    // JSON) — never a request for a person (review 28.11: every outage became a
+    // fake "customer wants a person" with a busy notice). Explicit requests are
+    // caught before (isHumanRequest).
     if (result.needsAgentHandoff) {
-      await this.sendText(ctx, TEMPLATES.agentHandoff);
-      return 'AGENT_HANDOFF';
+      await this.sendText(ctx, 'Kusura bakmayın, bunu işleyemedim. Ne yapmak istediğinizi tekrar yazar mısınız?');
+      return 'IDLE';
     }
 
     // Option selection needed — ask via interactive list before confirming order
@@ -5352,6 +5383,8 @@ export class ConversationFlowService {
 
   private async cancelActiveOrder(ctx: FlowContext): Promise<void> {
     await this.clearOrderSubState(ctx);
+    // An open "person please" request goes with the order (no busy notice later)
+    await humanHandoffService.close(ctx.tenantId, ctx.conversationId).catch(() => undefined);
     const orderId = ctx.conversation.activeOrderId;
     if (!orderId) return;
 
@@ -5414,6 +5447,59 @@ export class ConversationFlowService {
    * "kartla", "nakitle", "iptal edelim" must still match), and very short
    * keywords ("sa") require an exact word.
    */
+  /** Marker of a customer's request for a person (staff-visible SYSTEM message, never sent to WhatsApp). */
+  static readonly HUMAN_REQUEST_MARKER = '[insan-istegi]';
+
+  /**
+   * The customer asked for a person: a staff-visible SYSTEM note in the
+   * conversation (the panel inbox shows it), a WhatsApp notice to the
+   * tenant's order-notify phones when configured, and a truthful reply.
+   * The bot stays on — the order can go on (owner decision 28.11). At most
+   * one staff notice per 30 minutes per conversation.
+   */
+  private async handleHumanRequest(ctx: FlowContext, raw: string): Promise<void> {
+    const { tenantId, conversationId, conversation } = ctx;
+    const since = new Date(Date.now() - 30 * 60 * 1000);
+    const recent = await prisma.message.findFirst({
+      where: { tenantId, conversationId, kind: 'SYSTEM', text: { startsWith: ConversationFlowService.HUMAN_REQUEST_MARKER }, createdAt: { gt: since } },
+      select: { id: true },
+    });
+    // Closed now (working hours or every store closed): "we are closed, we
+    // will get back to you when we open" and no busy timer (manager 28.11).
+    let closedNow = false;
+    try {
+      const t = await prisma.tenant.findUnique({ where: { id: tenantId }, select: { workingHours: true } });
+      closedNow = isClosedByWorkingHours(t?.workingHours) || (await storeService.areAllStoresClosed(tenantId));
+    } catch {
+      closedNow = false;
+    }
+    // Panel alert + busy-notice timer (human-handoff.service)
+    await humanHandoffService.markRequested(tenantId, conversationId, { closed: closedNow }).catch((error) =>
+      logger.warn({ error, tenantId, conversationId }, 'Could not record the person request'),
+    );
+    if (!recent) {
+      const note = `${ConversationFlowService.HUMAN_REQUEST_MARKER} Müşteri yetkiliyle görüşmek istiyor: «${raw.slice(0, 300)}»`;
+      await prisma.message.create({ data: { tenantId, conversationId, direction: 'OUT', kind: 'SYSTEM', text: note } });
+      try {
+        const who = conversation.customerName || conversation.customerPhone;
+        await orderService.notifyStaff(
+          tenantId,
+          `*MÜŞTERİ YETKİLİ İSTİYOR*\n\nMüşteri: ${who}\nTelefon: ${conversation.customerPhone}\nMesaj: ${raw.slice(0, 300)}`,
+          `Yetkili istiyor: ${conversation.customerPhone}`,
+        );
+      } catch (error) {
+        logger.warn({ error, tenantId, conversationId }, 'Human request staff notice failed');
+      }
+      logger.info({ tenantId, conversationId }, 'Customer asked for a person — staff notified, bot continues');
+    }
+    await this.sendText(
+      ctx,
+      closedNow
+        ? HUMAN_CLOSED_REPLY
+        : 'Talebinizi restoran ekibimize ilettim. Bu arada siparişinizle ilgilenmeye devam edebilirim; ne yapmak istersiniz?',
+    );
+  }
+
   private matchesKeyword(text: string, keywords: string[]): boolean {
     const folded = deaccentTr(text);
     const words = folded.split(/[^\p{L}\p{N}]+/u).filter(Boolean);

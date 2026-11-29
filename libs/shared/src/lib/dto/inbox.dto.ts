@@ -34,6 +34,10 @@ export interface ConversationDto {
   customerLng?: number | null;
   isWithinService?: boolean | null;
   nearestStoreId?: string | null;
+  /** Customer asked for a person and no staff reply yet (since this time) */
+  humanWaitingSince?: string | null;
+  /** That request was already opened in the panel */
+  humanSeen?: boolean;
 }
 
 export interface ConversationListQueryDto {

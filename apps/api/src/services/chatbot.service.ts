@@ -172,6 +172,8 @@ export class ChatbotService {
    */
   private buildReplyText(botResponses: BotMessage[]): string {
     return botResponses
+      // staff-only notes ("[insan-istegi] …") are not bot replies
+      .filter((m) => m.kind !== 'SYSTEM')
       .filter((m) => !this.imageUrlOf(m))
       .map((m) => m.text)
       .join('\n\n');
@@ -417,6 +419,11 @@ export class ChatbotService {
         customerLng: null,
         isWithinService: null,
         geoCheckJson: undefined,
+        humanRequestedAt: null,
+        humanSeenAt: null,
+        humanRepliedAt: null,
+        humanBusyNoticeAt: null,
+        humanClosedAt: null,
       },
     });
 
