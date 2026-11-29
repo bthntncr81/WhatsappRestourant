@@ -1,22 +1,22 @@
-# Yayın planı — yayin-otorder-bot-1129 (OtOrder AI botu)
+# Yayın planı — OtOrder AI botu (yayin-otorder-bot-1129-a / -b)
 
-Bu dal YEREL bir yayın dalıdır: push yok. Canlıya çıkış ancak sahibin kendi
+Bunlar YEREL yayın dallarıdır: push yok. Canlıya çıkış ancak sahibin kendi
 sohbetinde vereceği onayla, yayın kanalı duyurusu ve sunucu kilidiyle yapılır
 (bkz. «Yayın öncesi zorunlu adımlar»).
 
 - Canlı taban: `7a1b436` (canlı sunucunun kaynağı olarak bilinen uç)
 - Hedef: OtOrder AI sunucusu `91.241.50.211`, dizin `/opt/whatres`
-- İki parça (29.11 bağımsız inceleme düzeltmeleriyle, bkz. §1b):
-  - **Yayın A** (bot + panel + worker): dal **`yayin-otorder-bot-1129-a`**,
-    `7a1b436..382b65b` — 5 commit (`7a1b436..3ab8dca`) + 5 inceleme düzeltmesi
-    (`3ab8dca..382b65b`, bu daldaki A düzeltmelerinin cherry-pick'i)
-  - **Yayın B** (POS yükü): `382b65b` → `c53b054` (bu dal, içerik farkı) —
-    3 commit (b42337c, 5c58ddb, adc9dd6) + 5 inceleme düzeltmesi, **yalnız POS
-    (OtOrder) sunucusunun Yayın 1'i canlıya çıktıktan sonra**
-- Neden iki dal: inceleme düzeltmeleri bu dalda B commit'lerinin ÜSTÜNE yazıldı.
-  A düzeltmeleri B'ye dayanmaz; `3ab8dca` üstüne çakışmasız cherry-pick edildi
-  ve orada ayrıca test edildi (§12). Bu dalın geçmişi yeniden yazılmadı.
-  `git diff 382b65b c53b054` yalnız A / M (silme yok) ve yalnız B içeriğidir.
+- İki parça, iki dal (29.11 düzenlemesi, P10: önce A, sonra B; cherry-pick):
+  - **Yayın A** (bot + panel + worker + BEŞ göçün beşi): dal
+    **`yayin-otorder-bot-1129-a`**, `7a1b436..1ab5959` — 5 taşınan commit
+    (`7a1b436..3ab8dca`), birinci inceleme A düzeltmeleri (`21edecb`…`382b65b`),
+    ikinci inceleme A düzeltmeleri (`8c30981`…`21d1e2c`), B göçleri (`1ab5959`)
+  - **Yayın B** (POS yükü): dal **`yayin-otorder-bot-1129-b`** = A ucu +
+    B commit'leri; kod aralığı `1ab5959..9dc0010` (sonrası yalnız bu belge),
+    **yalnız POS (OtOrder) sunucusunun Yayın 1'i canlıya çıktıktan sonra**
+- Eski dal `yayin-otorder-bot-1129` (B commit'leri altta, A düzeltmeleri üstte)
+  SİLİNMEDİ ama paket için KULLANILMAZ. `-b` dalının ucu içerik olarak eski dal
+  ucu + ikinci inceleme A düzeltmeleri + B göçlerinin A'ya taşınmasıdır.
 
 ## 1. Taşınanlar (madde → commit)
 
@@ -27,24 +27,37 @@ sohbetinde vereceği onayla, yayın kanalı duyurusu ve sunucu kilidiyle yapıl�
 | 5. Ek satışta «Güncel toplam», «Siparişiniz alındı»da «Sipariş tutarı» | `21e95b2` | dc29fe8 |
 | 2. POS'a ulaşmayan sipariş: kalıcı yeniden deneme (1/5/15 dk, worker, 409 = başarı), personel bildirimi, SYSTEM notu, panel rozeti, kabuk bandı, `GET /orders/pos-alerts`, ses kuralı | `a496281` | 711b5f8, 49119bc, 5c5f074 |
 | 1. Müşteriye sızan iç hata metni (online ödeme bağlantısı oluşturulamazsa) | `3ab8dca` | 9bf809a |
-| 6a. Seçimler POS'a gider (Yayın B) | `b42337c` | 54416de |
-| 6b. Ödeme yöntemi POS'a gider (Yayın B) | `5c58ddb` | 354fa26 |
-| 6c. Söylenen kurye ücreti siparişe yazılır ve POS'a gider (Yayın B) | `adc9dd6` | 0aa15dd (yalnız 3 `recordToldDeliveryFee` çağrısı + yardımcı) |
+| 6a. Seçimler POS'a gider (Yayın B) | `4d31547` (eski dalda `b42337c`) | 54416de |
+| 6b. Ödeme yöntemi POS'a gider (Yayın B) | `c7dd728` (eski dalda `5c58ddb`) | 354fa26 |
+| 6c. Söylenen kurye ücreti siparişe yazılır ve POS'a gider (Yayın B) | `03669ae` (eski dalda `adc9dd6`) | 0aa15dd (yalnız 3 `recordToldDeliveryFee` çağrısı + yardımcı) |
 
-## 1b. Bağımsız inceleme düzeltmeleri (29.11)
+## 1b. Birinci bağımsız inceleme düzeltmeleri (29.11)
 
-| Bulgu | Yayın | Bu dalda | A dalında (`-a`) |
+| Bulgu | Yayın | Dal / commit | (eski dalda) |
 |---|---|---|---|
-| 1 KRİTİK — online ödenmiş sipariş POS'a `ONLINE` gidiyordu (OtOrder: ödenmemiş + PENDING). Artık `paymentMethod` hiç gönderilmez; notun SONUNA «ONLINE ÖDENDİ (<tutar> TL) — ürün bedelini TAHSİL ETMEYİN». CASH / CREDIT_CARD aynen | B | `fc0bf62` | — |
-| 2 YÜKSEK — POS'a nakit / kapıda kart gitmiş sipariş sonradan online ödenirse personele tek «Sipariş #N ONLINE ÖDENDİ — POS'ta tahsil etmeyin» | B | `168b2bd` | — |
-| 3 ORTA — kalıcı 4xx (408 / 409 / 429 hariç) yeniden denenmez: hemen failed + «elle girin» | A | `a626638` | `21edecb` |
-| 4 ORTA — ilk gönderim kalıcı: `setPendingConfirmation` durumla aynı yazımda `posPushNextAt` = şimdi + 2 dk kiralama | A | `94f24cf` | `f33eea0` |
-| 5 ORTA — `listPosFailures` en yeni 20 (desc) | A | `c23189e` | `7965b7c` |
-| 6 ORTA — worker POS turu ayrı döngü + kendi «çalışıyor» bayrağı (`singleFlight`); her sipariş kendi `new Date()` | A | `cacc50c` | `8a2c86e` |
-| 7a ORTA — nakit / kapıda kart «Siparişiniz alındı»da ücret varsa «Teslimat ücreti» + «Genel toplam» (`order.deliveryFee` B'de gelir) | B | `c53b054` | — |
-| 7b ORTA — online ödenmiş teslimatta not «… (X TL, kurye ücreti dahil değil) …»; `deliveryFee` POS'a gitmeye devam | B | `0e8d55e` | — |
-| 8 DÜŞÜK — yazılı adreste ücret kuralı yoksa `order.deliveryFee` = null (konumdan kalan ücret POS'a gitmez) | B | `876629a` | — |
-| 9 DÜŞÜK — panel POS bandında «Elle girdim» → `posPushAcknowledgedAt`, `POST /orders/:id/pos-ack` (OWNER / ADMIN / AGENT, kiracı süzgeçli), göç 5 | A | `ced1148` | `382b65b` |
+| 1 KRİTİK — online ödenmiş sipariş POS'a `ONLINE` gidiyordu (OtOrder: ödenmemiş + PENDING). Artık `paymentMethod` hiç gönderilmez; notun SONUNA «ONLINE ÖDENDİ (<tutar> TL) — ürün bedelini TAHSİL ETMEYİN». CASH / CREDIT_CARD aynen | B | `-b` `0e257bd` | `fc0bf62` |
+| 2 YÜKSEK — POS'a nakit / kapıda kart gitmiş sipariş sonradan online ödenirse personele tek «Sipariş #N ONLINE ÖDENDİ — POS'ta tahsil etmeyin» | B | `-b` `c2d2aa4` | `168b2bd` |
+| 3 ORTA — kalıcı 4xx (408 / 409 / 429 hariç) yeniden denenmez: hemen failed + «elle girin» | A | `-a` `21edecb` | `a626638` |
+| 4 ORTA — ilk gönderim kalıcı: `setPendingConfirmation` durumla aynı yazımda `posPushNextAt` = şimdi + 2 dk kiralama | A | `-a` `f33eea0` | `94f24cf` |
+| 5 ORTA — `listPosFailures` en yeni 20 (desc) | A | `-a` `7965b7c` | `c23189e` |
+| 6 ORTA — worker POS turu ayrı döngü + kendi «çalışıyor» bayrağı (`singleFlight`); her sipariş kendi `new Date()` | A | `-a` `8a2c86e` | `cacc50c` |
+| 7a ORTA — nakit / kapıda kart «Siparişiniz alındı»da ücret varsa «Teslimat ücreti» + «Genel toplam» (`order.deliveryFee` B'de gelir) | B | `-b` `9dc0010` | `c53b054` |
+| 7b ORTA — online ödenmiş teslimatta not «… (X TL, kurye ücreti dahil değil) …»; `deliveryFee` POS'a gitmeye devam | B | `-b` `0a0e34a` | `0e8d55e` |
+| 8 DÜŞÜK — yazılı adreste ücret kuralı yoksa `order.deliveryFee` = null | B | `-b` `1a95c0d` | `876629a` |
+| 9 DÜŞÜK — panel POS bandında «Elle girdim» → `posPushAcknowledgedAt`, `POST /orders/:id/pos-ack` (OWNER / ADMIN / AGENT, kiracı süzgeçli), göç 5 | A | `-a` `382b65b` | `ced1148` |
+
+## 1c. İkinci bağımsız inceleme düzeltmeleri (29.11, cfe38cb üzerinde) — hepsi Yayın A
+
+| Bulgu | Commit (`-a`, `-b`'de de aynı) |
+|---|---|
+| A3 ORTA — kaçan istekler: «biriyle / telefonla görüşmek istiyorum» (`\b` → `\w*`), «canlı destek yok mu», «patronla görüşmek istiyorum» | `8c30981` |
+| A2 ORTA — yanlış alarm: «insan» / «personel» yalnız görüş / konuş / bağla fiiliyle; «Manager menü», «destek menü», «sen insan mısın», «yetkili bayi misiniz» istek değil | `62f909d` |
+| A1 YÜKSEK — «zili çalmayın beni arayın», «kuryeniz beni arasın», «site girişinde beni arayın» istek değil; adres / konum / ödeme adımında yalnız açık istek («nakit, beni arayın» = nakit); istek yakalansa da adımın cevabı işlenir (yutulmaz) | `c20ba02` |
+| A8 DÜŞÜK — «ister misiniz» (4 metin), «var mı?»; «var mi?» ile yazılmış eski satır tanınır | `7e72b90` |
+| A9 DÜŞÜK — açık istek başka soruya verilen yalın «gerek yok» ile ya da «iptal» ile kapanmaz (yalnız «sıfırla») | `2bb1517` |
+| A10 DÜŞÜK — bütün şubeler kapalıyken yetkili isteği kaydedilir, «kapalıyız, açıldığımızda dönülecek» | `4d01881` |
+| A11 DÜŞÜK — «ilettim» / kapalı / «yoğunluk» metinleri son-soru aramasında atlanır | `21d1e2c` |
+| B4 — B'nin iki göçü A'da birlikte uygulanır | `1ab5959` |
 
 ## 2. Taşınmayanlar
 
@@ -58,36 +71,28 @@ sohbetinde vereceği onayla, yayın kanalı duyurusu ve sunucu kilidiyle yapıl�
 - upsell LLM istemindeki örnek cümle (b139deb) — istem değişmedi
 - KVKK ilk mesajının siparişi yutmaması düzeltmesi (akış düzeltmesi, listede yok)
 
-## 3. Göçler (yalnız ekleyici, sıra)
+## 3. Göçler (yalnız ekleyici) — BEŞİ DE Yayın A'da (karar B4)
 
-1. `20261128000000_human_request_tracking` — Yayın A
-2. `20261128010000_menu_option_external_id` — Yayın B
-3. `20261128020000_pos_push_retry` — Yayın A
-4. `20261129000000_order_delivery_fee` — Yayın B
-5. `20261129010000_pos_push_ack` — Yayın A (inceleme bulgusu 9:
-   `orders."posPushAcknowledgedAt" TIMESTAMP(3)`, null olabilir)
+1. `20261128000000_human_request_tracking`
+2. `20261128010000_menu_option_external_id` (sütunu B kodu okur)
+3. `20261128020000_pos_push_retry`
+4. `20261129000000_order_delivery_fee` (sütunu B kodu okur)
+5. `20261129010000_pos_push_ack` (`orders."posPushAcknowledgedAt"`)
 
 Hepsi `ADD COLUMN` (null olabilir ya da varsayılanlı) ve `CREATE INDEX`; veri
-değiştirmez, silmez. 1–4 numaralı göç dosyaları geliştirme dalındakilerle
-aynıdır; 5 numara bu dalda yazıldı (geliştirme dalında YOK). `schema.prisma`
-dal ucunda geliştirme dalı ucundaki (0aa15dd) şemadan yalnız
-`posPushAcknowledgedAt` satırıyla ayrılır.
-
-**Sıra notu:** Yayın A ile Yayın B ayrı yapılırsa 2 ve 4 numaralı göçler, 3 ve 5
-numaradan SONRA uygulanmış olur (adları daha eski). `prisma migrate deploy` uygulanmamış
-göçleri ada göre sırayla uygular; yine de Yayın B'den önce ve sonra
-`npx prisma migrate status` çıktısı okunur. Status bir «sıra / drift» uyarısı
-verirse DUR: göçler bağımsızdır (farklı tablolar / sütunlar), sahibin onayıyla
-karar verilir. Bunu önlemenin diğer yolu: beş göçün beşi de Yayın A'da
-uygulanır (fazladan iki sütun boş kalır, Yayın A kodu onları okumaz) — karar
-sahibin.
+değiştirmez, silmez. 1–4 geliştirme dalındakilerle aynı; 5 bu yayında yazıldı.
+Yayın A'nın `schema.prisma`'sı 2 ve 4'ün sütunlarını bilmez — `prisma migrate
+deploy` şemayla karşılaştırma yapmaz, Yayın A kodu bu iki sütunu okumaz; boş
+kalırlar. **Yayın B'de bekleyen göç YOKTUR** (B öncesi / sonrası `migrate
+status` «up to date»). Böylece ad sırası sorunu da yok: beşi ad sırasıyla
+birlikte uygulanır.
 
 ## 4. Yayın öncesi zorunlu adımlar
 
 1. Ajan merkezinde yayın kanalına duyuru: ne (Yayın A ya da B), hedef
-   (91.241.50.211 /opt/whatres), dal ve sha (`yayin-otorder-bot-1129-a` @
-   `382b65b` ya da `yayin-otorder-bot-1129` @ `c53b054`), geri
-   dönüş etiketi (aşağıda).
+   (91.241.50.211 /opt/whatres), dal ve sha (Yayın A: `yayin-otorder-bot-1129-a`
+   @ `1ab5959`; Yayın B: `yayin-otorder-bot-1129-b` @ `9dc0010`), geri dönüş
+   etiketi (A: `canli-7a1b436`; B: `canli-1ab5959`).
 2. Sahibin onayı, işi yapan oturumun KENDİ sohbetinde.
 3. Sunucuda `mkdir /root/yayin.kilit` — dizin varsa DUR.
 4. **Kapalı saat kapısı** (aşağıda) geçilmeden hiçbir adım atılmaz.
@@ -107,85 +112,147 @@ Yayın yalnız restoranın kapalı olduğu (ya da sahibin onayladığı ölü) s
 
 ## 6. Pozitif kimlik (yanlış kap / yanlış DB'ye dokunmamak için)
 
-Hepsi tutmadan yedek de alınmaz, yayın da yapılmaz:
+Hepsi tutmadan yedek de alınmaz, yayın da yapılmaz. Bağlantı adresi
+(`DATABASE_URL`) hiçbir adımda ekrana, günlüğe ya da sohbete yazılmaz (P5);
+yalnız «host:port/db» özeti basılır.
 
 1. Sunucu: `hostname`, `hostname -I` içinde `91.241.50.211`; `ls /opt/whatres/apps/api/prisma/schema.prisma` var.
-2. Doğru süreçler: `pm2 list` — `whatres-api`, `whatres-worker`, `whatres-web`
-   (adlar farklıysa not al ve onlarla sür); `pm2 describe whatres-api` → `cwd`
-   `/opt/whatres`, betik `dist/apps/api/main.js`.
-3. Doğru kaynak: sunucudaki dosyalar canlı tabanla (7a1b436) aynı mı? Yerelde
-   `git show 7a1b436:<yol> | shasum -a 256`, sunucuda `sha256sum /opt/whatres/<yol>`;
-   en az şu dosyalar: `apps/api/src/services/conversation-flow.service.ts`,
-   `apps/api/src/services/nlu/flow-text-signals.ts`,
-   `apps/api/src/services/pos-integration.service.ts`,
-   `apps/api/src/services/message-templates.ts`, `apps/api/prisma/schema.prisma`,
-   `apps/worker/src/main.ts`, `apps/web/src/app/layout/shell/shell.component.ts`.
-   Fark varsa DUR: sunucuda tabanda olmayan değişiklik var, paket onu ezer.
-4. Doğru DB: `.env`'deki `DATABASE_URL` (değeri ekrana / sohbete YAZMA) ile
-   `psql "$DATABASE_URL" -c 'select current_database(), inet_server_port(), now();'`
-   → beklenen veritabanı adı ve port.
-5. Bilinen kiracı: `select id, slug, name from tenants order by "createdAt";` —
+2. Doğru süreçler (P7): `pm2 list` — `whatres-api`, `whatres-worker`,
+   `whatres-web` (adlar farklıysa not al ve onlarla sür).
+   `pm2 describe whatres-api` ve `pm2 describe whatres-worker` → `cwd`
+   `/opt/whatres`, betikler `dist/apps/api/main.js` / `dist/apps/worker/main.js`.
+   `ls -l --time-style=full-iso /opt/whatres/dist/apps/api/main.js /opt/whatres/dist/apps/worker/main.js`
+   → tarihleri not al (yayından sonra yenilenmeli).
+3. API'nin ve worker'ın veritabanı aynı mı (P7) — değeri basmadan:
+   ```bash
+   cd /opt/whatres
+   API_ID=$(pm2 id whatres-api | tr -dc '0-9'); WK_ID=$(pm2 id whatres-worker | tr -dc '0-9')
+   dburl() { pm2 env "$1" | sed -n 's/^DATABASE_URL: //p'; }
+   test -n "$(dburl $API_ID)" && echo "api DATABASE_URL var" || echo "DUR: api DATABASE_URL yok"
+   [ "$(dburl $API_ID | shasum -a 256)" = "$(dburl $WK_ID | shasum -a 256)" ] && echo "worker = api" || echo "DUR: worker farklı DB"
+   export DATABASE_URL="$(dburl $API_ID)"          # bu oturumda göç / psql için; ekrana basılmaz
+   export PGURL="${DATABASE_URL%%\?*}"             # psql / pg_dump: ?schema=... kırpılır (P5)
+   node -e 'const u=new URL(process.env.DATABASE_URL);console.log(u.hostname+":"+(u.port||5432)+u.pathname)'
+   ```
+   → beklenen «host:port/db» (sahibin bildiği). Farklıysa DUR.
+4. Doğru kaynak (P4; `TABAN` / `UC` §8 tablosundan): sunucudaki dosyalar paketin tabanıyla aynı mı — pakette
+   DEĞİŞEN (M) dosyaların HEPSİ karşılaştırılır. Yerelde:
+   ```bash
+   git diff --name-only --diff-filter=M $TABAN $UC -- . ':!YAYIN-PLANI.md' > /tmp/yayin-degisen.txt
+   while read f; do echo "$(git show $TABAN:$f | shasum -a 256 | cut -c1-64)  $f"; done < /tmp/yayin-degisen.txt > /tmp/yayin-taban.sha
+   ```
+   Sunucuda (`/tmp/yayin-taban.sha` paketle birlikte kopyalanır):
+   `cd /opt/whatres && sha256sum -c /root/yayin-taban.sha` → hepsi `OK`.
+   Bir tane bile `FAILED` ise DUR: sunucuda tabanda olmayan değişiklik var,
+   paket onu ezer.
+5. Doğru DB: `psql "$PGURL" -Atc 'select current_database(), inet_server_port();'`
+   → 3. adımdaki özetle aynı ad ve port.
+6. Bilinen kiracı: `psql "$PGURL" -c 'select id, slug, name from tenants order by "createdAt";'` —
    sahibin bildiği OtOrder kiracısı listede.
-6. Son sipariş zamanı: `select max("createdAt") from orders;` → paneldeki son
+7. Son sipariş zamanı: `select max("createdAt") from orders;` → paneldeki son
    siparişle aynı.
-7. Göç durumu: `select migration_name, finished_at from _prisma_migrations order by finished_at desc limit 3;`
-   → son göç `20260710000000_ai_training_sample` (tabanın son göçü); yeni beş
-   göçten hiçbiri uygulanmamış.
+8. Göç durumu (P1) — Prisma 7 yapılandırması `apps/api/prisma.config.ts`'tedir
+   ve `DATABASE_URL` yoksa YERELDEKİ varsayılan adrese bağlanır; bu yüzden
+   komut `apps/api` içinden ve 3. adımdaki `DATABASE_URL` AÇIKÇA verilerek
+   çalışır:
+   ```bash
+   cd /opt/whatres/apps/api
+   DATABASE_URL="$DATABASE_URL" npx prisma migrate status 2>&1 | tee /tmp/goc-oncesi.txt | grep -v -i 'postgres://\|postgresql://'
+   ```
+   → `Datasource "db": PostgreSQL database "<db>", schema "public" at "<host:port>"`
+   satırı 3. adımdaki özetle AYNI olmalı; bekleyen göç listesi TAM OLARAK
+   (Yayın A) şu beşi olmalı, ne eksik ne fazla:
+   `20261128000000_human_request_tracking`, `20261128010000_menu_option_external_id`,
+   `20261128020000_pos_push_retry`, `20261129000000_order_delivery_fee`,
+   `20261129010000_pos_push_ack`. Yayın B'de: bekleyen göç YOK («up to
+   date»). Değilse DUR.
 
 ## 7. DB yedeği + geri dönüş
 
-Yedek (pozitif kimlikten hemen sonra, yayından hemen önce):
+Yedek (pozitif kimlikten hemen sonra, yayından hemen önce; `PGURL` = §6.3,
+`?schema=` kırpılmış — pg_dump o parametreyi tanımaz):
 
 ```bash
-mkdir -p /root/yedek && \
-pg_dump "$DATABASE_URL" -Fc -f /root/yedek/whatres-$(date +%Y%m%d-%H%M)-oncesi.dump && \
-ls -la /root/yedek/ && pg_restore -l /root/yedek/whatres-*-oncesi.dump | head -5
+mkdir -p /root/yedek && T=$(date +%Y%m%d-%H%M) && \
+pg_dump "$PGURL" -Fc -f /root/yedek/whatres-$T-oncesi.dump && \
+ls -la /root/yedek/ && pg_restore -l /root/yedek/whatres-$T-oncesi.dump | head -5
 ```
 
-Kod yedeği: `tar czf /root/yedek/whatres-kod-$(date +%Y%m%d-%H%M).tgz -C /opt/whatres apps libs dist scripts package.json`
-(`node_modules` hariç; `ecosystem.config.js` ve `.env` dokunulmaz, ayrı yedeklenebilir).
-Geri dönüş etiketi: `canli-7a1b436` (bu tar + dump).
+Kod yedeği (dist DAHİL — geri dönüş derlemesiz bundan yapılır):
+`tar czf /root/yedek/whatres-kod-$T.tgz -C /opt/whatres apps libs dist scripts package.json`
+(`node_modules` hariç; `ecosystem.config.js` ve `.env` dokunulmaz).
+`tar tzf /root/yedek/whatres-kod-$T.tgz | grep -c '^dist/apps/api/main.js$'` → 1.
+Geri dönüş etiketi: Yayın A için `canli-7a1b436`, Yayın B için `canli-1ab5959`
+(bu tar + dump).
 
-Geri dönüş (yayın bozuk çıkarsa):
-1. `pm2 stop whatres-worker` (yeniden deneme / yoğunluk mesajı döngüsü dursun)
-2. Kod tarını geri aç, `pnpm db:generate`, API + worker + web derle (aşağıdaki
-   komutlar), `pm2 restart whatres-api whatres-worker whatres-web`.
-3. DB: göçler yalnız sütun / indeks EKLER; eski kod yeni sütunları okumaz, bu
-   yüzden çoğu durumda DB geri yüklemesi GEREKMEZ. Yine de gerekirse (sahip
-   kararıyla) `pg_restore --clean --if-exists -d "$DATABASE_URL" <dump>` —
-   bu, yayından sonra gelen siparişleri siler; önce ayrıca yeni bir dump al.
-4. Kilidi kaldır, sonucu yayın kanalına yaz.
+**Geri dönüş (P2) — derleme YOK, eski `dist/` geri konur** (en hızlı ve en
+güvenli yol: sunucuda yeniden derleme yeni bir hata yüzeyi açar):
+1. `pm2 stop whatres-worker` (yeniden deneme / yoğunluk mesajı döngüsü dursun).
+2. Eski derlemeyi geri koy:
+   ```bash
+   cd /opt/whatres && mv dist dist.bozuk-$(date +%H%M) && \
+   tar xzf /root/yedek/whatres-kod-$T.tgz -C /opt/whatres dist && \
+   ls -l --time-style=full-iso dist/apps/api/main.js dist/apps/worker/main.js   # yayın öncesi tarihler
+   pm2 restart whatres-api whatres-worker whatres-web      # --update-env YOK (P9)
+   ```
+3. Kaynağı da geri al (sonraki bir derleme yanlışlıkla yeni kodu üretmesin):
+   `tar xzf /root/yedek/whatres-kod-$T.tgz -C /opt/whatres apps libs scripts package.json`
+   ve paketin EKLEDİĞİ dosyaları sil — `/root/yayin-eklenen.txt` (paketle
+   gelir, §8) içindeki yollar, **`apps/api/prisma/migrations/` altındakiler
+   HARİÇ** (uygulanmış göçün klasörü silinirse `migrate status` bozulur):
+   `grep -v '^apps/api/prisma/migrations/' /root/yayin-eklenen.txt | (cd /opt/whatres && xargs -r rm -v --)`.
+4. DB: göçler yalnız sütun / indeks EKLER; eski kod yeni sütunları okumaz,
+   DB geri yüklemesi GEREKMEZ. Yine de gerekirse (yalnız sahip kararıyla)
+   `pg_restore --clean --if-exists -d "$PGURL" <dump>` — yayından sonra gelen
+   siparişleri siler; önce ayrıca yeni bir dump al.
+5. `pm2 list` (üçü online), kilidi kaldır, sonucu yayın kanalına yaz.
 
 ## 8. Yayın adımları (paket + sunucuda derleme)
 
 Dağıtım git pull ile DEĞİL, paket + sunucuda derleme ile yapılır.
 
-Yerelde paket (Yayın A için `TABAN=7a1b436 UC=382b65b` — `yayin-otorder-bot-1129-a`
-dalının ucu; Yayın B için `TABAN=382b65b UC=c53b054`). Bu belge pakete girmez
-(`':!YAYIN-PLANI.md'`):
+Değerler (P6):
+
+| | Yayın A | Yayın B |
+|---|---|---|
+| Dal | `yayin-otorder-bot-1129-a` | `yayin-otorder-bot-1129-b` |
+| `TABAN` | `7a1b436` | `1ab5959` |
+| `UC` | `1ab5959` | `9dc0010` |
+| Bekleyen göç | beşi (§3) | yok |
+| Geri dönüş etiketi | `canli-7a1b436` | `canli-1ab5959` |
+
+Yerelde paket (bu belge pakete girmez):
 
 ```bash
-cd <yayin-otorder-bot-1129 çalışma ağacı>
-TABAN=7a1b436; UC=382b65b
-git diff --name-status $TABAN $UC -- . ':!YAYIN-PLANI.md'   # yalnız A / M olmalı (silme yok; paket / kilit dosyası değişmedi)
+cd <çalışma ağacı>
+TABAN=7a1b436; UC=1ab5959          # Yayın B: TABAN=1ab5959; UC=9dc0010
+git diff --name-status $TABAN $UC -- . ':!YAYIN-PLANI.md'   # yalnız A / M (silme yok; paket / kilit dosyası değişmedi)
 git diff --name-only --diff-filter=AM $TABAN $UC -- . ':!YAYIN-PLANI.md' > /tmp/yayin-dosyalar.txt
+git diff --name-only --diff-filter=A  $TABAN $UC -- . ':!YAYIN-PLANI.md' > /tmp/yayin-eklenen.txt
 git archive --format=tar.gz -o /tmp/yayin-$UC.tgz $UC $(cat /tmp/yayin-dosyalar.txt)
 tar tzf /tmp/yayin-$UC.tgz | wc -l          # dosya sayısı listeyle aynı
 shasum -a 256 /tmp/yayin-$UC.tgz
+# + §6.4: /tmp/yayin-taban.sha; dördü birlikte /root'a kopyalanır
 ```
 
-Sunucuya kopyala (SSH anahtarı `~/.ssh/horecas_deploy`), sunucuda:
+Sunucuya kopyala (SSH anahtarı `~/.ssh/horecas_deploy`). Sunucuda SIRA (P8):
+önce göç, sonra generate + derleme, EN SONDA yeniden başlatma.
 
 ```bash
 cd /opt/whatres
 sha256sum /root/yayin-<UC>.tgz              # yereldekiyle aynı
+sha256sum -c /root/yayin-taban.sha          # §6.4, hepsi OK
 tar xzf /root/yayin-<UC>.tgz -C /opt/whatres
-npx prisma migrate status --schema apps/api/prisma/schema.prisma
-pnpm db:generate
-npx prisma migrate deploy --schema apps/api/prisma/schema.prisma
-npx prisma migrate status --schema apps/api/prisma/schema.prisma   # "up to date"
 
-# API + worker + web BİRLİKTE (worker yeni servisleri api kaynağından alır)
+# 1) göç — apps/api içinden, DATABASE_URL açıkça (§6.3 / §6.8)
+cd /opt/whatres/apps/api
+DATABASE_URL="$DATABASE_URL" npx prisma migrate status 2>&1 | grep -v -i 'postgres://\|postgresql://'   # datasource satırı + TAM beklenen liste (§6.8)
+DATABASE_URL="$DATABASE_URL" npx prisma migrate deploy;  echo "deploy=$?"
+DATABASE_URL="$DATABASE_URL" npx prisma migrate status 2>&1 | grep -v -i 'postgres://\|postgresql://'   # "Database schema is up to date"
+
+# 2) generate + derleme — API + worker + web BİRLİKTE (worker api kaynağını derler)
+cd /opt/whatres
+pnpm db:generate;                                        echo "gen=$?"
 pnpm exec nx run api:build:production --skip-nx-cache;  echo "api=$?"
 pnpm exec nx run worker:build --skip-nx-cache;          echo "worker=$?"
 pnpm exec nx run web:build:production --skip-nx-cache;  echo "web=$?"
@@ -193,22 +260,27 @@ pnpm exec nx run web:build:production --skip-nx-cache;  echo "web=$?"
 
 Tuzaklar (deploy_gotchas):
 - Çıkış kodunu boru ile gizleme: `| tail` KULLANMA ya da `echo $?`'yu borudan
-  önce al. Üçü de `0` değilse `pm2 restart` YAPMA.
+  önce al. `deploy`, `gen`, `api`, `worker`, `web` hepsi `0` değilse
+  `pm2 restart` YAPMA (göç uygulandıysa eski kod yine çalışır — sütunlar
+  yalnız eklenir).
 - `--skip-nx-cache` şart (Nx eski derlemeyi sessizce yeniden kullanır).
 - `schema.prisma` değişti: `pnpm db:generate` yapılmazsa tsc ilgisiz görünen
   «property does not exist» hataları verir.
 - Sunucuda `git stash` / `git reset --hard` / `git checkout --` YOK; sunucudaki
-  yerel değişiklikler korunur (pozitif kimlik 3. adım bunları önceden yakalar).
+  yerel değişiklikler korunur (§6.4 bunları önceden yakalar).
 - Derleme çıktısında `TS2393 Duplicate function implementation` ara.
 - Angular dist'te Türkçe metin `\u` kaçışlı olabilir: dist'te ham grep ile
   Türkçe metin bulunamaması derlemenin eski olduğu anlamına gelmez.
 
-Yeniden başlat ve doğrula:
+3) Yeniden başlat ve doğrula — `--update-env` KULLANMA (P9: pm2'nin kayıtlı
+ortamı korunur; oturumdaki `DATABASE_URL` / `PGURL` sürece sızmaz):
 
 ```bash
-pm2 restart whatres-api whatres-worker whatres-web --update-env
+pm2 restart whatres-api whatres-worker whatres-web
 pm2 list                                    # üçü online, uptime ~0 sn, restart sayacı arttı
 pm2 logs whatres-api --lines 50 --nostream  # açılış hatası yok
+ls -l --time-style=full-iso dist/apps/api/main.js dist/apps/worker/main.js   # P7: tarihler şimdi
+pm2 describe whatres-worker | grep -E 'script path|exec cwd|status'         # P7
 ```
 
 ### Worker'ın gerçekten çalıştığının doğrulanması
@@ -234,9 +306,14 @@ Gerçek bir müşteri numarasına mesaj YOK. Önce:
   hatası ve sipariş bildirimleri bu numaralara GERÇEK WhatsApp mesajı olarak
   gider). Değilse ya test kiracısı seçilir ya da bu adımlar sahibin kararıyla
   atlanır.
-- POS adımı yalnız kiracının POS ayarı bir test lokasyonunu gösteriyorsa;
-  değilse «POS'a gidiş» adımı günlük satırıyla doğrulanır, gerçek POS'a sipariş
-  açılmaz.
+- **Sipariş yalnız POS'suz bir kiracıda ya da POS ayarı bir TEST lokasyonunu
+  gösteren kiracıda tamamlanır (P3).** Kiracının POS'u gerçek restoranın
+  POS'uysa adım 4'te ödeme yöntemi SEÇİLMEDEN durulur (sepet test konsolundan
+  sıfırlanır): ödeme seçimi siparişi PENDING_CONFIRMATION yapar ve POS'a
+  gönderir — gerçek mutfakta fiş basılır.
+- **Hayalet sipariş uyarısı:** panelden siparişi REDDETMEK POS'taki siparişi
+  İPTAL ETMEZ. POS'a ulaşmış bir test siparişi POS'tan da elle iptal edilir;
+  bu yüzden gerçek POS'ta test siparişi hiç açılmaz.
 
 1. **Selam:** «merhaba» → «Merhaba, hoş geldiniz. Bugün ne yemek istersiniz?»
    (Türkçe karakterli). İkinci «merhaba» selamı tekrarlamaz.
@@ -250,7 +327,8 @@ Gerçek bir müşteri numarasına mesaj YOK. Önce:
    DB: `select "externalOrderId", "posPushAttempts", "posPushNextAt", "posPushFailedAt" from orders where id='<sipariş>';`
    → externalOrderId dolu, ya da POS yoksa hepsi boş / 0. Panel → Siparişler:
    rozet yok (ulaştıysa).
-6. **İptal:** panelden test siparişini reddet (sohbetten onay sonrası iptal bu
+6. **İptal:** panelden test siparişini reddet (POS'a gittiyse POS'tan da elle
+   iptal — yalnız test lokasyonunda olabilir, P3) (sohbetten onay sonrası iptal bu
    yayında YOK — tabandaki gibi). Yeni bir sepette «iptal» → sepet iptali.
 7. **İnsan isteği → panel işareti:** test konsolunda «yetkiliyle görüşmek
    istiyorum» → «Talebinizi restoran ekibimize ilettim. Bu arada siparişinizle
@@ -272,10 +350,10 @@ devir belgesi.
 
 ## 10. Yayın B (POS yükü) — koşul
 
-`b42337c`, `5c58ddb`, `adc9dd6` **yalnız POS (OtOrder) sunucusunun Yayın 1'i
+`4d31547`, `c7dd728`, `03669ae` (+ B düzeltmeleri) **yalnız POS (OtOrder) sunucusunun Yayın 1'i
 canlıya çıktıktan sonra** yayınlanır (seçenek kimliği / adedi / fiyatı,
 `paymentMethod`, `deliveryFee`, `quotedTotal` alanlarını POS'un tanıması).
-Aynı adımlar (4 → 9), paket `TABAN=382b65b UC=c53b054`, göçler 2 ve 4. Ek
+Aynı adımlar (4 → 9), değerler §8 tablosunda: paket `TABAN=1ab5959 UC=9dc0010`, dal `yayin-otorder-bot-1129-b`, bekleyen göç YOK (beşi Yayın A'da uygulandı; `migrate status` «up to date» değilse DUR), geri dönüş etiketi `canli-1ab5959`. Ek
 duman: seçimli ürünlü test siparişinin POS'a giden yükünde `modifiers` dolu,
 nakitte `paymentMethod: CASH`, kapıda kartta `CREDIT_CARD`, paket serviste
 `deliveryFee` söylenen ücretle aynı (gel-al'da yok); nakit «Siparişiniz
@@ -336,24 +414,35 @@ Personel / panel:
   (eskiden yalnız hata sonrası vardı, değişmedi). Panel bandı en yeni 20
   siparişi gösterir; her siparişin yanında «Elle girdim» — basınca bant, ses ve
   Siparişler'deki «elle girin» rozeti kalkar, konuşmaya `[pos]` notu.
+- (29.11 ikinci inceleme, A) Yetkili isteği: «zili çalmayın beni arayın»,
+  «kuryeniz beni arasın» gibi teslimat notları ve «insan gibi pişmiş»,
+  «Manager menü», «destek menü» gibi cümleler artık alarm üretmez; adres /
+  ödeme adımında yalnız açık istek («yetkiliyle görüşmek istiyorum»)
+  sayılır ve aynı mesajdaki adres / ödeme de işlenir (müşteri kısa «Talebinizi
+  restoran ekibimize ilettim.» ve adımın cevabını alır). «iptal» siparişi
+  iptal eder, açık yetkili isteğini kapatmaz. Bütün şubeler kapalıyken de
+  istek personele ulaşır.
 - (29.11 inceleme, B) Online ödenmiş siparişin POS notunun sonunda «ONLINE
   ÖDENDİ (… TL) — ürün bedelini TAHSİL ETMEYİN» (teslimatta ücret varsa «kurye
   ücreti dahil değil»). POS'a nakit / kapıda kart gitmiş sipariş sonradan online
   ödenirse bildirim telefonlarına tek «Sipariş #N ONLINE ÖDENDİ — POS'ta tahsil
   etmeyin».
 
-## 12. Yerel doğrulama (bu dal)
+## 12. Yerel doğrulama
 
-- `node scripts/test-api.mjs`: taban 196 → `3ab8dca` 246 → A dalı ucu
-  (`382b65b`) 264; bu dal: `adc9dd6` 256 → ucu (`c53b054`) 283; hepsi yeşil
+- `node scripts/test-api.mjs`: taban 196 → `3ab8dca` 246 → `-a` ucu
+  (`1ab5959`) 276 → `-b` kod ucu (`9dc0010`) 295; hepsi yeşil
 - `node scripts/test-web.mjs`: 6 / 6 (iki dalda)
 - `npx tsc --noEmit -p apps/api/tsconfig.json`, `-p apps/web/tsconfig.app.json`,
-  `-p apps/worker/tsconfig.json`: temiz (iki dalda; her dalda `prisma generate`
-  sonrası); `ngc -p apps/web/tsconfig.app.json --noEmit`: hata yok (iki dalda)
-- İnceleme düzeltmelerinde mutasyon: her düzeltme geri alınınca kendi testi
-  kırmızı, geri konunca yeşil (1, 2, 3, 4, 5, 6, 7a, 7b, 8, 9)
-- `nx run api:build:production`, `web:build:production`, `worker:build` (`--skip-nx-cache`): başarılı — bu dalın ucunda (`c53b054`); A dalında yalnız tsc + ngc
-- `git diff 7a1b436 -- apps/api/src/services/nlu/`: yalnız
-  `flow-text-signals.ts`'e 62 satır EKLEME (isHumanRequest,
-  isHumanRequestWithdrawn, yardımcı düzenli ifadeler); silinen satır 0; başka
-  `nlu/` dosyasında 0 fark. `apps/api/src/services/ai/` ve `whatsapp.service.ts`: 0 fark.
+  `-p apps/worker/tsconfig.json`: iki dalın ucunda temiz (her dalda `prisma
+  generate` sonrası); `ngc -p apps/web/tsconfig.app.json --noEmit`: hata yok
+- `nx run api:build:production`, `web:build:production`, `worker:build`
+  (`--skip-nx-cache`): eski dal ucunda başarılı (içerik = `-b` ucu eksi ikinci
+  inceleme düzeltmeleri); `-a` / `-b` uçlarında derleme koşulmadı, tsc + ngc
+- Mutasyon: birinci inceleme 1–9 ve ikinci inceleme A1 (3 ayrı), A2, A3, A8,
+  A9 (2 ayrı), A10, A11 — düzeltme geri alınınca kendi testi kırmızı
+- `git diff 7a1b436 1ab5959 -- apps/api/src/services/nlu/`: yalnız
+  `flow-text-signals.ts` (insan isteği bölümü: isHumanRequest,
+  isExplicitHumanRequest, humanRequestRemainder, isHumanRequestWithdrawn);
+  başka `nlu/` dosyasında 0 fark. `apps/api/src/services/ai/` ve
+  `whatsapp.service.ts`: 0 fark.
