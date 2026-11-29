@@ -245,6 +245,7 @@ interface Text {
 const CLAUSE_WORDS = new Set(['ama', 'fakat', 'ancak', 'but']);
 const NUMBER_PACK: Record<string, string> = { ikili: '2li', uclu: '3li', dortlu: '4li', besli: '5li' };
 const PERSON_PACK: Record<string, string> = { iki: '2', uc: '3', dort: '4', bes: '5' };
+const DIGIT_WORD: Record<string, string> = { '1': 'bir', '2': 'iki', '3': 'uc', '4': 'dort', '5': 'bes', '6': 'alti', '7': 'yedi', '8': 'sekiz', '9': 'dokuz' };
 // "pasta" is a cake in Turkish: only as a category word (English customers)
 const CATEGORY_EN: Record<string, string> = { pasta: 'makarna', pastas: 'makarna', drinks: 'icecek', beverages: 'icecek' };
 // English / everyday words for menu words, on top of turkishNlpService's slang map ("four cheese", "big ayran", "soğuk çay")
@@ -275,6 +276,8 @@ function tokenize(text: string): Text {
     const alts = new Set<string>([f]);
     for (const e of turkishNlpService.expandSlang(f)) for (const w of e.split(' ')) if (w) alts.add(w);
     if (NUMBER_PACK[f]) alts.add(NUMBER_PACK[f]);
+    // "4 peynirli" for Dört Peynirli (R3d); the digit then belongs to the name, not to the quantity
+    if (DIGIT_WORD[f]) alts.add(DIGIT_WORD[f]);
     for (const a of LOCAL_ALIASES[f] ?? []) alts.add(a);
     toks.push({ i: toks.length, raw: s, f, alts: [...alts], clause, demonstrative: /^şu(n\p{L}{0,4})?$/u.test(s) });
   }
@@ -496,6 +499,17 @@ function mentionsIn(txt: Text, cat: Catalog, withHeads: boolean): Map<string, Me
         for (const pos of findSpans(head, txt)) raw.push(mk(id, 'head', pos, txt));
       }
     }
+  }
+  // a digit read as a name word ("4 peynirli") only as the first word of the name, written right
+  // before the rest; it yields to any other mention of its other words: in "4 peynirli calzone" and
+  // "2 dört peynirli 4 ayran" the 4 is a quantity
+  const digitIn = (m: Mention) => !cat.items.get(m.id)?.isPack && m.pos.some((p) => /^\d+$/.test(txt.toks[p].f));
+  for (let k = raw.length - 1; k >= 0; k--) {
+    const m = raw[k];
+    if (!digitIn(m)) continue;
+    const words = m.pos.filter((p) => !/^\d+$/.test(txt.toks[p].f));
+    const first = /^\d+$/.test(txt.toks[m.start].f) && m.pos.filter((p) => /^\d+$/.test(txt.toks[p].f)).length === 1;
+    if (!first || !contiguous(m.pos) || raw.some((o) => o !== m && !digitIn(o) && o.pos.some((p) => words.includes(p)))) raw.splice(k, 1);
   }
   const strong = raw.filter((m) => m.kind === 'full' || m.kind === 'syn');
   const kept = raw.filter((m) => {
@@ -861,9 +875,12 @@ export function verifyCartChange(input: GroundingInput): GroundingResult {
   /** a number our last message put before a product ("1 Choco Five Yarım + 2 Ayran", "2x Ayran") */
   const botNumber = (id: string): number | null => {
     for (const m of botMentions.get(id) ?? []) {
-      const p = bot.toks[m.start - 1];
+      // "2 Ayran", "2x Ayran"; "iki adet Margherita", "2 tane Tropicana" (R3c, TR-465, TR-331)
+      let p = bot.toks[m.start - 1];
+      const glued = !!p && p.clause === m.clause && /^(adet|tane)$/.test(p.f);
+      if (glued) p = bot.toks[m.start - 2];
       if (!p || p.clause !== m.clause) continue;
-      const n = /^\d{1,2}$/.test(p.f) ? Number(p.f) : /^(\d{1,2})x$/.test(p.f) ? Number(p.f.slice(0, -1)) : null;
+      const n = /^\d{1,2}$/.test(p.f) ? Number(p.f) : /^(\d{1,2})x$/.test(p.f) ? Number(p.f.slice(0, -1)) : glued ? NUM_WORDS[p.f] ?? null : null;
       if (n) return n;
     }
     return null;
@@ -1201,8 +1218,13 @@ export function verifyCartChange(input: GroundingInput): GroundingResult {
       const ctxNew = said.length === 0 && contextual && changing.length === 1 &&
         (/^(tane|adet|olsun|of|pieces?|x)$/.test(txt.toks[contextual.pos + 1]?.f ?? '') || /^(it|that)$/.test(txt.toks[contextual.pos - 1]?.f ?? ''))
         ? contextual.n : null;
+      // our offer with no number in the message ("sade olanından" after "iki adet Margherita … mı?"): the model's count (R3b)
       const target = moved.length === 1 ? cartQty(moved[0].op.menuItemId) - moved[0].op.qty
-        : said.length > 0 ? (strongSum > 0 ? strongSum : 1) : ctxNew ?? fromBot ?? 1;
+        : said.length > 0 ? (strongSum > 0 ? strongSum : 1) : ctxNew ?? fromBot ?? (j.grounded === 'bot' && numbers.length === 0 ? j.op.qty : 1);
+      // the model split the said total over rows of one product ("1 meat five ekstra cheddarlı olsun
+      // 1 meat five normal", "3lü makarna içecekli menüden iki tane … ikisi farklı"): the rows stand (R3a, TR-326, TR-150)
+      const rows = judged.filter((k) => k.keep && k.op.menuItemId === id && k.op.action === 'add' && !k.replaced && !isTrusted(k) && k.grounded !== 'pick');
+      if (moved.length !== 1 && rows.length > 1 && rows.reduce((x, k) => x + k.op.qty, 0) === target) continue;
       if (j.op.qty !== target) {
         j.op = { ...j.op, qty: target };
         reason('R3', j.op, said.length > 0 ? `quantity said: ${target}` : fromBot !== null ? `quantity from our offer: ${fromBot}` : 'no quantity said: 1');

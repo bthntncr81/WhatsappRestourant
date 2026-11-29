@@ -450,3 +450,69 @@ test('R2: "… bi şey var mı 3lü yarım sandviç içecekli tatlılı" orders 
   r = run('bi şey var mı 3lü yarım sandviç içecekli tatlılı kaç para', { ops: "add 1 3'lü Yarım Sandviç + İçecek + Tatlı" });
   assert.equal(r.after, '');
 });
+
+// ================================================================ R3: quantities
+
+test('R3a: rows of one product whose sum is the said total stand ("1 meat five ekstra cheddarlı olsun 1 meat five normal", "menüden iki tane … ikisi farklı") (TR-326, TR-150)', () => {
+  let r = run('1 meat five ekstra cheddarlı olsun 1 meat five normal bi de high five özel sucuksuz', { ops: 'add 1 Meat Five;add 1 Meat Five;add 1 High Five Özel' });
+  assert.deepEqual(r.apply.map((o) => [nameOf(o.menuItemId), o.qty]), [['Meat Five', 1], ['Meat Five', 1], ['High Five Özel', 1]]);
+  assert.deepEqual(r.reasons, []);
+  r = run('ofis siparişi: 3lü makarna içecekli menüden iki tane alacağım ama ikisi farklı olacak', { ops: "add 1 3'lü Makarna + İçecek;add 1 3'lü Makarna + İçecek" });
+  assert.deepEqual(r.apply.map((o) => o.qty), [1, 1]);
+  // our offer's number counts for the rows together ("Bu 2 adet 2'li Efsane Pizza + İçecek menüsünü ekleyelim mi?" → "evet onay", TR-278)
+  r = run('evet onay', {
+    ops: "add 1 2'li Efsane Pizza + İçecek;add 1 2'li Efsane Pizza + İçecek",
+    last: "Tamamdır, ikinci siparişteki su yerine ayran olarak güncelliyorum. Yani 1. sipariş High Five Özel ve Meat Five ile 2 Ayran, 2. sipariş Anadolu ve HİFAİİ ile Pepsi ve Ayran olacak. Bu 2 adet 2'li Efsane Pizza + İçecek menüsünü ekleyelim mi?",
+  });
+  assert.deepEqual(r.apply.map((o) => o.qty), [1, 1]);
+  // one row: the said number as before
+  r = run('2 meat five', { ops: 'add 1 Meat Five' });
+  assert.equal(r.after, '2 Meat Five');
+});
+
+test('R3b: our offer with no number in the message keeps the model\'s count; a number in the message still rules', () => {
+  const last = 'Hangisini istersiniz: Salamanca (Eko Pizza, 400 TL), Salamanca Tam (Sandviç, 550 TL) veya Salamanca Yarım (Sandviç, 350 TL)?';
+  let r = run('onaylıyorum', { ops: 'add 2 Salamanca', last });
+  assert.equal(r.after, '2 Salamanca');
+  r = run('evet 1 tane', { ops: 'add 2 Salamanca', last });
+  assert.equal(r.after, '1 Salamanca');
+  r = run('yes one please', { ops: 'add 2 Salamanca', last: toEnglish(last) });
+  assert.equal(r.after, '1 Salamanca');
+  // a product named in the message without a number is still 1
+  r = run('salamanca olsun', { ops: 'add 2 Salamanca', last: 'Merhaba, size nasıl yardımcı olabilirim?' });
+  assert.equal(r.after, '1 Salamanca');
+});
+
+test('R3c: our "iki adet X", "2 adet X" is our offer\'s number (TR-143, TR-111)', () => {
+  let r = run('onaylıyorum', {
+    ops: "add 2 2'li Makarna + Tatlı",
+    last: "Tamam, o zaman iki adet 2'li Makarna + Tatlı menüsünü (Kremalı Mantarlı makarna, tatlı olarak Choco Five Yarım) sipariş notunuza ekliyorum. Toplam tutar 1.798 TL olacak. Siparişinizi onaylamak için \"Onaylıyorum\" yazmanız yeterli.",
+  });
+  assert.equal(r.after, "2 2'li Makarna + Tatlı");
+  r = run('onaylıyorum', {
+    ops: 'add 1 Salamanca',
+    last: '2 adet Salamanca istediğinizi anladım. Hangisini istersiniz: Salamanca (Eko Pizza, 400 TL), Salamanca Tam (Sandviç, 550 TL) veya Salamanca Yarım (Sandviç, 350 TL)?',
+  });
+  assert.equal(r.after, '2 Salamanca');
+  r = run('evet', { ops: 'add 1 Tropicana (M. Suyu)', last: 'İki tane Tropicana (M. Suyu) ekleyeyim mi?' });
+  assert.equal(r.after, '2 Tropicana (M. Suyu)');
+});
+
+test('R3d: "4 peynirli" is Dört Peynirli and its 4 is no quantity; "4 peynirli calzone", "… 4 ayran" keep their 4', () => {
+  let r = run('4 peynirli istiyorum', { ops: 'add 1 Dört Peynirli' });
+  assert.equal(r.after, '1 Dört Peynirli');
+  r = run('4 peynirli istiyorum', { ops: 'add 4 Dört Peynirli' });
+  assert.equal(r.after, '1 Dört Peynirli');
+  r = run('1 tane 4 peynirli', { ops: 'add 1 Dört Peynirli' });
+  assert.equal(r.after, '1 Dört Peynirli');
+  r = run('2 tane 4 peynirli pizza', { ops: 'add 2 Dört Peynirli' });
+  assert.equal(r.after, '2 Dört Peynirli');
+  r = run('4 peynirli calzone', { ops: 'add 4 Peynirli Calzone' });
+  assert.equal(r.after, '4 Peynirli Calzone');
+  // the digit only as the first word of the name: in "peynirli 4 tane" (its description grounds
+  // Dört Peynirli: "Peynir cenneti") the 4 after it is the quantity
+  r = run('peynirli 4 tane', { ops: 'add 4 Dört Peynirli' });
+  assert.equal(r.after, '4 Dört Peynirli');
+  r = run('3 karışık 2 dört peynirli 4 ayran', { ops: 'add 3 Karışık;add 2 Dört Peynirli;add 4 Ayran' });
+  assert.equal(r.after, sorted('3 Karışık;2 Dört Peynirli;4 Ayran'));
+});
