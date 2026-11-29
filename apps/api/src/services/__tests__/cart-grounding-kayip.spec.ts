@@ -598,3 +598,47 @@ test('R4: "pepsileri seven up yapın", "ayranları büyük ayran yap" — our pl
     assert.equal(r.ask, null, msg);
   }
 });
+
+// ================================================================ D2: "hepsinden birer tane daha" — every cart line once more
+
+test('D2: "hepsinden birer tane daha", "same again for everything", "hepsinden ikişer tane daha" add to every cart line', () => {
+  const cart = '1 Pepperoni;1 Ayran';
+  const last = 'Siparisiniz:\n\n  1x Pepperoni - 550.00 TL\n  1x Ayran - 45.00 TL\n\nAra Toplam: 595.00 TL';
+  for (const ops of ['add 1 Pepperoni;add 1 Ayran', 'set 2 Pepperoni;set 2 Ayran', 'add 3 Pepperoni;add 1 Ayran', 'add 1 Pepperoni', '']) {
+    const r = run('hepsinden birer tane daha', { cart, ops, last });
+    assert.equal(r.after, sorted('2 Pepperoni;2 Ayran'), ops);
+    assert.equal(r.ask, null, ops);
+  }
+  assert.equal(run('same again for everything', { cart, ops: 'add 1 Pepperoni;add 1 Ayran', last }).after, sorted('2 Pepperoni;2 Ayran'));
+  assert.equal(run('birer tane daha', { cart, ops: 'add 1 Pepperoni;add 1 Ayran', last }).after, sorted('2 Pepperoni;2 Ayran'));
+  assert.equal(run('hepsinden ikişer tane daha', { cart, ops: 'add 1 Pepperoni;add 1 Ayran', last }).after, sorted('3 Pepperoni;3 Ayran'));
+  assert.equal(run('hepsinden 2 tane daha', { cart, ops: 'add 1 Pepperoni', last }).after, sorted('3 Pepperoni;3 Ayran'));
+});
+
+test('D2: a pack line is asked about, "aynısından bir tane daha" with several lines is asked — never dropped silently', () => {
+  let r = run('hepsinden birer tane daha', { cart: "1 Pepperoni;1 2'li Makarna", ops: 'add 1 Pepperoni' });
+  assert.equal(r.after, sorted("2 Pepperoni;1 2'li Makarna"));
+  assert.equal(r.ask, "2'li Makarna için de bir tane daha ekleyeyim mi?");
+  assert.equal(toEnglish(r.ask!), "Should I add one more of 2'li Makarna too?");
+  r = run('aynısından bir tane daha', { cart: '1 Pepperoni;1 Ayran', ops: 'add 1 Pepperoni;add 1 Ayran' });
+  assert.equal(r.after, sorted('1 Pepperoni;1 Ayran'));
+  assert.equal(r.ask, 'Hangisinden bir tane daha ekleyeyim: Pepperoni veya Ayran?');
+  assert.equal(toEnglish(r.ask!), 'Which one should I add one more of: Pepperoni or Ayran?');
+  // one cart line: "bir tane daha aynısından" is +1 as before (TR-207)
+  r = run('bir tane daha aynısından', { cart: '1 Füme Cheddar Tam', ops: 'add 1 Füme Cheddar Tam', last: 'Siparisiniz:\n\n  1x Füme Cheddar Tam - 550.00 TL\n\nAra Toplam: 550.00 TL' });
+  assert.equal(r.after, '2 Füme Cheddar Tam');
+});
+
+test('D2: no repeat for "tüm siparişi tekrar söyler misin", "hepsi birlikte gelsin", "kaç tl tuttu hepsi", "hepsi bu kadar, başka yok"', () => {
+  const cart = '1 Meat Five;2 Anadolu';
+  for (const msg of ['tüm siparişi tekrar söyler misin', 'hepsini bir daha söyler misin', 'hepsi daha sıcak gelsin', 'hepsi birlikte gelsin', 'kaç tl tuttu hepsi', 'hepsi bu kadar, başka yok', 'ee bir daha söyle yazamadım']) {
+    const r = run(msg, { cart, ops: 'keep 1 Meat Five;keep 2 Anadolu' });
+    assert.equal(r.after, sorted(cart), msg);
+    assert.equal(r.ask, null, msg);
+  }
+});
+
+test('D2: "birer" is no typo of "biber" — "birer tane daha" names no Calzomix (its description: "… Kırmızı Biber")', () => {
+  const r = run('birer tane daha', { ops: 'add 1 Calzomix' });
+  assert.equal(r.after, '');
+});

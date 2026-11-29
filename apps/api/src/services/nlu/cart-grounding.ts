@@ -584,6 +584,11 @@ const BOTH_WORDS = /\b(ikisi|ikisini|ikiside|both)\b/;
 const COLLECTIVE = /\b(birer|ikiser|ucer|dorder|herkes\w*|each|everyone|everybody|apiece|hepsi\w*|her biri\w*|kisi basi)\b/;
 const NEG_PRE = new Set(['no', 'without', 'not', 'dont', 'don', 'scratch', 'remove', 'cancel', 'drop', 'minus', 'iptal', 'nix']);
 const NEG_POST = /^(alma\w*|almiyor\w*|almam|almayiz|istemiyor\w*|istemem|istemeyiz|istemedim|olmasin\w*|olmaz|olmayacak|degil\w*|eklemey\w*|ekleme|koymay\w*|koyma|haric|iptal|cikar\w*|kaldir\w*|sil|silin|vazgec\w*|remove|cancel)$/;
+// D2 ("hepsinden birer tane daha", "same again for everything")
+const ALL_RE = /\b(hepsi\w*|her biri\w*|herbiri\w*|tum\w*|butun\w*|everything|all|each|everyone|everybody)\b/;
+const AGAIN_RE = /\b(daha|more|again|tekrar|aynisi\w*|same|another)\b/;
+const AGAIN_QTY_RE = /\b(tane|adet|bir|bi|one|\d+|aynisi\w*|same|round)\b/;
+const SAY_RE = /\b(soyle\w*|oku\w*|tekrarla\w*|goster\w*|say|tell|read|repeat|show|list)\b/;
 const PLAIN = /^(sade|normal|duz|klasik|plain|regular|basic|simple)$/;
 const LEADING_NO = new Set(['no', 'nope', 'hayir', 'yok', 'nah']);
 const INTERJECTIONS = new Set(['hmm', 'hmmm', 'hm', 'himm', 'ee', 'eee', 'ya', 'ok', 'okay', 'tamam', 'wait', 'dur', 'bekle', 'pardon', 'sorry', 'aa', 'aaa', 'oh', 'yok', 'no', 'hayir']);
@@ -618,6 +623,11 @@ function classOf(category: string, name: string): 'drink' | 'dessert' | 'main' {
   if (/icecek|drink|beverage|mesrubat/.test(c)) return 'drink';
   if (/tatli|dessert/.test(c)) return 'dessert';
   return 'main';
+}
+
+function listVe(names: string[]): string {
+  if (names.length <= 1) return names.join('');
+  return `${names.slice(0, -1).join(', ')} ve ${names[names.length - 1]}`;
 }
 
 function listTr(names: string[]): string {
@@ -669,7 +679,8 @@ export function verifyCartChange(input: GroundingInput): GroundingResult {
   const txt = tokenize(input.message);
   const bot = tokenize(input.lastBotText ?? '');
   const vocab = new Set([...cat.items.values()].flatMap((i) => [i.name, ...i.synonyms].flatMap(nameWords)));
-  for (const t of [...txt.toks, ...bot.toks]) t.known = vocab.has(t.f);
+  // a distributive ("birer") is no typo of a menu word ("Biber")
+  for (const t of [...txt.toks, ...bot.toks]) t.known = vocab.has(t.f) || /^(birer|ikiser|ucer|dorder)$/.test(t.f);
   const mentions = mentionsIn(txt, cat, true);
   const botMentions = mentionsIn(bot, cat, false);
   const tf = joinF(txt.toks);
@@ -969,8 +980,21 @@ export function verifyCartChange(input: GroundingInput): GroundingResult {
   const decreaseCue = txt.toks.some((t) => DECREASE.test(t.f)) || /\b(take .* out|too much|too many|cok fazla|fazla oldu|cok olur|yeter\w*|enough)\b/.test(tf);
 
   // ---- judge each op
-  type Judged = { op: LlmExtractedItem; keep: boolean; grounded: Grounded; replaced?: boolean; mention?: Mention; trusted?: boolean; via?: string };
+  type Judged = { op: LlmExtractedItem; keep: boolean; grounded: Grounded; replaced?: boolean; mention?: Mention; trusted?: boolean; via?: string; again?: number };
   const judged: Judged[] = [];
+
+  // D2: "hepsinden birer tane daha", "aynısından … hepsinden", "same again for everything": every
+  // cart line once more (n with "ikişer"); a pack line is asked about. Not "tüm siparişi tekrar söyler misin".
+  const distributive = /\b(birer|ikiser|ucer|dorder)\b/.exec(tf);
+  const namedOnly = named.filter((m) => m.kind !== 'desc');
+  const againAll = namedOnly.length === 0 && input.cart.length > 0 && !questionMessage && !negMessage && !SAY_RE.test(tf) &&
+    ((ALL_RE.test(tf) && AGAIN_RE.test(tf) && AGAIN_QTY_RE.test(tf)) || (!!distributive && /\b(daha|more|again|tekrar)\b/.test(tf)));
+  const againN = !againAll ? 0 : distributive ? { birer: 1, ikiser: 2, ucer: 3, dorder: 4 }[distributive[1]]! : contextual?.n ?? 1;
+  const againPacks: string[] = [];
+  // "aynısından bir tane daha" with more than one cart line and nothing named: which one is asked (not dropped silently)
+  const againOne = !againAll && namedOnly.length === 0 && !questionMessage && !SAY_RE.test(tf) && txt.toks.some((t) => REL_WORDS.has(t.f)) &&
+    new Set(input.cart.filter((c) => !isMultiPackName(c.name)).map((c) => c.menuItemId)).size >= 2;
+  let againAsked = false;
 
   // R1b: the answer to a pick of a pack we offered or that is in the cart is the pick's name alone
   // ("napolitan", "birincide hifaii ve anadolu", "köri olsun bir tane"): the model's pack op with
@@ -1043,6 +1067,13 @@ export function verifyCartChange(input: GroundingInput): GroundingResult {
       return;
     }
     // no mention of the product itself
+    if (againAll && cartIds.has(id)) {
+      if (isPack(id)) {
+        if (!againPacks.includes(nameOf(id))) againPacks.push(nameOf(id));
+        judged.push({ op: { ...op, action: 'keep', qty: cartQty(id) }, keep: true, grounded: null });
+      } else judged.push({ op, keep: true, grounded: 'repeat', again: againN });
+      return;
+    }
     if (pickPacks.has(id) && packOffered(id)) {
       judged.push({ op, keep: true, grounded: 'pick' });
       return;
@@ -1091,6 +1122,11 @@ export function verifyCartChange(input: GroundingInput): GroundingResult {
     if (inCart) {
       reason('R1', op, 'cart product not named in this message — kept as it is');
       judged.push({ op: { ...op, action: 'keep', qty: cartQty(id) }, keep: true, grounded: null });
+      if (againOne && !againAsked) {
+        againAsked = true;
+        const names = [...new Map(input.cart.filter((c) => !isMultiPackName(c.name)).map((c) => [c.menuItemId, c.name] as const)).values()];
+        asks.push(`Hangisinden bir tane daha ekleyeyim: ${listTr(names)}?`);
+      }
       return;
     }
     reason('R1', op, 'product not named in this message');
@@ -1120,6 +1156,21 @@ export function verifyCartChange(input: GroundingInput): GroundingResult {
   });
   // (after every op is judged: a category word used by a cart change asks nothing)
   deferred.forEach((f) => f());
+  if (againAll) {
+    // the cart lines the model left out get their "one more" too; packs are asked about
+    for (const c of input.cart) {
+      if (isMultiPackName(c.name)) {
+        if (!againPacks.includes(c.name)) againPacks.push(c.name);
+        continue;
+      }
+      if (judged.some((j) => j.op.menuItemId === c.menuItemId && j.grounded === 'repeat')) continue;
+      const op: LlmExtractedItem = { menuItemId: c.menuItemId, qty: againN, action: 'add', optionSelections: [], extras: [], notes: null, itemConfidence: 0.9 };
+      for (const j of judged) if (j.op.menuItemId === c.menuItemId && j.op.action === 'keep') j.keep = false;
+      judged.push({ op, keep: true, grounded: 'repeat', again: againN });
+      reason('R3', op, `every cart line ${againN} more: ${c.name}`);
+    }
+    if (againPacks.length > 0) asks.push(`${listVe(againPacks)} için de ${againN === 1 ? 'bir' : againN} tane daha ekleyeyim mi?`);
+  }
 
   // ---- R4: a change returned as an addition
   const extra: LlmExtractedItem[] = [];
@@ -1240,6 +1291,10 @@ export function verifyCartChange(input: GroundingInput): GroundingResult {
         j.op = { ...j.op, qty: said.reduce((s, b) => s + b.n, 0) };
         reason('R3', j.op, 'replacement: the said quantity');
       }
+      continue;
+    }
+    if (j.again) {
+      setTotal(existing + j.again, `every cart line ${j.again} more`);
       continue;
     }
     if (collective && said.length === 0) continue;

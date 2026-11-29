@@ -412,6 +412,9 @@ const RAW_RULES: Rule[] = [
     'You have $1 $2 in your cart. Should it be $3 in total, or should I add $4 more?',
   ],
   [/^Sepetinizde (\d+) (.+) var\. Bir tane daha ekleyeyim mi\?$/gm, 'You have $1 $2 in your cart. Should I add one more?'],
+  // "aynısından bir tane daha" with several cart lines; "hepsinden birer tane daha" with a pack in the cart
+  [/^Hangisinden bir tane daha ekleyeyim: (.+)\?$/gm, (_m, list) => `Which one should I add one more of: ${list.replace(/ veya /g, ' or ')}?`],
+  [/^(.+) için de (bir|\d+) tane daha ekleyeyim mi\?$/gm, (_m, names, n) => `Should I add ${n === 'bir' ? 'one' : n} more of ${names.replace(/ ve /g, ' and ')} too?`],
   [
     /^(Özel isteğinizi \(.+\) not alacağım\. )?Hangi ürünün yerine (.+) koyayım: (.+)\?$/gm,
     (_m, pre, name, list) => `${pre ?? ''}Which item should I replace with ${name}: ${list.replace(/ veya /g, ' or ')}?`,
