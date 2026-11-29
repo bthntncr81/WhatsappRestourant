@@ -405,7 +405,8 @@ const RAW_RULES: Rule[] = [
   [/^Menümüzde (.+) bulunmuyor\. (.+) ister mısınız\?$/gm, '$1 is not on our menu. Would you like $2?'],
   // cart grounding questions (nlu/cart-grounding, NLU_DAYANAK=1); the orchestrator may put
   // "Özel isteğinizi (…) not alacağım. " in front of them (translated by the next rule)
-  [/^(Özel isteğinizi \(.+\) not alacağım\. )?(.+) eklememi ister misiniz\?$/gm, '$1Would you like me to add $2?'],
+  // "A, B ve C eklememi ister misiniz?" (several products offered together): the last " ve " is "and"
+  [/^(Özel isteğinizi \(.+\) not alacağım\. )?(.+) eklememi ister misiniz\?$/gm, (_m, pre, names) => `${pre ?? ''}Would you like me to add ${names.replace(/ ve (?=[^,]*$)/, ' and ')}?`],
   [/^(Özel isteğinizi \(.+\) not alacağım\. )?Hangisini istersiniz: (.+)\?$/gm, (_m, pre, list) => `${pre ?? ''}Which one would you like: ${list.replace(/ veya /g, ' or ')}?`],
   [
     /^Sepetinizde (\d+) (.+) var\. Toplam (\d+) tane mi olsun, yoksa (\d+) tane daha mı ekleyeyim\?$/gm,

@@ -1387,7 +1387,14 @@ export function verifyCartChange(input: GroundingInput): GroundingResult {
     asks.push(`Sepetinizde ${existing} ${nameOf(id)} var. Toplam ${n} tane mi olsun, yoksa ${n} tane daha mı ekleyeyim?`);
   }
 
-  // ---- result (R12: one question)
+  // ---- result (R12: one question; several products not applied are offered together:
+  // "Pesto, Napolitan ve Kremalı Mantarlı eklememi ister misiniz?")
   const apply = [...judged.filter((j) => j.keep).map((j) => j.op), ...extra];
-  return { apply, ask: asks.find((a) => !!a) ?? null, reasons };
+  let ask = asks.find((a) => !!a) ?? null;
+  const offerOf = (a: string) => /^(.+) eklememi ister misiniz\?$/.exec(a)?.[1] ?? null;
+  if (ask && offerOf(ask)) {
+    const names = [...new Set(asks.map(offerOf).filter((n): n is string => !!n))];
+    if (names.length > 1) ask = `${listVe(names)} eklememi ister misiniz?`;
+  }
+  return { apply, ask, reasons };
 }

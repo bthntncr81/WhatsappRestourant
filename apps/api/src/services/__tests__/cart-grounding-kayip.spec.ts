@@ -642,3 +642,28 @@ test('D2: "birer" is no typo of "biber" — "birer tane daha" names no Calzomix 
   const r = run('birer tane daha', { ops: 'add 1 Calzomix' });
   assert.equal(r.after, '');
 });
+
+// ================================================================ R12: several products not applied — one joint question
+
+test('R12: "Pesto, Napolitan ve Kremalı Mantarlı eklememi ister misiniz?" — one question for every product not applied (TR-052, TR-316)', () => {
+  let r = run('ice tea limon', {
+    ops: 'add 1 Pesto;add 1 Napolitan;add 1 Kremalı Mantarlı;add 1 İceTea Limon',
+    last: "İceTea Limon'u içecek seçimlerinize ekleyeyim mi? Böylece makarnalarınız Napolitan, Pesto ve Kremalı Mantarlı olarak kalır ve içeceklerinize İceTea Limon eklenir.",
+  });
+  assert.equal(r.after, '1 İceTea Limon');
+  assert.equal(r.ask, 'Pesto, Napolitan ve Kremalı Mantarlı eklememi ister misiniz?');
+  assert.equal(toEnglish(r.ask!), 'Would you like me to add Pesto, Napolitan and Kremalı Mantarlı?');
+  r = run('ayran', {
+    cart: '2 Salamanca',
+    ops: 'add 1 Anadolu;add 1 High Five Özel;add 1 Meat Five;add 1 Ayran',
+    last: "Anlaşıldı, şu an 3 pizzanızdan biri Anadolu, biri High Five Özel ve biri Meat Five olarak kaydedildi. Meat Five'ı ekstra cheddarlı mı yoksa normal mi istersiniz?",
+  });
+  assert.equal(r.ask, 'Anadolu, High Five Özel ve Meat Five eklememi ister misiniz?');
+  // one product: as before
+  r = run("something small for my kid too, he's 5", { cart: '1 Meat Five', ops: 'add 1 Choco Five Yarım', last: 'Your current cart has 1x Meat Five at 750.00 TL. Would you like anything else added, such as a drink or a dessert?' });
+  assert.equal(r.ask, 'Choco Five Yarım eklememi ister misiniz?');
+  assert.equal(toEnglish(r.ask!), 'Would you like me to add Choco Five Yarım?');
+  // two rows of one product: named once
+  r = run('tamam', { ops: 'add 1 Pesto;add 1 Pesto', last: 'Merhaba, size nasıl yardımcı olabilirim?' });
+  assert.equal(r.ask, 'Pesto eklememi ister misiniz?');
+});
