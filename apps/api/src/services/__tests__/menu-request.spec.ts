@@ -1372,3 +1372,27 @@ test('review 28.11 handoff: an NLU failure is no person request; a request with 
   assert.ok(said(s2.sent, /Talebinizi restoran ekibimize ilettim/), bodies(s2.sent));
   assert.equal(s2.nluCalls.length, 1, 'the order part reached the NLU');
 });
+
+// ---------------------------------------------------------------- totals said (28.11.2026)
+
+test('UPSELL accepted: the new total is said with the item (28.11: confirmed total must have been heard)', async () => {
+  const s = setupFlow({
+    phase: 'ORDER_REVIEW',
+    conv: {
+      flowSubState: 'UPSELL_OFFERED',
+      flowMetadata: JSON.stringify({ upsellItemId: 'mi-kola', upsellItemName: 'Kola', upsellPrice: 50, upsellSource: 'rule' }),
+    },
+  });
+  await send('evet ekle');
+  assert.ok(said(s.sent, /Kola sepete eklendi!\nGüncel toplam: \d+\.\d{2} TL/), bodies(s.sent));
+});
+
+test('cash / card at the door: "Siparişiniz alındı" says the order amount', async () => {
+  for (const [choice, label] of [['pay_cash', 'Kapıda nakit'], ['pay_card_door', 'Kapıda kredi kartı']] as const) {
+    const s = setupFlow({ phase: 'PAYMENT_METHOD_SELECTION' });
+    stub(orderService, 'setPendingConfirmation', async () => ({ orderNumber: 12, totalPrice: 640 }));
+    await send('x', { type: 'interactive', interactive: { type: 'button_reply', buttonReply: { id: choice, title: 'x' } } } as any);
+    assert.ok(said(s.sent, new RegExp(`Sipariş No: #12\\nSipariş tutarı: 640\\.00 TL\\nÖdeme: ${label}`)), `${choice}: ${bodies(s.sent)}`);
+    resetAll();
+  }
+});
