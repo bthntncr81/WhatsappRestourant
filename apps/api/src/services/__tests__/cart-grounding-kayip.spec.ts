@@ -278,3 +278,66 @@ test('kazanç TR-477: "evet onaylıyorum" after "1 Choco Five Yarım … 2 Ayran
   });
   assert.equal(r.after, sorted('1 Choco Five Yarım;2 Ayran'));
 });
+
+// ================================================================ R1a: a pack named without "pizza" (20 lost conversations)
+
+test('R1a: "2li efsane içecekli menü", "4lü gurme içecekli menü", "2li eko tatlılı menü" name the pack without "pizza" (TR-260, TR-268, TR-279, TR-261, TR-270)', () => {
+  const cases: Array<[string, string]> = [
+    ['2li efsane içecekli menü olsun içeceklerden biri ayran biri su olsun bir de gel al yapacağım', "2'li Efsane Pizza + İçecek"],
+    ['abi 2li efsane içecekli', "2'li Efsane Pizza + İçecek"],
+    ['4lü gurme içecekli menü', "4'lü Gurme Pizza + İçecek"],
+    ['2li eko tatlılı menü', "2'li Eko Pizza + Tatlı"],
+    ['abi berber dükkanından yazıyorum 3lü efsane içecekli lazım müşterilere ikram edeceğim', "3'lü Efsane Pizza + İçecek"],
+    ['bayramda misafirler var 3lü efsane tatlılı menü', "3'lü Efsane Pizza + Tatlı"],
+    ['bana bak çok vaktim yok 2li efsane içecekli tatlılı menü', "2'li Efsane Pizza + İçecek + Tatlı"],
+  ];
+  for (const [msg, pack] of cases) {
+    const r = run(msg, { ops: `add 1 ${pack}` });
+    assert.equal(r.after, `1 ${pack}`, msg);
+    assert.equal(r.ask, null, msg);
+  }
+  // with its other part: "2li efsane içecekli menü bi de 2 meat five" (TR-303)
+  const r = run('2li efsane içecekli menü bi de 2 meat five', { ops: "add 1 2'li Efsane Pizza + İçecek;add 2 Meat Five" });
+  assert.equal(r.after, sorted("1 2'li Efsane Pizza + İçecek;2 Meat Five"));
+});
+
+test('R1a: "iki kişilik Efsane Pizza ve içecekli menünüz" is the 2\'li pack (TR-310, TR-257)', () => {
+  let r = run('Merhaba, iki kişilik Efsane Pizza ve içecekli menünüzden istiyorum.', { ops: "add 1 2'li Efsane Pizza + İçecek" });
+  assert.equal(r.after, "1 2'li Efsane Pizza + İçecek");
+  r = run(
+    'İyi günler efendim, ben emekli bir öğretmenim. Eşimle birlikte akşam yemeği için iki kişilik Efsane Pizza ve tatlılı menünüzden sipariş vermek istiyorum, mümkün müdür?',
+    { ops: "add 1 2'li Efsane Pizza + Tatlı" },
+  );
+  assert.equal(r.after, "1 2'li Efsane Pizza + Tatlı");
+  // no menu / pack word: "iki kişilik" is no pack size, "3 kişiyiz" no quantity
+  r = run('iki kişilik efsane pizza istiyorum', { ops: "add 1 2'li Efsane Pizza" });
+  assert.equal(r.after, '');
+  r = run('3 kişiyiz 3lü efsane içecekli menü', { ops: "add 1 3'lü Efsane Pizza + İçecek" });
+  assert.equal(r.after, "1 3'lü Efsane Pizza + İçecek");
+});
+
+test('R1a: the quantity of the pack is the said one — "iki tane 2li efsane içecekli", "3lü gurme içecekli menüden iki tane" (TR-278, TR-277)', () => {
+  let r = run('dükkana iki tane 2li efsane içecekli getirin ama ikisi farklı', { ops: "add 2 2'li Efsane Pizza + İçecek" });
+  assert.equal(r.after, "2 2'li Efsane Pizza + İçecek");
+  r = run('bayram için 3lü gurme içecekli menüden iki tane alacağım ikisi de farklı olsun', { ops: "add 2 3'lü Gurme Pizza + İçecek" });
+  assert.equal(r.after, "2 3'lü Gurme Pizza + İçecek");
+});
+
+test('R1a: size + parts alone name no pack ("2li tatlılı menü" is no 2\'li Makarna + Tatlı); a pack is never asked about with single pizzas', () => {
+  let r = run('2li tatlılı menü', { ops: "add 1 2'li Makarna + Tatlı" });
+  assert.equal(r.after, '');
+  assert.doesNotMatch(r.ask ?? '', /^Hangisini istersiniz/);
+  // the model picked the wrong pack: the named one is offered, not "Salamanca, Margherita, …"
+  r = run('2li efsane içecekli', { ops: "add 1 2'li Eko Pizza + İçecek" });
+  assert.equal(r.after, '');
+  assert.equal(r.ask, "2'li Efsane Pizza + İçecek eklememi ister misiniz?");
+  r = run('4lü efsane içecekli tatlılı menü', { ops: "add 1 4'lü Efsane Pizza + İçecek" });
+  assert.equal(r.ask, "4'lü Efsane Pizza + İçecek + Tatlı eklememi ister misiniz?");
+  // a size and a category word only: the pack is asked about, not "Salamanca, Margherita, …"
+  r = run('2li pizza menü', { ops: "add 1 2'li Efsane Pizza" });
+  assert.equal(r.after, '');
+  assert.equal(r.ask, "2'li Efsane Pizza eklememi ister misiniz?");
+  // no size: the single products of the category are listed as before (EN-215 "2 pieces of sandwich half")
+  r = run('I want to order 2 pieces of sandwich half', { ops: "add 1 2'li Yarım Sandviç" });
+  assert.match(r.ask!, /^Hangisini istersiniz: /);
+});

@@ -230,6 +230,7 @@ interface Text {
 
 const CLAUSE_WORDS = new Set(['ama', 'fakat', 'ancak', 'but']);
 const NUMBER_PACK: Record<string, string> = { ikili: '2li', uclu: '3li', dortlu: '4li', besli: '5li' };
+const PERSON_PACK: Record<string, string> = { iki: '2', uc: '3', dort: '4', bes: '5' };
 // "pasta" is a cake in Turkish: only as a category word (English customers)
 const CATEGORY_EN: Record<string, string> = { pasta: 'makarna', pastas: 'makarna', drinks: 'icecek', beverages: 'icecek' };
 // English / everyday words for menu words, on top of turkishNlpService's slang map ("four cheese", "big ayran", "soğuk çay")
@@ -262,6 +263,14 @@ function tokenize(text: string): Text {
     if (NUMBER_PACK[f]) alts.add(NUMBER_PACK[f]);
     for (const a of LOCAL_ALIASES[f] ?? []) alts.add(a);
     toks.push({ i: toks.length, raw: s, f, alts: [...alts], clause, demonstrative: /^şu(n\p{L}{0,4})?$/u.test(s) });
+  }
+  // "iki kişilik Efsane Pizza ve içecekli menünüz" (TR-310, TR-257): with a menu / pack word in
+  // the message, "N kişilik" is the N'li pack size ("3 kişiyiz" alone stays a head count)
+  if (toks.some((t) => /^(menu\w*|paket\w*)$/.test(t.f))) {
+    for (const t of toks) {
+      const n = /^[2-5]$/.test(t.f) ? t.f : PERSON_PACK[t.f];
+      if (n && /^kisilik\w*$/.test(toks[t.i + 1]?.f ?? '') && !t.alts.includes(`${n}li`)) t.alts.push(`${n}li`);
+    }
   }
   return { toks, q };
 }
@@ -414,6 +423,8 @@ interface Mention {
 // The size / version word of a name: "İtaliano Yarım" has the head name "İtaliano".
 const VARIANT_WORDS = new Set(['yarim', 'tam', 'zero', 'buyuk', 'kucuk', 'mini', 'maxi', 'light', 'diet', 'orta', 'large', 'small']);
 const CORE_DROP = new Set(['pizza', 'pizzasi', 'sandvic', 'makarna', 'menu']);
+// the parts of a pack ("+ İçecek + Tatlı"): no pack is named by its size and its parts alone ("2li tatlılı")
+const PACK_PARTS = new Set(['icecek', 'tatli']);
 const GENERIC_WORDS = new Set(['pizza', 'pizzasi', 'tam', 'yarim', 'buyuk', 'kucuk', 'menu', 'the', 'high', 'five', 'zero', 'su', 'calzone', 'sandvic', 'makarna']);
 
 function mk(id: string, kind: Kind, pos: number[], txt: Text, target?: string): Mention {
@@ -458,9 +469,11 @@ function mentionsIn(txt: Text, cat: Catalog, withHeads: boolean): Map<string, Me
       if (sw.join('').length < 3) continue;
       for (const pos of findSpans(sw, txt)) raw.push(mk(id, 'syn', pos, txt));
     }
-    // "2 cazip" for Cazip Pizza: a trailing category word may be left out
+    // "2 cazip" for Cazip Pizza: a trailing category word may be left out; a pack keeps its
+    // size and one word of its own ("2li efsane içecekli menü", "4lü gurme içecekli" — TR-260, TR-268)
     const core = ws.filter((w) => !CORE_DROP.has(w));
-    if (!it.isPack && core.length > 0 && core.length < ws.length && core.join('').length >= 4) {
+    const packCore = it.isPack && core.some((w) => /^\d+li$/.test(w)) && core.some((w) => !/^\d+li$/.test(w) && !PACK_PARTS.has(w));
+    if ((!it.isPack || packCore) && core.length > 0 && core.length < ws.length && core.join('').length >= 4) {
       for (const pos of findSpans(core, txt)) raw.push(mk(id, 'syn', pos, txt));
     }
     if (withHeads && ws.length >= 2 && !it.isPack && VARIANT_WORDS.has(ws[ws.length - 1])) {
@@ -995,8 +1008,10 @@ export function verifyCartChange(input: GroundingInput): GroundingResult {
       // the word belongs to a product named next to it ("pesto makarna"), or to a cart line it changed
       if (named.some((n) => cm.some((c) => Math.abs(n.start - c.pos) <= 1 || Math.abs(n.end - c.pos) <= 1))) return null;
       if (judged.some((j) => j.grounded === 'catref' && sameCategoryFamily(catOf(j.op.menuItemId), category))) return null;
+      // a pack the customer gave a size to ("2li efsane içecekli") is not answered with a list of single pizzas
+      const sizedPack = isPack(id) && txt.toks.some((t) => t.alts.some((x) => /^\d+li$/.test(x)));
       const opts = [...cat.items.values()].filter((it) => !it.isPack && sameCategoryFamily(it.category, category)).map((it) => it.name).slice(0, 6);
-      if (opts.length >= 2) return `Hangisini istersiniz: ${listTr(opts)}?`;
+      if (opts.length >= 2 && !sizedPack) return `Hangisini istersiniz: ${listTr(opts)}?`;
     }
     const others = [...mentions.keys()].filter((o) => o !== id && !input.ops.some((x) => x.menuItemId === o) && !cartIds.has(o) && positiveMentions(o).length > 0);
     return `${others.length === 1 ? nameOf(others[0]) : nameOf(id)} eklememi ister misiniz?`;
