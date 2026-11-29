@@ -1107,7 +1107,7 @@ export function isBareMenuMention(raw: string): boolean {
 // Case endings only (review 28.11): "yetkiliyle", "temsilciye", "insana";
 // never "sorumluluk", "temsilcilik", "operatörüm" (an operator is counted only
 // with a connect / talk verb, below).
-const HUMAN_REQUEST_TR = /\b(destek|insan|insanla|insana|insani|insanin|insanlarla|bir insan|yetkili biri\w*|bot degil|yetkili(ye|yle|le|yi|niz|nizle|lerle|lerden|den)?|temsilci(ye|yle|le|yi|niz|nizle|den)?|mudurle|mudurunuz|mudurunuzle|muduru|muduruyle|sorumlu(ya|yla|su|suyla|nuz|nuzla)?|personel(le|iniz|inizle)?|canli destek|gercek (bir )?(kisi|insan)|biriyle gorus|biriyle konus|telefonla (gorus|konus)|beni arayin|beni arasin)\b/;
+const HUMAN_REQUEST_TR = /\b(destek|insan|insanla|insana|insani|insanin|insanlarla|bir insan|yetkili biri\w*|bot degil|yetkili(ye|yle|le|yi|niz|nizle|lerle|lerden|den)?|temsilci(ye|yle|le|yi|niz|nizle|den)?|mudurle|mudurunuz|mudurunuzle|muduru|muduruyle|sorumlu(ya|yla|su|suyla|nuz|nuzla)?|personel(le|iniz|inizle)?|patron(la|a|u|unuz|unuzla|uyla|unuza)?|canli destek|gercek (bir )?(kisi|insan)|biri(yle|siyle) (gorus|konus)\w*|telefonla (gorus|konus)\w*|beni arayin|beni arasin)\b/;
 const OPERATOR_REQUEST = /\boperator(e|le|la|u|un)?\b.*\b(bagla\w*|aktar\w*|konus\w*|gorus\w*|yonlendir\w*)|\b(bagla\w*|aktar\w*) .*\boperator/;
 const HUMAN_REQUEST_EN = /\b(human|real person|real human|manager|supervisor|representative|staff member|(talk|speak) (to|with) (someone|somebody|a person|staff|the owner|the manager|a manager|an employee)|call me( back)?|customer service|live support|connect me( to (someone|somebody|a person|staff|the owner|a manager))?|transfer me|put me through|(give|get) (me|us) (a|an|some) (person|human|employee)|someone real|need to talk to the owner)\b/;
 
@@ -1156,7 +1156,7 @@ export function isHumanRequest(raw: string): boolean {
     /\b(gorus\w*|konus\w*|bagla\w*|aktar\w*|yonlendir\w*|ara|arayin|arasin|arar misiniz|ister|istiyorum|istiyoruz|lazim|verin|yazsin|ilgilensin)\b/.test(t) ||
     // "yetkili var mı", "insan olsun" — only right after the request word
     // ("personel indirimi var mı", "yetkili servis gibi hızlı olsun" are not requests)
-    /\b(yetkili|insan|temsilci|mudur\w*|sorumlu|destek) (var mi|olsun)\b/.test(t);
+    /\b(yetkili|insan|temsilci|mudur\w*|sorumlu|destek) (var mi|yok mu|olsun)\b/.test(t);
   // a bare request word ("yetkili", "canlı destek lütfen"), never "personel …" alone
   const onlyStaffWord = /\bpersonel\w*\b/.test(t) && !/\b(destek|insan|yetkili|temsilci|mudur\w*|sorumlu)\b/.test(t);
   return talkVerb || (ws.length <= 3 && !onlyStaffWord);

@@ -576,3 +576,10 @@ test('review 28.11 (handoff): withdrawals and requests are not confused with ord
   for (const t of ['operatöre bağlayın', 'yetkiliyle görüşmek istiyorum', 'temsilciye bağlar mısınız', 'sorumluyla konuşmak istiyorum'])
     assert.ok(isHumanRequest(t), `request: ${t}`);
 });
+
+test('review 29.11 A3: "biriyle görüşmek istiyorum", "telefonla görüşmek istiyorum", "canlı destek yok mu", "patronla görüşmek istiyorum" are requests', async () => {
+  const { isHumanRequest } = await import('../nlu/flow-text-signals');
+  for (const t of ['biriyle görüşmek istiyorum', 'biriyle konuşabilir miyim', 'birisiyle görüşmem lazım', 'telefonla görüşmek istiyorum', 'telefonla konuşalım',
+    'canlı destek yok mu', 'patronla görüşmek istiyorum', 'patronunuzla konuşmak istiyorum'])
+    assert.ok(isHumanRequest(t), t);
+});
