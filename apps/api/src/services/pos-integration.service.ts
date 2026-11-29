@@ -750,14 +750,19 @@ export class PosIntegrationService {
    * Worker tick: retries every due push. Claimed with a conditional
    * updateMany on the attempt count, so two workers never push the same
    * order twice. Returns what happened.
+   * `now`: a fixed time (tests) or a clock; by default every order gets its
+   * OWN `new Date()` (review 29.11): a tick that waited on slow pushes must
+   * not date the later orders' lease / next retry from its start.
    */
-  async retryPosPushes(now = new Date()): Promise<{ sent: number; rescheduled: number; failed: number }> {
+  async retryPosPushes(now: Date | (() => Date) = () => new Date()): Promise<{ sent: number; rescheduled: number; failed: number }> {
+    const clock = typeof now === 'function' ? now : () => now;
     const out = { sent: 0, rescheduled: 0, failed: 0 };
+    const tickStart = clock();
     const due = await prisma.order.findMany({
       where: {
         externalOrderId: null,
         posPushFailedAt: null,
-        posPushNextAt: { lte: now },
+        posPushNextAt: { lte: tickStart },
         status: { notIn: [...POS_SKIP_STATUSES] },
         tenant: { posApiUrl: { not: null }, posApiKey: { not: null } },
       },
@@ -767,7 +772,7 @@ export class PosIntegrationService {
     });
     for (const o of due) {
       try {
-        await this.retryOne(o, now, out);
+        await this.retryOne(o, clock(), out);
       } catch (error) {
         // One order's DB error never blocks the others; it stays due.
         logger.error({ error, tenantId: o.tenantId, orderId: o.id }, 'POS push retry tick failed for an order');
