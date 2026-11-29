@@ -580,3 +580,21 @@ test('R1: our choice question grounds only its own options, not a question back 
   r = run('sade olanından', { ops: 'add 1 Margherita', last: 'Margherita (450 TL) ve Margherita Mantarlı (500 TL) menümüzde var.' });
   assert.equal(r.after, '');
 });
+
+// ================================================================ R4: our plural swap is not added twice
+
+test('R4: "pepsileri seven up yapın", "ayranları büyük ayran yap" — our plural swap\'s 2 stay 2, not 4 (TR-285, TR-293, TR-415, TR-496, TR-009)', () => {
+  const cases: Array<[string, string, string, string]> = [
+    ['pepsileri seven up yapın', '1 HİFAİİ;1 High Five Özel;2 Pepsi', 'keep 1 HİFAİİ;keep 1 High Five Özel;remove 2 Pepsi;add 2 Seven Up', '1 HİFAİİ;1 High Five Özel;2 Seven Up'],
+    ['ayranları büyük ayran yap', '1 Meat Five;2 Ayran', 'keep 1 Meat Five;remove 2 Ayran;add 2 Büyük Ayran', '1 Meat Five;2 Büyük Ayran'],
+    ['füme cheddar tamları yarım yapın', '2 Füme Cheddar Tam;1 Calzopeppe', 'keep 1 Calzopeppe;remove 2 Füme Cheddar Tam;add 2 Füme Cheddar Yarım', '1 Calzopeppe;2 Füme Cheddar Yarım'],
+    ['eşim diyor ayranlar büyük ayran olsun', '1 Dört Peynirli;2 Ayran', 'keep 1 Dört Peynirli;remove 2 Ayran;add 2 Büyük Ayran', '1 Dört Peynirli;2 Büyük Ayran'],
+    ['salamancaları mısır sosis olarak değiştir', '2 Salamanca;1 Margherita', 'keep 1 Margherita;remove 2 Salamanca;add 2 Mısır Sosis', '1 Margherita;2 Mısır Sosis'],
+  ];
+  for (const [msg, cart, ops, after] of cases) {
+    const n = ops.split(';').length;
+    const r = run(msg, { cart, ops, trusted: [n - 2, n - 1], last: 'Siparisiniz:\n\n  1x Meat Five - 750.00 TL\n\nAra Toplam: 750.00 TL' });
+    assert.equal(r.after, sorted(after), msg);
+    assert.equal(r.ask, null, msg);
+  }
+});

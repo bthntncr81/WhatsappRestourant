@@ -1192,8 +1192,10 @@ export function verifyCartChange(input: GroundingInput): GroundingResult {
     // "makarnayı kremalı mantarlı yapın": the model removed the old line and forgot the new one (TR-095)
     const old = removes[0];
     const cls = classOf(catOf(old.menuItemId), nameOf(old.menuItemId));
+    // a product our own plural swap already adds ("pepsileri seven up yapın": remove 2 Pepsi + add 2 Seven Up, trusted) is not added twice (TR-285)
     const fresh = [...mentions.keys()].filter(
       (id) => id !== old.menuItemId && !cartIds.has(id) && !isPack(id) && classOf(catOf(id), nameOf(id)) === cls &&
+        !input.ops.some((o) => o.menuItemId === id && (o.action === 'add' || o.action === 'set')) &&
         (mentions.get(id) ?? []).some((m) => m.kind === 'full' || m.kind === 'syn') && positiveMentions(id).length > 0,
     );
     if (fresh.length === 1 && cartIds.has(old.menuItemId)) {
