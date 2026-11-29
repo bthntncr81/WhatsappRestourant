@@ -4,6 +4,7 @@ import { ApiResponse, OrderDto, PrintJobDto } from '@whatres/shared';
 import { orderService } from '../services/order.service';
 import { customerService, CustomerDetailDto } from '../services/customer.service';
 import { printJobService } from '../services/print-job.service';
+import { posIntegrationService, PosFailureAlert } from '../services/pos-integration.service';
 import { requireAuth, requireRole } from '../middleware/auth.middleware';
 import { AppError } from '../middleware/error-handler';
 
@@ -66,6 +67,18 @@ router.get(
     }
   }
 );
+
+/**
+ * GET /orders/pos-alerts
+ * Open orders that never reached the POS (all retries failed, last 24 h) — the panel shell rings for them.
+ */
+router.get('/pos-alerts', async (req: Request, res: Response<ApiResponse<PosFailureAlert[]>>, next: NextFunction) => {
+  try {
+    res.json({ success: true, data: await posIntegrationService.listPosFailures(req.tenantId!) });
+  } catch (error) {
+    next(error);
+  }
+});
 
 /**
  * GET /orders/customer/:phone

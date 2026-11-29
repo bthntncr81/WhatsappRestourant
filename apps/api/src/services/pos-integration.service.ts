@@ -178,7 +178,42 @@ export async function notifyStaffPhones(tenantId: string, message: string, templ
   return sent;
 }
 
+export interface PosFailureAlert {
+  orderId: string;
+  orderNumber: number | null;
+  failedAt: string;
+  reason: string | null;
+}
+
+/** Panel alert window: a failed push older than this no longer rings (the shift has moved on). */
+const POS_ALERT_WINDOW_MS = 24 * 60 * 60 * 1000;
+
 export class PosIntegrationService {
+  /**
+   * Orders whose POS push gave up (all retries failed) in the last 24 h and
+   * are still open — the panel shell rings for them on every page (manager
+   * 29.11: a tenant without notify phones must not miss them).
+   */
+  async listPosFailures(tenantId: string, now = new Date()): Promise<PosFailureAlert[]> {
+    const rows = await prisma.order.findMany({
+      where: {
+        tenantId,
+        externalOrderId: null,
+        posPushFailedAt: { not: null, gte: new Date(now.getTime() - POS_ALERT_WINDOW_MS) },
+        status: { notIn: [...POS_SKIP_STATUSES] },
+      },
+      orderBy: { posPushFailedAt: 'asc' },
+      take: 20,
+      select: { id: true, orderNumber: true, posPushFailedAt: true, posPushLastError: true },
+    });
+    return rows.map((r) => ({
+      orderId: r.id,
+      orderNumber: r.orderNumber,
+      failedAt: (r.posPushFailedAt as Date).toISOString(),
+      reason: r.posPushLastError,
+    }));
+  }
+
   /**
    * Pull menu from POS and sync to WhatRes
    */

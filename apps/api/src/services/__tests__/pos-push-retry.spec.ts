@@ -342,3 +342,22 @@ test('stored reason carries no response body, key or customer data', async () =>
   assert.equal(reason, 'POS hata döndü (HTTP 400)');
   assert.ok(!w.notes[0].includes(CUSTOMER_PHONE) && !w.staff[0].text.includes(CUSTOMER_PHONE));
 });
+
+test('pos-alerts: only this tenant, open, given-up in the last 24 h, not yet in the POS', async () => {
+  const { posIntegrationService: svc } = await import('../pos-integration.service');
+  const fakeP = (await import('../../db/prisma')).default as any;
+  let where: any;
+  fakeP.__handlers.order = {
+    findMany: async (a: any) => {
+      where = a.where;
+      return [{ id: 'o9', orderNumber: 12, posPushFailedAt: new Date('2026-11-29T10:00:00Z'), posPushLastError: 'POS yanıt vermedi (zaman aşımı)' }];
+    },
+  };
+  const now = new Date('2026-11-29T12:00:00Z');
+  const out = await svc.listPosFailures('t1', now);
+  assert.equal(where.tenantId, 't1');
+  assert.equal(where.externalOrderId, null);
+  assert.deepEqual(where.status, { notIn: ['DRAFT', 'CANCELLED', 'DELIVERED'] });
+  assert.equal(+where.posPushFailedAt.gte, +now - 24 * 3600 * 1000);
+  assert.deepEqual(out, [{ orderId: 'o9', orderNumber: 12, failedAt: '2026-11-29T10:00:00.000Z', reason: 'POS yanıt vermedi (zaman aşımı)' }]);
+});
