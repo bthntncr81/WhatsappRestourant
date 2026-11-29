@@ -561,6 +561,9 @@ const LEADING_NO = new Set(['no', 'nope', 'hayir', 'yok', 'nah']);
 const INTERJECTIONS = new Set(['hmm', 'hmmm', 'hm', 'himm', 'ee', 'eee', 'ya', 'ok', 'okay', 'tamam', 'wait', 'dur', 'bekle', 'pardon', 'sorry', 'aa', 'aaa', 'oh', 'yok', 'no', 'hayir']);
 const QUESTION_RE =
   /\b(var mi|var mu|varmi|kac para|kac tl|kac lira|kaca|ne kadar|fiyat\w*|nasil|nedir|icinde ne|ne var|how much|how many|what is|whats|what s|is it|is there|is the|are the|are they|do you have|does it|does the|which|price|cost|mi|mu)\b/;
+// a change asked as a question is a change ("X yerine Y olur mu", "Y tercih etsem"); the English
+// "Y instead?" stays a question (EN-459)
+const CHANGE_ASK = /\b(yerine|tercih (etsem|ederim|ediyorum|ediyoruz|ederiz|edeyim|edelim|etsek))\b/;
 const ORDER_RE =
   /\b(olsun|istiyorum|isterim|istiyoruz|ekle\w*|alayim|alalim|alirim|aliriz|alacagim|yap\w*|getir\w*|gonder\w*|please|pls|plz|lutfen|want|take|get|give|add|order|i ll|ill|i d like|id like|need|can i|could i|can we|could we|may i|make)\b/;
 const ACCEPT = new Set([
@@ -909,6 +912,12 @@ export function verifyCartChange(input: GroundingInput): GroundingResult {
     const seg = segment(txt, m, anchors);
     const s = joinF(seg);
     if (!(txt.q.has(m.clause) || QUESTION_RE.test(s))) return false;
+    // "Anadolu yerine HİFAİİ tercih etsem olur mu acaba?": a change asked politely (TR-257)
+    if (CHANGE_ASK.test(tf)) return false;
+    // "bütçe dostu bi şey var mı 3lü yarım sandviç içecekli tatlılı": the pack named after the
+    // question is the answer the customer gives himself (TR-127); "2li … menü var mı" stays a question
+    if (m.pos.some((p) => /^\d+li$/.test(txt.toks[p].f)) && !txt.q.has(m.clause) &&
+      /\b(var mi|var mu|varmi)\b/.test(tf) && !QUESTION_RE.test(joinF(txt.toks.slice(m.end + 1)))) return false;
     // the answer to our own question ("Margherita mı, Margherita Mantarlı mı?" → "margarita dedim di mi")
     if (botAsked && (botMentions.get(m.id) ?? []).length > 0) return false;
     return !((bound.get(m.id) ?? []).length > 0 || ORDER_RE.test(s) || seg.some((t) => (t.f === 'a' || t.f === 'an') && t.i === m.start - 1));

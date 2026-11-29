@@ -421,3 +421,32 @@ test('R1b wiring: the orchestrator passes our last message and up to three befor
   assert.deepEqual(groundingBotTexts(h), { lastBotText: 'b5', earlierBotTexts: ['b4', 'b3', 'b2'] });
   assert.deepEqual(groundingBotTexts([{ role: 'user', content: 'merhaba' }]), { lastBotText: null, earlierBotTexts: [] });
 });
+
+// ================================================================ R2: a change or an order with a question word is no question
+
+test('R2: "Anadolu yerine HİFAİİ tercih etsem olur mu acaba?" is a change, not a question (TR-257)', () => {
+  let r = run('Bir dakika, Anadolu yerine HİFAİİ tercih etsem olur mu acaba?', {
+    cart: '1 High Five Özel;1 Anadolu',
+    ops: 'keep 1 High Five Özel;remove 1 Anadolu;add 1 HİFAİİ',
+    last: 'Rica ederim efendim, afiyet olsun. Siparişinizi tamamlamak için hazır olduğunuzda bana haber verebilirsiniz.',
+  });
+  assert.equal(r.after, sorted('1 High Five Özel;1 HİFAİİ'));
+  assert.equal(r.ask, null);
+  r = run('pepsi yerine seven up olur mu', { cart: '1 Pepsi', ops: 'remove 1 Pepsi;add 1 Seven Up', last: 'Siparisiniz:\n\n  1x Pepsi - 130.00 TL\n\nAra Toplam: 130.00 TL' });
+  assert.equal(r.after, '1 Seven Up');
+  // a plain question still adds nothing
+  r = run('hifaii olur mu acaba ananaslı mı', { ops: 'add 1 HİFAİİ', last: 'Merhaba, size nasıl yardımcı olabilirim?' });
+  assert.equal(r.after, '');
+});
+
+test('R2: "… bi şey var mı 3lü yarım sandviç içecekli tatlılı" orders the pack; "2li … menü var mı" stays a question (TR-127, TR-027)', () => {
+  let r = run('yurtta 3 arkadaşız bütçe dostu bi şey var mı 3lü yarım sandviç içecekli tatlılı', { ops: "add 1 3'lü Yarım Sandviç + İçecek + Tatlı" });
+  assert.equal(r.after, "1 3'lü Yarım Sandviç + İçecek + Tatlı");
+  assert.equal(r.ask, null);
+  r = run('2li efsane pizza içecekli tatlılı menü var mı', { ops: "add 1 2'li Efsane Pizza + İçecek + Tatlı" });
+  assert.equal(r.after, '');
+  r = run('var mı 3lü yarım sandviç içecekli tatlılı?', { ops: "add 1 3'lü Yarım Sandviç + İçecek + Tatlı" });
+  assert.equal(r.after, '');
+  r = run('bi şey var mı 3lü yarım sandviç içecekli tatlılı kaç para', { ops: "add 1 3'lü Yarım Sandviç + İçecek + Tatlı" });
+  assert.equal(r.after, '');
+});
