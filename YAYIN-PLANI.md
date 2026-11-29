@@ -6,10 +6,17 @@ sohbetinde vereceği onayla, yayın kanalı duyurusu ve sunucu kilidiyle yapıl�
 
 - Canlı taban: `7a1b436` (canlı sunucunun kaynağı olarak bilinen uç)
 - Hedef: OtOrder AI sunucusu `91.241.50.211`, dizin `/opt/whatres`
-- İki parça:
-  - **Yayın A** (bot + panel + worker): `7a1b436..3ab8dca` — 5 commit
-  - **Yayın B** (POS yükü): `3ab8dca..adc9dd6` — 3 commit, **yalnız POS (OtOrder)
-    sunucusunun Yayın 1'i canlıya çıktıktan sonra**
+- İki parça (29.11 bağımsız inceleme düzeltmeleriyle, bkz. §1b):
+  - **Yayın A** (bot + panel + worker): dal **`yayin-otorder-bot-1129-a`**,
+    `7a1b436..382b65b` — 5 commit (`7a1b436..3ab8dca`) + 5 inceleme düzeltmesi
+    (`3ab8dca..382b65b`, bu daldaki A düzeltmelerinin cherry-pick'i)
+  - **Yayın B** (POS yükü): `382b65b` → `c53b054` (bu dal, içerik farkı) —
+    3 commit (b42337c, 5c58ddb, adc9dd6) + 5 inceleme düzeltmesi, **yalnız POS
+    (OtOrder) sunucusunun Yayın 1'i canlıya çıktıktan sonra**
+- Neden iki dal: inceleme düzeltmeleri bu dalda B commit'lerinin ÜSTÜNE yazıldı.
+  A düzeltmeleri B'ye dayanmaz; `3ab8dca` üstüne çakışmasız cherry-pick edildi
+  ve orada ayrıca test edildi (§12). Bu dalın geçmişi yeniden yazılmadı.
+  `git diff 382b65b c53b054` yalnız A / M (silme yok) ve yalnız B içeriğidir.
 
 ## 1. Taşınanlar (madde → commit)
 
@@ -23,6 +30,21 @@ sohbetinde vereceği onayla, yayın kanalı duyurusu ve sunucu kilidiyle yapıl�
 | 6a. Seçimler POS'a gider (Yayın B) | `b42337c` | 54416de |
 | 6b. Ödeme yöntemi POS'a gider (Yayın B) | `5c58ddb` | 354fa26 |
 | 6c. Söylenen kurye ücreti siparişe yazılır ve POS'a gider (Yayın B) | `adc9dd6` | 0aa15dd (yalnız 3 `recordToldDeliveryFee` çağrısı + yardımcı) |
+
+## 1b. Bağımsız inceleme düzeltmeleri (29.11)
+
+| Bulgu | Yayın | Bu dalda | A dalında (`-a`) |
+|---|---|---|---|
+| 1 KRİTİK — online ödenmiş sipariş POS'a `ONLINE` gidiyordu (OtOrder: ödenmemiş + PENDING). Artık `paymentMethod` hiç gönderilmez; notun SONUNA «ONLINE ÖDENDİ (<tutar> TL) — ürün bedelini TAHSİL ETMEYİN». CASH / CREDIT_CARD aynen | B | `fc0bf62` | — |
+| 2 YÜKSEK — POS'a nakit / kapıda kart gitmiş sipariş sonradan online ödenirse personele tek «Sipariş #N ONLINE ÖDENDİ — POS'ta tahsil etmeyin» | B | `168b2bd` | — |
+| 3 ORTA — kalıcı 4xx (408 / 409 / 429 hariç) yeniden denenmez: hemen failed + «elle girin» | A | `a626638` | `21edecb` |
+| 4 ORTA — ilk gönderim kalıcı: `setPendingConfirmation` durumla aynı yazımda `posPushNextAt` = şimdi + 2 dk kiralama | A | `94f24cf` | `f33eea0` |
+| 5 ORTA — `listPosFailures` en yeni 20 (desc) | A | `c23189e` | `7965b7c` |
+| 6 ORTA — worker POS turu ayrı döngü + kendi «çalışıyor» bayrağı (`singleFlight`); her sipariş kendi `new Date()` | A | `cacc50c` | `8a2c86e` |
+| 7a ORTA — nakit / kapıda kart «Siparişiniz alındı»da ücret varsa «Teslimat ücreti» + «Genel toplam» (`order.deliveryFee` B'de gelir) | B | `c53b054` | — |
+| 7b ORTA — online ödenmiş teslimatta not «… (X TL, kurye ücreti dahil değil) …»; `deliveryFee` POS'a gitmeye devam | B | `0e8d55e` | — |
+| 8 DÜŞÜK — yazılı adreste ücret kuralı yoksa `order.deliveryFee` = null (konumdan kalan ücret POS'a gitmez) | B | `876629a` | — |
+| 9 DÜŞÜK — panel POS bandında «Elle girdim» → `posPushAcknowledgedAt`, `POST /orders/:id/pos-ack` (OWNER / ADMIN / AGENT, kiracı süzgeçli), göç 5 | A | `ced1148` | `382b65b` |
 
 ## 2. Taşınmayanlar
 
@@ -42,25 +64,29 @@ sohbetinde vereceği onayla, yayın kanalı duyurusu ve sunucu kilidiyle yapıl�
 2. `20261128010000_menu_option_external_id` — Yayın B
 3. `20261128020000_pos_push_retry` — Yayın A
 4. `20261129000000_order_delivery_fee` — Yayın B
+5. `20261129010000_pos_push_ack` — Yayın A (inceleme bulgusu 9:
+   `orders."posPushAcknowledgedAt" TIMESTAMP(3)`, null olabilir)
 
 Hepsi `ADD COLUMN` (null olabilir ya da varsayılanlı) ve `CREATE INDEX`; veri
-değiştirmez, silmez. Göç dosyaları geliştirme dalındakilerle aynıdır.
-`schema.prisma` dal ucunda (adc9dd6) geliştirme dalı ucundaki (0aa15dd) şemayla
-bayt bayt aynıdır.
+değiştirmez, silmez. 1–4 numaralı göç dosyaları geliştirme dalındakilerle
+aynıdır; 5 numara bu dalda yazıldı (geliştirme dalında YOK). `schema.prisma`
+dal ucunda geliştirme dalı ucundaki (0aa15dd) şemadan yalnız
+`posPushAcknowledgedAt` satırıyla ayrılır.
 
-**Sıra notu:** Yayın A ile Yayın B ayrı yapılırsa 2 numaralı göç, 3 numaradan
-SONRA uygulanmış olur (adı daha eski). `prisma migrate deploy` uygulanmamış
+**Sıra notu:** Yayın A ile Yayın B ayrı yapılırsa 2 ve 4 numaralı göçler, 3 ve 5
+numaradan SONRA uygulanmış olur (adları daha eski). `prisma migrate deploy` uygulanmamış
 göçleri ada göre sırayla uygular; yine de Yayın B'den önce ve sonra
 `npx prisma migrate status` çıktısı okunur. Status bir «sıra / drift» uyarısı
 verirse DUR: göçler bağımsızdır (farklı tablolar / sütunlar), sahibin onayıyla
-karar verilir. Bunu önlemenin diğer yolu: dört göçün dördü de Yayın A'da
+karar verilir. Bunu önlemenin diğer yolu: beş göçün beşi de Yayın A'da
 uygulanır (fazladan iki sütun boş kalır, Yayın A kodu onları okumaz) — karar
 sahibin.
 
 ## 4. Yayın öncesi zorunlu adımlar
 
 1. Ajan merkezinde yayın kanalına duyuru: ne (Yayın A ya da B), hedef
-   (91.241.50.211 /opt/whatres), dal ve sha (`3ab8dca` ya da `adc9dd6`), geri
+   (91.241.50.211 /opt/whatres), dal ve sha (`yayin-otorder-bot-1129-a` @
+   `382b65b` ya da `yayin-otorder-bot-1129` @ `c53b054`), geri
    dönüş etiketi (aşağıda).
 2. Sahibin onayı, işi yapan oturumun KENDİ sohbetinde.
 3. Sunucuda `mkdir /root/yayin.kilit` — dizin varsa DUR.
@@ -103,7 +129,7 @@ Hepsi tutmadan yedek de alınmaz, yayın da yapılmaz:
 6. Son sipariş zamanı: `select max("createdAt") from orders;` → paneldeki son
    siparişle aynı.
 7. Göç durumu: `select migration_name, finished_at from _prisma_migrations order by finished_at desc limit 3;`
-   → son göç `20260710000000_ai_training_sample` (tabanın son göçü); yeni dört
+   → son göç `20260710000000_ai_training_sample` (tabanın son göçü); yeni beş
    göçten hiçbiri uygulanmamış.
 
 ## 7. DB yedeği + geri dönüş
@@ -134,14 +160,15 @@ Geri dönüş (yayın bozuk çıkarsa):
 
 Dağıtım git pull ile DEĞİL, paket + sunucuda derleme ile yapılır.
 
-Yerelde paket (Yayın A için `TABAN=7a1b436 UC=3ab8dca`, Yayın B için
-`TABAN=3ab8dca UC=adc9dd6`):
+Yerelde paket (Yayın A için `TABAN=7a1b436 UC=382b65b` — `yayin-otorder-bot-1129-a`
+dalının ucu; Yayın B için `TABAN=382b65b UC=c53b054`). Bu belge pakete girmez
+(`':!YAYIN-PLANI.md'`):
 
 ```bash
 cd <yayin-otorder-bot-1129 çalışma ağacı>
-TABAN=7a1b436; UC=3ab8dca
-git diff --name-status $TABAN $UC          # yalnız A / M olmalı (silme yok; paket / kilit dosyası değişmedi)
-git diff --name-only --diff-filter=AM $TABAN $UC > /tmp/yayin-dosyalar.txt
+TABAN=7a1b436; UC=382b65b
+git diff --name-status $TABAN $UC -- . ':!YAYIN-PLANI.md'   # yalnız A / M olmalı (silme yok; paket / kilit dosyası değişmedi)
+git diff --name-only --diff-filter=AM $TABAN $UC -- . ':!YAYIN-PLANI.md' > /tmp/yayin-dosyalar.txt
 git archive --format=tar.gz -o /tmp/yayin-$UC.tgz $UC $(cat /tmp/yayin-dosyalar.txt)
 tar tzf /tmp/yayin-$UC.tgz | wc -l          # dosya sayısı listeyle aynı
 shasum -a 256 /tmp/yayin-$UC.tgz
@@ -248,10 +275,14 @@ devir belgesi.
 `b42337c`, `5c58ddb`, `adc9dd6` **yalnız POS (OtOrder) sunucusunun Yayın 1'i
 canlıya çıktıktan sonra** yayınlanır (seçenek kimliği / adedi / fiyatı,
 `paymentMethod`, `deliveryFee`, `quotedTotal` alanlarını POS'un tanıması).
-Aynı adımlar (4 → 9), paket `TABAN=3ab8dca UC=adc9dd6`, göçler 2 ve 4. Ek
+Aynı adımlar (4 → 9), paket `TABAN=382b65b UC=c53b054`, göçler 2 ve 4. Ek
 duman: seçimli ürünlü test siparişinin POS'a giden yükünde `modifiers` dolu,
-nakitte `paymentMethod: CASH`, paket serviste `deliveryFee` söylenen ücretle
-aynı (gel-al'da yok). Menü eşitlemesi (`externalOptionId` doldurur) Yayın B'den
+nakitte `paymentMethod: CASH`, kapıda kartta `CREDIT_CARD`, paket serviste
+`deliveryFee` söylenen ücretle aynı (gel-al'da yok); nakit «Siparişiniz
+alındı»da ücret varsa «Teslimat ücreti» + «Genel toplam». Online ödenmiş test
+siparişinde (yalnız test iyzico'su varsa) yükte `paymentMethod` YOK ve not
+«ONLINE ÖDENDİ (… TL[, kurye ücreti dahil değil]) — ürün bedelini TAHSİL
+ETMEYİN» ile BİTER; değer `ONLINE` hiçbir yükte görünmez. Menü eşitlemesi (`externalOptionId` doldurur) Yayın B'den
 sonra bir kez çalıştırılmalı; çalışana dek seçenekler adla gider (geri uyumlu).
 
 ## 11. Tabandan davranış farkları (müşteri ve personel ne farklı görecek)
@@ -298,14 +329,30 @@ Personel / panel:
 - Online ödeme bağlantısı hatasında bildirim telefonlarına tek uyarı.
 - Personel bildirimindeki yazılı adres uyarısı «DİKKAT: Konum paylaşılmadı…».
 - (Yayın B) POS'ta siparişin seçenekleri, ödeme yöntemi ve kurye ücreti görünür.
+- (29.11 inceleme, A) POS siparişi kalıcı bir 4xx ile reddederse yeniden
+  deneme yok: hemen «SİPARİŞİ ELLE GİRİN #N» («POS siparişi kabul etmedi»).
+  İlk gönderim sırasında API yeniden başlarsa sipariş ~2 dk sonra worker'dan
+  gider («yarım kalan ilk gönderim tamamlandı» notu). Gönderilirken rozet yok
+  (eskiden yalnız hata sonrası vardı, değişmedi). Panel bandı en yeni 20
+  siparişi gösterir; her siparişin yanında «Elle girdim» — basınca bant, ses ve
+  Siparişler'deki «elle girin» rozeti kalkar, konuşmaya `[pos]` notu.
+- (29.11 inceleme, B) Online ödenmiş siparişin POS notunun sonunda «ONLINE
+  ÖDENDİ (… TL) — ürün bedelini TAHSİL ETMEYİN» (teslimatta ücret varsa «kurye
+  ücreti dahil değil»). POS'a nakit / kapıda kart gitmiş sipariş sonradan online
+  ödenirse bildirim telefonlarına tek «Sipariş #N ONLINE ÖDENDİ — POS'ta tahsil
+  etmeyin».
 
 ## 12. Yerel doğrulama (bu dal)
 
-- `node scripts/test-api.mjs`: taban 196 → dal ucu 256, hepsi yeşil
-- `node scripts/test-web.mjs`: 6 / 6
+- `node scripts/test-api.mjs`: taban 196 → `3ab8dca` 246 → A dalı ucu
+  (`382b65b`) 264; bu dal: `adc9dd6` 256 → ucu (`c53b054`) 283; hepsi yeşil
+- `node scripts/test-web.mjs`: 6 / 6 (iki dalda)
 - `npx tsc --noEmit -p apps/api/tsconfig.json`, `-p apps/web/tsconfig.app.json`,
-  `-p apps/worker/tsconfig.json`: temiz
-- `nx run api:build:production`, `web:build:production`, `worker:build`: başarılı
+  `-p apps/worker/tsconfig.json`: temiz (iki dalda; her dalda `prisma generate`
+  sonrası); `ngc -p apps/web/tsconfig.app.json --noEmit`: hata yok (iki dalda)
+- İnceleme düzeltmelerinde mutasyon: her düzeltme geri alınınca kendi testi
+  kırmızı, geri konunca yeşil (1, 2, 3, 4, 5, 6, 7a, 7b, 8, 9)
+- `nx run api:build:production`, `web:build:production`, `worker:build` (`--skip-nx-cache`): başarılı — bu dalın ucunda (`c53b054`); A dalında yalnız tsc + ngc
 - `git diff 7a1b436 -- apps/api/src/services/nlu/`: yalnız
   `flow-text-signals.ts`'e 62 satır EKLEME (isHumanRequest,
   isHumanRequestWithdrawn, yardımcı düzenli ifadeler); silinen satır 0; başka
