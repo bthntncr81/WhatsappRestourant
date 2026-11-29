@@ -455,20 +455,33 @@ interface Catalog {
   items: Map<string, { name: string; category: string; synonyms: string[]; description: string | null; isPack: boolean }>;
 }
 
+// abbreviations in a name's brackets: "Tropicana (M. Suyu)" is a "meyve suyu"
+const BRACKET_ABBR: Record<string, string> = { m: 'meyve' };
+
+/** The bracketed part of a name as a synonym, abbreviations written out ("(M. Suyu)" → "meyve suyu"). */
+function bracketSynonyms(name: string): string[] {
+  const out: string[] = [];
+  for (const m of name.matchAll(/\(([^)]*)\)/g)) {
+    const ws = foldTr(m[1]).split(/[^\p{L}\p{N}]+/u).filter(Boolean).map((w) => BRACKET_ABBR[w] ?? w);
+    if (ws.length >= 2 && ws.every((w) => w.length >= 2)) out.push(ws.join(' '));
+  }
+  return out;
+}
+
 function catalogOf(input: GroundingInput): Catalog {
   const items: Catalog['items'] = new Map();
   for (const m of input.menu) {
     items.set(m.menuItemId, {
       name: m.name,
       category: m.category || '',
-      synonyms: m.synonyms ?? [],
+      synonyms: [...(m.synonyms ?? []), ...bracketSynonyms(m.name)],
       description: m.description ?? null,
       isPack: isMultiPackName(m.name),
     });
   }
   for (const c of input.cart) {
     const have = items.get(c.menuItemId);
-    if (!have) items.set(c.menuItemId, { name: c.name, category: c.category || '', synonyms: [], description: null, isPack: isMultiPackName(c.name) });
+    if (!have) items.set(c.menuItemId, { name: c.name, category: c.category || '', synonyms: bracketSynonyms(c.name), description: null, isPack: isMultiPackName(c.name) });
     else if (!have.category && c.category) have.category = c.category;
   }
   return { items };

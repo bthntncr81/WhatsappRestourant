@@ -516,3 +516,30 @@ test('R3d: "4 peynirli" is Dört Peynirli and its 4 is no quantity; "4 peynirli 
   r = run('3 karışık 2 dört peynirli 4 ayran', { ops: 'add 3 Karışık;add 2 Dört Peynirli;add 4 Ayran' });
   assert.equal(r.after, sorted('3 Karışık;2 Dört Peynirli;4 Ayran'));
 });
+
+// ================================================================ R1: a bracketed name part is a synonym
+
+test('R1: "2 tane meyve suyu" names Tropicana (M. Suyu) with its 2; "su" stays Su (TR-331)', () => {
+  let r = run('bi de soğuk bi şeyler 2 tane meyve suyu gibi', {
+    cart: '2 Acılı',
+    ops: 'keep 2 Acılı;add 2 Tropicana (M. Suyu)',
+    last: 'Acılı pizza sepetinizde 2 adet olarak duruyor, birim fiyatı 550 TL ve toplam 1100 TL. Sepetinizdeki notta sucuklu, jalapenolu ve acı olduğu belirtilmiş.',
+  });
+  assert.equal(r.after, sorted('2 Acılı;2 Tropicana (M. Suyu)'));
+  assert.equal(r.ask, null);
+  // the cart line alone (no menu row for it) gets the synonym too
+  const cart = [
+    { menuItemId: 'x-tro', name: 'Tropicana (M. Suyu)', qty: 1, category: 'İçecek' },
+    { menuItemId: 'x-ayr', name: 'Ayran', qty: 1, category: 'İçecek' },
+  ];
+  const v = verifyCartChange({ cart, ops: [{ menuItemId: 'x-tro', qty: 2, action: 'set', optionSelections: [], extras: [], notes: null, itemConfidence: 0.9 }], message: 'meyve suyunu 2 yapın', lastBotText: null, menu: [] });
+  assert.deepEqual(v.apply.map((o) => [o.action, o.qty]), [['set', 2]]);
+  // only the whole bracket: "suyu" (the Su's accusative) is no juice
+  r = run('suyu da ekleyin', { ops: 'add 1 Tropicana (M. Suyu)' });
+  assert.equal(r.after, '');
+  // "su" is the Su, not the juice
+  r = run('1 su', { ops: 'add 1 Su' });
+  assert.equal(r.after, '1 Su');
+  r = run('1 su', { ops: 'add 1 Tropicana (M. Suyu)' });
+  assert.equal(r.after, '');
+});
