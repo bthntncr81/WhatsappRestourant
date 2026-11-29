@@ -678,3 +678,14 @@ test('review 29.11 third ORTA-1: «patron» alone is a menu name — only «patr
   for (const t of ['patronla görüşmek istiyorum', 'patronla konuşmak istiyorum', 'patronunuzu verin', 'patronunuzla konuşmak istiyorum', 'patrona bağlayın'])
     assert.ok(isHumanRequest(t), `request: ${t}`);
 });
+
+test('review 29.11 third DÜŞÜK-7: «görüşürüz», «görüşmek üzere» are a goodbye, not a request; a request beside them still counts', async () => {
+  const { isHumanRequest, isExplicitHumanRequest } = await import('../nlu/flow-text-signals');
+  for (const t of ['personeliniz çok ilgiliydi teşekkürler görüşürüz', 'personel çok iyiydi, görüşmek üzere', 'Gerçek kişiyiz, görüşürüz',
+    'yetkili arkadaşa teşekkürler görüşürüz', 'insanlar çok iyi görüşürüz', 'teşekkürler görüşmek üzere personelinize selamlar']) {
+    assert.ok(!isHumanRequest(t), `not a request: ${t}`);
+    assert.ok(!isExplicitHumanRequest(t), `not explicit: ${t}`);
+  }
+  for (const t of ['görüşürüz, ama önce yetkiliyle görüşmek istiyorum', 'personelinizle görüşmek istiyorum, görüşmek üzere'])
+    assert.ok(isHumanRequest(t), `request: ${t}`);
+});

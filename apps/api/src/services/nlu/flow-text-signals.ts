@@ -1337,7 +1337,12 @@ export function humanRequestRemainder(raw: string): string {
   return words.some((w) => !REMAINDER_FILLER.has(w) && (w.length >= 2 || /\d/.test(w))) ? rest : '';
 }
 
+// "görüşürüz", "görüşmek üzere", "konuşuruz": a goodbye, not a talk verb
+// ("personeliniz çok ilgiliydi teşekkürler görüşürüz" — review 29.11 third, DÜŞÜK-7).
+const FAREWELL = /\b(gorusuruz|gorusuruzz+|gorusmek (uzere|dilegiyle)|gorusmek uzre|gorusmeye devam|konusuruz)\b/g;
+
 function humanRequestIn(t: string): boolean {
+  t = t.replace(FAREWELL, ' ');
   // "yetkiliye gerek yok", "no need for a manager": a withdrawal, never a request
   if (/\b(gerek (yok|kalmadi)|istemiyorum|istemem|lazim degil|no need|not needed|dont need|don t need)\b/.test(t)) return false;
   if (HUMAN_REQUEST_EN.test(t)) return true;
