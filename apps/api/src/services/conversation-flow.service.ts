@@ -2623,7 +2623,7 @@ export class ConversationFlowService {
       ctx,
       `*Siparişiniz alındı!*\n\n` +
       `Sipariş No: #${pendingOrder.orderNumber || 0}\n` +
-      `Sipariş tutarı: ${Number(pendingOrder.totalPrice).toFixed(2)} TL\n` +
+      this.orderAmountLines(Number(pendingOrder.totalPrice), order) +
       `Ödeme: ${locationText}\n` +
       `Restoran onayınız bekleniyor...`,
     );
@@ -2656,7 +2656,7 @@ export class ConversationFlowService {
       ctx,
       `*Siparişiniz alındı!*\n\n` +
       `Sipariş No: #${pendingOrder.orderNumber || 0}\n` +
-      `Sipariş tutarı: ${Number(pendingOrder.totalPrice).toFixed(2)} TL\n` +
+      this.orderAmountLines(Number(pendingOrder.totalPrice), order) +
       `Ödeme: ${locationText}\n` +
       `Restoran onayınız bekleniyor...`,
     );
@@ -2697,6 +2697,21 @@ export class ConversationFlowService {
     }
 
     return this.offerPaymentWithoutOnline(ctx, orderId);
+  }
+
+  /**
+   * «Sipariş tutarı» of the "Siparişiniz alındı" message; with a told courier
+   * fee on a delivery (review 29.11) also «Teslimat ücreti» and «Genel toplam»
+   * — the customer hears what the courier will collect. Pickup or no fee: the
+   * amount line only (unchanged).
+   */
+  private orderAmountLines(total: number, order: { deliveryType?: string | null; deliveryFee?: unknown } | null): string {
+    const fee = order && order.deliveryType !== 'PICKUP' && order.deliveryFee != null ? Number(order.deliveryFee) : 0;
+    let lines = `Sipariş tutarı: ${total.toFixed(2)} TL\n`;
+    if (Number.isFinite(fee) && fee > 0) {
+      lines += `Teslimat ücreti: ${fee.toFixed(2)} TL\n` + `Genel toplam: ${(total + fee).toFixed(2)} TL\n`;
+    }
+    return lines;
   }
 
   /**
