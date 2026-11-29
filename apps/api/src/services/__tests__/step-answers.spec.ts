@@ -608,3 +608,17 @@ test('LOCATION_REQUEST: a voice note is transcribed — "menü" gets the menu an
   await sendVoice('iptal');
   assert.ok(cancelled(f), bodies(f));
 });
+
+test('PAYMENT_PENDING: "nakit değil kartla" is no cash; "kapıda kartla öderim" is the card at the door (review 29.11)', async () => {
+  await each(['nakit değil kartla'], { phase: 'PAYMENT_PENDING' }, (f, t) => {
+    assert.equal(f.cashPayments.length, 0, `${t}: ${bodies(f)}`);
+    assert.equal(f.cardPayments.length, 1, `${t}: online card retried: ${bodies(f)}`);
+  });
+  await each(['kapıda kartla öderim', 'kapıda kart'], { phase: 'PAYMENT_PENDING' }, (f, t) => {
+    assert.equal(f.cardPayments.length, 0, `${t}: ${bodies(f)}`);
+    assert.ok(said(f, /Ödeme: Kapıda kredi kartı/), `${t}: card at the door: ${bodies(f)}`);
+  });
+  await each(['nakit'], { phase: 'PAYMENT_PENDING' }, (f, t) => {
+    assert.ok(said(f, /Ödeme: Kapıda nakit/), `${t}: ${bodies(f)}`);
+  });
+});

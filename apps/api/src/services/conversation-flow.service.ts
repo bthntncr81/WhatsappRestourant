@@ -2580,6 +2580,18 @@ export class ConversationFlowService {
       return this.handleCardDoorPayment(ctx);
     }
 
+    // The answer to "Kartla kapıda mı, online mı?" (review 29.11): a bare place
+    // word ("kapıda", "kapıda olsun", "at the door") is the CARD at the door —
+    // it used to hit the cash keyword "kapıda" and submit a CASH order.
+    if (
+      !buttonId &&
+      this.flowMetaValue(ctx, 'cardWhereAsked') === ctx.conversation.activeOrderId &&
+      this.matchesKeyword(choiceText, ['kapida', 'kasada', 'door', 'counter', 'kapiya']) &&
+      !this.matchesKeyword(choiceText, ['nakit', 'cash'])
+    ) {
+      return this.handleCardDoorPayment(ctx);
+    }
+
     if (buttonId === 'pay_cash' || this.matchesKeyword(choiceText, CASH_KEYWORDS)) {
       return this.handleCashPayment(ctx);
     }
@@ -2661,13 +2673,21 @@ export class ConversationFlowService {
     const answered = await this.tryAnswerPaymentQuestion(ctx, message.text || '', 'PAYMENT_PENDING');
     if (answered) return answered;
 
+    // Same reading as the payment step (review 29.11): only what follows the
+    // last "no" chooses ("nakit değil kartla" is no cash), and card + a place
+    // word is the card at the door ("kapıda kartla öderim" was CASH here).
+    const choice = paymentChoiceText(message.text || '');
+    if (this.matchesKeyword(choice, CARD_KEYWORDS) && this.matchesKeyword(choice, ['kapida', 'kasada', 'door', 'on delivery', 'on arrival'])) {
+      return this.handleCardDoorPayment(ctx);
+    }
+
     // Switch to cash
-    if (this.matchesKeyword(text, CASH_KEYWORDS)) {
+    if (this.matchesKeyword(choice, CASH_KEYWORDS)) {
       return this.handleCashPayment(ctx);
     }
 
     // Retry card payment
-    if (this.matchesKeyword(text, CARD_KEYWORDS)) {
+    if (this.matchesKeyword(choice, CARD_KEYWORDS)) {
       return this.handleCardPayment(ctx);
     }
 

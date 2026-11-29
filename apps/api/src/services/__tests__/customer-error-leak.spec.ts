@@ -456,3 +456,18 @@ test('static scan: no customer send call in apps/api/src/services carries an err
   assert.deepEqual(leaks, [], `error text in a customer message:\n${leaks.join('\n')}`);
   for (const a of ALLOWED) assert.ok(findings.some((h) => matches(h, a)), `stale allow-list entry: ${a.file} ${a.fragment}`);
 });
+
+test('answer "kapıda" to the door / online question is the CARD at the door, never cash (review 29.11)', async () => {
+  for (const reply of ['kapıda', 'kapıda olsun', 'kapıda öderim', 'at the door']) {
+    const s = setupFlow({ iyzico: true });
+    await send('kart');
+    await send(reply);
+    assert.equal(s.submitted.length, 1, `${reply}: ${bodies(s.sent)}`);
+    assert.equal(s.submitted[0][2].paymentMethod, 'CREDIT_CARD', reply);
+    assert.ok(s.sent.some((m) => /Kapıda kredi kartı/.test(m.body)), `${reply}: ${bodies(s.sent)}`);
+  }
+  // without the question, "kapıda" stays cash at the door (old meaning)
+  const c = setupFlow({ iyzico: true });
+  await send('kapıda');
+  assert.equal(c.submitted[0]?.[2]?.paymentMethod, 'CASH', bodies(c.sent));
+});
