@@ -80,6 +80,7 @@ import {
   HUMAN_CLOSED_REPLY,
   HUMAN_FORWARDED_REPLY,
   HUMAN_FORWARDED_SHORT,
+  HUMAN_BUSY_NOTICE,
 } from './human-handoff.service';
 import {
   WhatsAppWebhookPayload,
@@ -364,7 +365,7 @@ export class ConversationFlowService {
       const normalizedText = normalizeTr(ctx.message.text || '');
       if (currentPhase !== 'IDLE' && RESET_KEYWORDS.some(k => normalizedText.includes(k))) {
         logger.info({ tenantId, conversationId, phase: currentPhase }, 'User requested conversation reset');
-        await this.cancelActiveOrder(ctx); // also clears an open option step
+        await this.cancelActiveOrder(ctx, { closeHumanRequest: true }); // also clears an open option step
         // Always force phase to IDLE (cancelActiveOrder may skip if no active order)
         await inboxService.updateConversationPhase(tenantId, conversationId, 'IDLE', null);
         await this.sendText(ctx, 'Konuşma sıfırlandı. Yeni sipariş vermek için menüden seçim yapabilirsiniz.\n\n*Menü* görmek için "menü" yazın.');
@@ -411,10 +412,14 @@ export class ConversationFlowService {
       // taking the order — the bot is not silenced, staff are told).
       // "boşver, gerek kalmadı" / "never mind" while a person request is open:
       // closed, no busy notice later (the message itself goes on as usual).
+      // A bare "gerek yok" / "boşver" closes it only as the answer to the
+      // request reply itself; to another question (an upsell) it is that
+      // question's answer (review 29.11 A9).
       if (
         message.kind === 'TEXT' && message.text && (conversation as any).humanRequestedAt &&
         !(conversation as any).humanRepliedAt && !(conversation as any).humanClosedAt &&
-        isHumanRequestWithdrawn(message.text)
+        (isHumanRequestWithdrawn(message.text, { bare: false }) ||
+          (isHumanRequestWithdrawn(message.text) && (await this.lastBotWasHumanReply(ctx))))
       ) {
         await humanHandoffService.close(tenantId, conversationId).catch(() => undefined);
       }
@@ -5496,10 +5501,14 @@ export class ConversationFlowService {
     return { handled: false, phase: 'IDLE' };
   }
 
-  private async cancelActiveOrder(ctx: FlowContext): Promise<void> {
+  private async cancelActiveOrder(ctx: FlowContext, opts: { closeHumanRequest?: boolean } = {}): Promise<void> {
     await this.clearOrderSubState(ctx);
-    // An open "person please" request goes with the order (no busy notice later)
-    await humanHandoffService.close(ctx.tenantId, ctx.conversationId).catch(() => undefined);
+    // "iptal" cancels the order, NOT an open "person please" request (review
+    // 29.11 A9: the customer may still want to talk to someone). Only the
+    // explicit conversation reset ("sıfırla") closes it.
+    if (opts.closeHumanRequest) {
+      await humanHandoffService.close(ctx.tenantId, ctx.conversationId).catch(() => undefined);
+    }
     const orderId = ctx.conversation.activeOrderId;
     if (!orderId) return;
 
@@ -5572,6 +5581,26 @@ export class ConversationFlowService {
    * The bot stays on — the order can go on (owner decision 28.11). At most
    * one staff notice per 30 minutes per conversation.
    */
+  /** The bot's last text before this message was the answer to a person request ("ilettim" / closed / busy). */
+  private async lastBotWasHumanReply(ctx: FlowContext): Promise<boolean> {
+    const inAt = ctx.message.createdAt ? new Date(ctx.message.createdAt) : null;
+    const last = await prisma.message
+      .findFirst({
+        where: {
+          conversationId: ctx.conversationId,
+          tenantId: ctx.tenantId,
+          direction: 'OUT',
+          kind: 'TEXT',
+          ...(inAt && !Number.isNaN(inAt.getTime()) ? { createdAt: { lt: inAt } } : {}),
+        },
+        orderBy: { createdAt: 'desc' },
+        select: { text: true },
+      })
+      .catch(() => null);
+    const text = last?.text ?? '';
+    return text.startsWith(HUMAN_FORWARDED_SHORT) || text === HUMAN_BUSY_NOTICE;
+  }
+
   private async handleHumanRequest(ctx: FlowContext, raw: string, opts: { continues?: boolean } = {}): Promise<void> {
     const { tenantId, conversationId, conversation } = ctx;
     const since = new Date(Date.now() - 30 * 60 * 1000);
