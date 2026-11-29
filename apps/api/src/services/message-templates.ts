@@ -411,6 +411,14 @@ export const TEMPLATES = {
     ],
   },
 
+  // The online card link could not be created (iyzico not set up for the
+  // tenant, or an iyzico error). The reason goes to the log and to the staff;
+  // the customer only learns that online payment is off and what is left.
+  onlinePaymentUnavailable:
+    'Online ödeme şu an kullanılamıyor. Kapıda nakit ya da kart ile ödeyebilirsiniz.',
+  onlinePaymentUnavailablePickup:
+    'Online ödeme şu an kullanılamıyor. Kasada nakit ya da kart ile ödeyebilirsiniz.',
+
   paymentLinkSent(url: string): string {
     return (
       `Kredi kartı ile ödeme için aşağıdaki linke tıklayınız:\n\n` +

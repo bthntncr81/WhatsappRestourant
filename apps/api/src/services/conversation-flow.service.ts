@@ -2141,6 +2141,18 @@ export class ConversationFlowService {
       return this.handleCashPayment(ctx);
     }
 
+    // Online payment already failed for this order and the customer was told
+    // "pay cash or card at the door / counter": a typed "kart" is that card,
+    // not another online attempt (an explicit "online" still retries).
+    if (
+      !buttonId &&
+      this.matchesKeyword(choiceText, CARD_KEYWORDS) &&
+      !/\b(online|link|internet)/.test(choiceText) &&
+      this.onlinePaymentMarkedUnavailable(ctx, ctx.conversation.activeOrderId)
+    ) {
+      return this.handleCardDoorPayment(ctx);
+    }
+
     if (buttonId === 'pay_card_online' || buttonId === 'pay_card' || this.matchesKeyword(choiceText, CARD_KEYWORDS)) {
       return this.handleCardPayment(ctx);
     }
@@ -2599,17 +2611,63 @@ export class ConversationFlowService {
       );
 
       if (payment.checkoutFormUrl) {
+        if (this.onlinePaymentMarkedUnavailable(ctx, orderId)) {
+          await this.writeFlowMeta(conversationId, { onlinePaymentUnavailable: undefined }).catch(() => undefined);
+        }
         await this.sendText(ctx, TEMPLATES.paymentLinkSent(payment.checkoutFormUrl));
         return 'PAYMENT_PENDING';
       }
+      logger.error({ tenantId, orderId }, 'Payment link missing from the iyzico checkout response');
     } catch (error) {
+      // The reason (e.g. "iyzico is not configured for this tenant, enter the
+      // keys in Settings") is for the log and the staff, never the customer.
       const errMsg = error instanceof Error ? error.message : String(error);
       logger.error({ error: errMsg, tenantId, orderId }, 'Failed to create payment link');
-      await this.sendText(ctx, `Ödeme linki oluşturulamadı: ${errMsg}\nNakit ödemek için "nakit" yazın.`);
-      return 'PAYMENT_METHOD_SELECTION';
     }
 
-    await this.sendText(ctx, 'Ödeme linki oluşturulamadı. Nakit ödemek için "nakit" yazın.');
+    return this.offerPaymentWithoutOnline(ctx, orderId);
+  }
+
+  /** This order's online card link already failed in this conversation (flowMetadata, turn-start snapshot). */
+  private onlinePaymentMarkedUnavailable(ctx: FlowContext, orderId: string | null | undefined): boolean {
+    if (!orderId) return false;
+    try {
+      const meta = JSON.parse(ctx.conversation.flowMetadata || '{}');
+      return !!meta && meta.onlinePaymentUnavailable === orderId;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * The online card link could not be created (iyzico not set up, or an iyzico
+   * error). The customer gets a plain "online payment is off" and the payment
+   * choice again without the online button; the staff get one short notice per
+   * order (no customer name / phone). The order stays at the payment step.
+   */
+  private async offerPaymentWithoutOnline(ctx: FlowContext, orderId: string): Promise<ConversationPhase> {
+    const { tenantId, conversationId } = ctx;
+    const order = await this.getActiveOrder(ctx);
+    const isPickup = order?.deliveryType === 'PICKUP';
+
+    if (!this.onlinePaymentMarkedUnavailable(ctx, orderId)) {
+      await this.writeFlowMeta(conversationId, { onlinePaymentUnavailable: orderId }).catch((error) =>
+        logger.warn({ error, tenantId, conversationId }, 'Could not record the online payment failure'),
+      );
+      const label = order?.orderNumber ? `#${order.orderNumber}` : `#${orderId.slice(-8)} (taslak)`;
+      try {
+        await orderService.notifyStaff(
+          tenantId,
+          `Online ödeme bağlantısı oluşturulamadı (iyzico ayarı eksik ya da hata) — sipariş ${label}`,
+          `Online ödeme hatası ${label}`,
+        );
+      } catch (error) {
+        logger.warn({ error, tenantId, orderId }, 'Online payment failure staff notice failed');
+      }
+    }
+
+    await this.sendText(ctx, isPickup ? TEMPLATES.onlinePaymentUnavailablePickup : TEMPLATES.onlinePaymentUnavailable);
+    await this.sendPaymentButtons(ctx, { online: false });
     return 'PAYMENT_METHOD_SELECTION';
   }
 
@@ -3857,10 +3915,16 @@ export class ConversationFlowService {
     );
   }
 
-  private async sendPaymentButtons(ctx: FlowContext): Promise<void> {
+  /**
+   * The payment choice. The online card button is left out once this order's
+   * online link failed (offerPaymentWithoutOnline), or when `online: false`.
+   */
+  private async sendPaymentButtons(ctx: FlowContext, opts: { online?: boolean } = {}): Promise<void> {
     // Check if this is a pickup order to adjust button labels
     const order = await this.getActiveOrder(ctx);
     const isPickup = order?.deliveryType === 'PICKUP';
+    const online = opts.online ?? !this.onlinePaymentMarkedUnavailable(ctx, ctx.conversation.activeOrderId);
+    const keep = (b: { id: string }) => online || b.id !== 'pay_card_online';
 
     if (isPickup) {
       // Pickup: kasada (at the counter)
@@ -3872,7 +3936,7 @@ export class ConversationFlowService {
           { id: 'pay_cash', title: 'Nakit (kasada)' },
           { id: 'pay_card_door', title: 'Kart (kasada)' },
           { id: 'pay_card_online', title: 'Online Kredi Kartı' },
-        ],
+        ].filter(keep),
       );
     } else {
       // Delivery: kapida (at the door)
@@ -3881,7 +3945,7 @@ export class ConversationFlowService {
         ctx.tenantId,
         ctx.conversationId,
         tmpl.body,
-        tmpl.buttons,
+        tmpl.buttons.filter(keep),
       );
     }
   }
