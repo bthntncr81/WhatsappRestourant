@@ -1150,8 +1150,25 @@ export function isHumanRequestWithdrawn(raw: string): boolean {
   return bare || (person && withdraw);
 }
 
-/** "kapıya gelince beni arayın", "call me when you arrive": a delivery note, not a request for a person. */
-const COURIER_CALL = /\b(gelince|gelmeden|geldiginde|kapiya|kapida|kurye|varinca|when you (arrive|get here|are here)|on arrival|before you (come|arrive)|at the door|outside)\b/;
+/**
+ * "kapıya gelince beni arayın", "zili çalmayın beni arayın", "site girişinde
+ * beni arayın", "kuryeniz beni arasın", "call me when you arrive": a delivery
+ * note, not a request for a person (review 29.11 A1: door / bell / courier /
+ * delivery / site / entrance context).
+ */
+const COURIER_CALL = /\b(gelince|gelirken|gelmeden|geldiginde|kapi\w*|kurye\w*|zil\w*|teslimat\w*|site\w*|giris\w*|apartman\w*|bina\w*|inerim|inecegim|yaklas\w*|varinca|aramadan|adres\w*|bebek|when you (arrive|get here|are here)|on arrival|before you (come|arrive)|at the door|outside|doorbell|courier|driver)\b/;
+/** "beni arayın", "arasın", "call me": counts as a request only outside a delivery context. */
+const CALL_ME = /\b(call me( back)?|beni ara\w*|arayin|arasin|arar misiniz)\b/g;
+
+function foldHumanText(raw: string): string {
+  return ` ${foldTr(raw).replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim()} `;
+}
+
+/** The call-me words of a delivery note are dropped; whatever else the message asks still counts. */
+function withoutCourierCall(t: string): string {
+  if (!COURIER_CALL.test(t)) return t;
+  return ` ${t.replace(CALL_ME, ' ').replace(/\s+/g, ' ').trim()} `;
+}
 
 /**
  * "yetkiliyle görüşmek istiyorum", "temsilci", "canlı destek", "real person",
@@ -1161,8 +1178,61 @@ const COURIER_CALL = /\b(gelince|gelmeden|geldiginde|kapiya|kapida|kurye|varinca
  * review 28.11.2026.
  */
 export function isHumanRequest(raw: string): boolean {
-  const t = ` ${foldTr(raw).replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim()} `;
-  if (COURIER_CALL.test(t) && /\b(call me|beni ara\w*|arayin|arasin)\b/.test(t)) return false;
+  return humanRequestIn(withoutCourierCall(foldHumanText(raw)));
+}
+
+/**
+ * At the address, location and payment steps only an EXPLICIT request counts
+ * (review 29.11 A1): "yetkiliyle / temsilciyle / müdürünüzle görüşmek
+ * istiyorum", "canlı destek", "insanla konuşmak istiyorum". A bare "beni
+ * arayın" there is a delivery / payment note ("nakit, beni arayın").
+ */
+export function isExplicitHumanRequest(raw: string): boolean {
+  const t = foldHumanText(raw);
+  return humanRequestIn(` ${t.replace(CALL_ME, ' ').replace(/\s+/g, ' ').trim()} `);
+}
+
+/** Folds one char to one char (Turkish letters to ASCII, lower case): indexes stay valid on the original. */
+function foldSameLength(raw: string): string {
+  const map: Record<string, string> = { 'ç': 'c', 'ğ': 'g', 'ı': 'i', 'ö': 'o', 'ş': 's', 'ü': 'u', 'â': 'a', 'î': 'i', 'û': 'u' };
+  return Array.from(raw)
+    .map((c) => {
+      const l = c === 'I' ? 'ı' : c === 'İ' ? 'i' : c.toLowerCase();
+      const one = l.length === 1 ? l : c;
+      return map[one] ?? one;
+    })
+    .join('');
+}
+
+/** Where a request starts inside a clause ("Gül sokak no 5 yetkiliyle görüşmek istiyorum" → at "yetkiliyle"). */
+const HUMAN_REQUEST_START = /\b(yetkili|temsilci|mudur|patron|canli destek|musteri hizmetleri|insan|bir insan|personel|biriyle|birisiyle|telefonla|operator|sorumlu|destek|gercek|bot degil|beni ara|human|real person|manager|someone|somebody|customer service|live support|talk to|speak to|connect me|call me)/;
+const REMAINDER_FILLER = new Set([...HUMAN_FILLER, 'de', 'da', 've', 'ki', 'ayrica', 'iyi', 'gunler', 'aksamlar', 'tamam', 'tesekkurler', 'sagolun', 'acaba', 'also', 'and', 'thanks', 'ok', 'okay']);
+
+/**
+ * The part of a message that is NOT the request for a person (review 29.11
+ * A1c): "Gül sokak no 5, yetkiliyle görüşmek istiyorum" → "Gül sokak no 5",
+ * "nakit ve yetkiliyle görüşmek istiyorum" → "nakit". The original spelling is
+ * kept. '' when nothing but the request (and filler) is left.
+ */
+export function humanRequestRemainder(raw: string): string {
+  // not on "." — addresses carry "Cad.", "No.", "Mah."
+  const clauses = raw.split(/[,;!?\n]+|\s+(?:ve|ayrıca|ayrica|and|also)\s+/i).map((c) => c.trim()).filter(Boolean);
+  const kept: string[] = [];
+  for (const c of clauses) {
+    if (!isHumanRequest(c) && !isExplicitHumanRequest(c)) {
+      kept.push(c);
+      continue;
+    }
+    const at = foldSameLength(c).search(HUMAN_REQUEST_START);
+    const before = at > 0 ? c.slice(0, at).trim() : '';
+    if (before) kept.push(before);
+  }
+  const rest = kept.join(', ');
+  const words = foldTr(rest).replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(Boolean);
+  return words.some((w) => !REMAINDER_FILLER.has(w) && (w.length >= 2 || /\d/.test(w))) ? rest : '';
+}
+
+function humanRequestIn(t: string): boolean {
   // "yetkiliye gerek yok", "no need for a manager": a withdrawal, never a request
   if (/\b(gerek (yok|kalmadi)|istemiyorum|istemem|lazim degil|no need|not needed|dont need|don t need)\b/.test(t)) return false;
   if (HUMAN_REQUEST_EN.test(t)) return true;
