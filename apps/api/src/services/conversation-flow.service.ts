@@ -5051,6 +5051,9 @@ export class ConversationFlowService {
         deliveryAddress: address,
         notes,
         ...(terms.store ? { storeId: terms.store.id } : {}),
+        // No fee rule for a written address: the customer was told no fee, so a
+        // fee left from an earlier pin must not reach the POS (review 29.11).
+        ...(terms.deliveryFee == null ? { deliveryFee: null } : {}),
       },
     });
     // Clear conversation geo data: a stale or out-of-area pin must not become
