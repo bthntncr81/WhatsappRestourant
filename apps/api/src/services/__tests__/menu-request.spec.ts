@@ -2117,3 +2117,22 @@ test('written address with NO fee rule: an older fee (from a pin) is cleared on 
     resetAll();
   }
 });
+
+test('cash / card at the door with a told courier fee: «Teslimat ücreti» and «Genel toplam» under «Sipariş tutarı»; no fee / pickup: unchanged', async () => {
+  const cases: Array<[Record<string, unknown>, string]> = [
+    [{ deliveryFee: 25 }, 'Sipariş tutarı: 640\\.00 TL\\nTeslimat ücreti: 25\\.00 TL\\nGenel toplam: 665\\.00 TL\\nÖdeme: '],
+    [{ deliveryFee: 0 }, 'Sipariş tutarı: 640\\.00 TL\\nÖdeme: '],
+    [{ deliveryFee: null }, 'Sipariş tutarı: 640\\.00 TL\\nÖdeme: '],
+    [{ deliveryFee: 25, deliveryType: 'PICKUP' }, 'Sipariş tutarı: 640\\.00 TL\\nÖdeme: Kasada'],
+  ];
+  for (const [over, re] of cases) {
+    for (const choice of ['pay_cash', 'pay_card_door']) {
+      const s = setupFlow({ phase: 'PAYMENT_METHOD_SELECTION', order: draftOrder(over) });
+      stub(orderService, 'setPendingConfirmation', async () => ({ orderNumber: 12, totalPrice: 640 }));
+      await send('x', { type: 'interactive', interactive: { type: 'button_reply', buttonReply: { id: choice, title: 'x' } } } as any);
+      assert.ok(said(s.sent, new RegExp(`Sipariş No: #12\\n${re}`)), `${choice} ${JSON.stringify(over)}: ${bodies(s.sent)}`);
+      if (!(Number(over.deliveryFee) > 0) || over.deliveryType === 'PICKUP') assert.ok(!said(s.sent, /Teslimat ücreti|Genel toplam/), bodies(s.sent));
+      resetAll();
+    }
+  }
+});
