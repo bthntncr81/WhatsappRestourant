@@ -590,7 +590,7 @@ export const TEMPLATES = {
   parkedAddressRowTitle: 'Yazdığınız adres',
 
   askSaveAddressButtons: {
-    body: 'Bu adresi kaydetmek ister mısınız?',
+    body: 'Bu adresi kaydetmek ister misiniz?',
     buttons: [
       { id: 'save_address_yes', title: 'Evet, Kaydet' },
       { id: 'save_address_no', title: 'Hayır' },
@@ -639,7 +639,7 @@ export const TEMPLATES = {
   // ==================== MENU MEDIA ====================
   menuMediaIntro: 'Menümüze göz atın:',
 
-  menuMediaFooter: 'Beğendiğiniz bir şey var mi?',
+  menuMediaFooter: 'Beğendiğiniz bir şey var mı?',
 
   menuNotAvailable:
     'Menü görseli henüz yüklenmemiş ama ürünlerimizi size sayabilirim. Ne tür bir şey arıyorsunuz?',
@@ -707,7 +707,7 @@ export const TEMPLATES = {
 
   // ==================== BROADCAST / CAMPAIGN ====================
   broadcastOptInAsk:
-    'Kampanyalarımızdan ve size özel fırsatlardan haberdar olmak ister mısınız?',
+    'Kampanyalarımızdan ve size özel fırsatlardan haberdar olmak ister misiniz?',
 
   broadcastOptInButtons: {
     buttons: [
@@ -739,6 +739,14 @@ export const LEGACY_TEXTS = {
     'Menu gorseli henuz yuklenmemis ama urunlerimizi size sayabilirim. Ne tur bir sey ariyorsunuz?',
   menuResumeBridge: 'Kaldigimiz yerden devam edelim 👇',
   inactivityResumed: 'Siparisiniz devam ediyor. Kaldiginiz yerden devam edebilirsiniz.',
+};
+
+/**
+ * Wordings of the 28.11 spelling fix that still had a mistake (review 29.11
+ * A8: «var mi?» for «var mı?»). Rows written with them are still recognised.
+ */
+export const LEGACY_MIXED_TEXTS = {
+  menuMediaFooter: 'Beğendiğiniz bir şey var mi?',
 };
 
 /** Old order-status notices (same shape as the TEMPLATES functions, old spelling). */

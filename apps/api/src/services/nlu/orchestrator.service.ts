@@ -1393,7 +1393,7 @@ export class NluOrchestratorService {
           const c = candOf(x.i.menuItemId)!;
           return `${c.name} (${(c.effectivePrice ?? c.basePrice).toFixed(2)} TL)`;
         });
-        extraction.clarificationQuestion = `Menümüzde ${hit[0].dish} bulunmuyor. ${offer.join(', ')} ister mısınız?`;
+        extraction.clarificationQuestion = `Menümüzde ${hit[0].dish} bulunmuyor. ${offer.join(', ')} ister misiniz?`;
         logger.info({ dish: hit[0].dish }, 'Dish not on the menu — asked instead of adding a look-alike');
         return {};
       }

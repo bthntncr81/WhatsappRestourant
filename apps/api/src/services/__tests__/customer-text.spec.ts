@@ -16,6 +16,7 @@ import {
   ADDRESS_ASK_MARKER,
   LEGACY_ADDRESS_ASK_MARKER,
   LEGACY_TEXTS,
+  LEGACY_MIXED_TEXTS,
   LEGACY_ORDER_NOTICE_TEMPLATES,
   textContainsAny,
 } from '../message-templates';
@@ -462,4 +463,50 @@ test('review 29.11 A1c: the short «ilettim» reply has its English text', async
   const { HUMAN_FORWARDED_SHORT, HUMAN_FORWARDED_REPLY } = await import('../human-handoff.service');
   assert.equal(toEnglish(HUMAN_FORWARDED_SHORT), 'I have passed your request to our restaurant team.');
   assert.match(toEnglish(HUMAN_FORWARDED_REPLY), /^I have passed your request to our restaurant team\. Meanwhile I can keep helping/);
+});
+
+test('review 29.11 A8: «ister misiniz», «var mı?» — no «ister mısınız» / «var mi?» in a customer text; the old row is still recognised', () => {
+  const all: string[] = [];
+  const walk = (v: unknown) => {
+    if (typeof v === 'string') all.push(v);
+    else if (typeof v === 'function') {
+      try {
+        const r = (v as (...a: unknown[]) => unknown)(1, 2, 3);
+        if (typeof r === 'string') all.push(r);
+      } catch {
+        /* needs other arguments */
+      }
+    } else if (v && typeof v === 'object') Object.values(v).forEach(walk);
+  };
+  walk(TEMPLATES);
+  for (const t of all) assert.ok(!/ister mısınız|\bvar mi\?/.test(t), t);
+  assert.equal(TEMPLATES.askSaveAddressButtons.body, 'Bu adresi kaydetmek ister misiniz?');
+  assert.equal(TEMPLATES.broadcastOptInAsk, 'Kampanyalarımızdan ve size özel fırsatlardan haberdar olmak ister misiniz?');
+  assert.equal(TEMPLATES.menuMediaFooter, 'Beğendiğiniz bir şey var mı?');
+  for (const f of ['conversation-flow.service.ts', 'message-templates.ts']) {
+    const src = read(f).replace(/export const LEGACY_MIXED_TEXTS = \{[\s\S]*?\};/, '').replace(/export const LEGACY_TEXTS = \{[\s\S]*?\};/, '');
+    assert.ok(!/ister mısınız/.test(src) && !/'[^'\n]*[^\x00-\x7F][^'\n]*var mi\?'/.test(src), f);
+  }
+  // history: the 28.11 mixed row and the old ASCII row are both the same footer
+  assert.equal(LEGACY_MIXED_TEXTS.menuMediaFooter, 'Beğendiğiniz bir şey var mi?');
+  assert.equal(foldAscii(TEMPLATES.menuMediaFooter), LEGACY_TEXTS.menuMediaFooter);
+  assert.ok(read('conversation-flow.service.ts').includes('LEGACY_MIXED_TEXTS.menuMediaFooter'), 'skip list of the last question');
+});
+
+test('review 29.11 A8 (EN): the new and the 28.11 mixed spelling both read in English', () => {
+  assert.equal(toEnglish(TEMPLATES.menuMediaFooter), 'Anything you like?');
+  assert.equal(toEnglish(LEGACY_MIXED_TEXTS.menuMediaFooter), 'Anything you like?');
+  assert.equal(toEnglish(LEGACY_TEXTS.menuMediaFooter), 'Anything you like?');
+  for (const [now, old, en] of [
+    ['Yanında başka bir şey ister misiniz?', 'Yanında başka bir şey ister mısınız?', 'Would you like anything else with it?'],
+    [TEMPLATES.askSaveAddressButtons.body, 'Bu adresi kaydetmek ister mısınız?', 'Would you like to save this address?'],
+    [TEMPLATES.broadcastOptInAsk, 'Kampanyalarımızdan ve size özel fırsatlardan haberdar olmak ister mısınız?', 'Would you like to hear about our campaigns and special offers?'],
+    ['Bu ürün şu anda müsait değil. Başka bir ürün denemek ister misiniz?', 'Bu ürün şu anda müsait değil. Başka bir ürün denemek ister mısınız?', 'This item is not available right now. Would you like to try another one?'],
+  ]) {
+    assert.equal(toEnglish(now), en, now);
+    assert.equal(toEnglish(old), en, old);
+  }
+  assert.equal(toEnglish('Menümüzde Sushi bulunmuyor. Lahmacun, Pide ister misiniz?'), 'Sushi is not on our menu. Would you like Lahmacun, Pide?');
+  assert.equal(toEnglish('Menümüzde Sushi bulunmuyor. Lahmacun, Pide ister mısınız?'), 'Sushi is not on our menu. Would you like Lahmacun, Pide?');
+  assert.ok(!/ister mısınız/.test(read('nlu/orchestrator.service.ts')), 'orchestrator clarification spelling');
 });

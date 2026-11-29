@@ -19,7 +19,7 @@
  * (foldAscii) and the line patterns accept both spellings (bothSpellings), so
  * history rows stored before the fix still translate in the staff panel.
  */
-import { TEMPLATES, INACTIVITY_CANCEL_MINUTES, LEGACY_TEXTS } from './message-templates';
+import { TEMPLATES, INACTIVITY_CANCEL_MINUTES, LEGACY_TEXTS, LEGACY_MIXED_TEXTS } from './message-templates';
 import {
   WHATSAPP_KVKK_MESSAGE,
   WHATSAPP_KVKK_ACCEPTED,
@@ -154,8 +154,8 @@ const PHRASES: Array<[string, string]> = [
   ['Görseli okuyamıyorum. Siparişinizde değişiklik varsa yazabilirsiniz.', 'I cannot read images. If you want to change your order, please type it.'],
   ['Hangi ürünü siparişinizden çıkaralım? Lütfen ürün adını belirtin.', 'Which item should I remove from your order? Please name it.'],
   ['Tabii, siparişinizde neyi değiştirelim?', 'Sure, what should we change in your order?'],
-  ['Yanında başka bir şey ister mısınız?', 'Would you like anything else with it?'],
-  ['Bu ürün şu anda müsait değil. Başka bir ürün denemek ister mısınız?', 'This item is not available right now. Would you like to try another one?'],
+  ['Yanında başka bir şey ister misiniz?', 'Would you like anything else with it?'],
+  ['Bu ürün şu anda müsait değil. Başka bir ürün denemek ister misiniz?', 'This item is not available right now. Would you like to try another one?'],
   ['Siparişinizi nasıl almak istersiniz?', 'How would you like to get your order?'],
   ['Lütfen "Gel Al" veya "Paket Servis" seçeneklerinden birini seçin:', 'Please choose "Pickup" or "Delivery":'],
   ['Görseli okuyamıyorum. Konumunuzu paylaşabilir ya da açık adresinizi yazabilirsiniz.', 'I cannot read images. You can share your location or type your full address.'],
@@ -401,6 +401,7 @@ const RAW_RULES: Rule[] = [
   [/ ve (\d+) menü daha$/gm, ' and $1 more menus'],
   // special-request clarification (nlu/orchestrator)
   [/^Size şu lezzetleri önerebilirim: (.+)\. Hangisini isterseniz yazmanız yeterli\.$/gm, 'I can suggest these: $1. Just type the one you want.'],
+  // bothSpellings: «ister misiniz» (29.11 A8) and the older «ister mısınız» rows alike
   [/^Menümüzde (.+) bulunmuyor\. (.+) ister mısınız\?$/gm, '$1 is not on our menu. Would you like $2?'],
   // cart grounding questions (nlu/cart-grounding, NLU_DAYANAK=1); the orchestrator may put
   // "Özel isteğinizi (…) not alacağım. " in front of them (translated by the next rule)
@@ -487,6 +488,12 @@ const LEGACY_PHRASES: Array<[string, string]> = [
   ['Ekleme iptal edildi. Baska bir istegininiz var mi?', 'The addition was cancelled. Anything else?'],
   ['Siparisiniz isleniyor. Baska bir istegininiz olursa buradayim.', 'Your order is being processed. I am here if you need anything else.'],
   ['Tahmini hazirlık suresi: 25-30 dakika', 'Estimated preparation time: 25-30 minutes'],
+  // rows of the 28.11 spelling fix that still had a mistake (review 29.11 A8: «ister mısınız», «var mi?»)
+  [LEGACY_MIXED_TEXTS.menuMediaFooter, 'Anything you like?'],
+  ['Yanında başka bir şey ister mısınız?', 'Would you like anything else with it?'],
+  ['Bu ürün şu anda müsait değil. Başka bir ürün denemek ister mısınız?', 'This item is not available right now. Would you like to try another one?'],
+  ['Bu adresi kaydetmek ister mısınız?', 'Would you like to save this address?'],
+  ['Kampanyalarımızdan ve size özel fırsatlardan haberdar olmak ister mısınız?', 'Would you like to hear about our campaigns and special offers?'],
 ];
 
 const PHRASES_SORTED = [...PHRASES, ...LEGACY_PHRASES].sort((a, b) => b[0].length - a[0].length);
