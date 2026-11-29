@@ -222,7 +222,8 @@ export class PosIntegrationService {
         posPushFailedAt: { not: null, gte: new Date(now.getTime() - POS_ALERT_WINDOW_MS) },
         status: { notIn: [...POS_SKIP_STATUSES] },
       },
-      orderBy: { posPushFailedAt: 'asc' },
+      // the NEWEST 20 (review 29.11: 'asc' kept yesterday's and hid a new one)
+      orderBy: { posPushFailedAt: 'desc' },
       take: 20,
       select: { id: true, orderNumber: true, posPushFailedAt: true, posPushLastError: true },
     });
