@@ -399,6 +399,20 @@ const RAW_RULES: Rule[] = [
   // special-request clarification (nlu/orchestrator)
   [/^Size şu lezzetleri önerebilirim: (.+)\. Hangisini isterseniz yazmanız yeterli\.$/gm, 'I can suggest these: $1. Just type the one you want.'],
   [/^Menümüzde (.+) bulunmuyor\. (.+) ister mısınız\?$/gm, '$1 is not on our menu. Would you like $2?'],
+  // cart grounding questions (nlu/cart-grounding, NLU_DAYANAK=1); the orchestrator may put
+  // "Özel isteğinizi (…) not alacağım. " in front of them (translated by the next rule)
+  [/^(Özel isteğinizi \(.+\) not alacağım\. )?(.+) eklememi ister misiniz\?$/gm, '$1Would you like me to add $2?'],
+  [/^(Özel isteğinizi \(.+\) not alacağım\. )?Hangisini istersiniz: (.+)\?$/gm, (_m, pre, list) => `${pre ?? ''}Which one would you like: ${list.replace(/ veya /g, ' or ')}?`],
+  [
+    /^Sepetinizde (\d+) (.+) var\. Toplam (\d+) tane mi olsun, yoksa (\d+) tane daha mı ekleyeyim\?$/gm,
+    'You have $1 $2 in your cart. Should it be $3 in total, or should I add $4 more?',
+  ],
+  [/^Sepetinizde (\d+) (.+) var\. Bir tane daha ekleyeyim mi\?$/gm, 'You have $1 $2 in your cart. Should I add one more?'],
+  [
+    /^(Özel isteğinizi \(.+\) not alacağım\. )?Hangi ürünün yerine (.+) koyayım: (.+)\?$/gm,
+    (_m, pre, name, list) => `${pre ?? ''}Which item should I replace with ${name}: ${list.replace(/ veya /g, ' or ')}?`,
+  ],
+  [/^Özel isteğinizi \((.+?)\) not alacağım\. /gm, 'I will note your special request ($1). '],
   [/^(.+) için emin olamadım\. Tam olarak ne istediğinizi belirtir mısınız\?$/gm, 'I am not sure about $1. Could you tell me exactly what you would like?'],
   [
     /^Özel isteğinizi \((.+)\) hangi ürüne ekleyelim: (.+)\?$/gm,

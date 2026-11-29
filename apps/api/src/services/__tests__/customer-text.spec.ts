@@ -362,6 +362,7 @@ test('customer texts hold no Turkish word written without Turkish characters', (
     'inactivity-timeout.service.ts',
     'nlu/orchestrator.service.ts',
     'nlu/category-request.ts',
+    'nlu/cart-grounding.ts',
   ];
   const INTERNAL = /^\s*(EKLEME -| IPTAL \(musteri\)|Konum paylasilmadi| - paylasilan konum)/;
   for (const file of scanned) {

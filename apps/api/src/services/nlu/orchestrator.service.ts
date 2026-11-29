@@ -30,6 +30,18 @@ import {
   renderCategoryListing,
 } from './category-request';
 import { menuService } from '../menu.service';
+import {
+  DISH_TYPE_WORDS,
+  REPLACE_ADD_RE,
+  SOFT_REPLACE_RE,
+  STRONG_REPLACE_RE,
+  inheritReplacedQuantity,
+  planReplacement,
+  sameCategoryFamily,
+  spokenNumbers,
+  verifyCartChange,
+  GroundingReason,
+} from './cart-grounding';
 import { parseOptionPicks } from './option-answer';
 import { modelRouterService, RouteDecision } from '../ai/model-router.service';
 import { claudeClientService } from '../ai/claude-client.service';
@@ -255,65 +267,8 @@ export function isEllipticPackPriceQuestion(
   return isInformationalQuestion(prev) && /(kac para|kac tl|ne kadar|fiyat|how much|price)/.test(pf) && (/\d\s*'?\s*(li|lu)\b/.test(pf) || hasPackMarker(prev));
 }
 
-/** Same family of categories: equal, or a shared word ("Eko Pizzalar" ~ "Gurme Pizzalar"). */
-function sameCategoryFamily(a: string, b: string): boolean {
-  if (!a || !b) return false;
-  if (foldTr(a) === foldTr(b)) return true;
-  const wa = foldTr(a).split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 4);
-  const wb = new Set(foldTr(b).split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 4));
-  return wa.some((w) => wb.has(w));
-}
-
-const STRONG_REPLACE_RE = /\b(instead|yerine|degil|swap|switch|replace|rather)\b/;
-const SOFT_REPLACE_RE =
-  /\b(final|kesin|donelim|donuyorum|go back|back to|keep the|kalsin|make it|make that|aslinda|actually|daha iyi|better|vazgectim)\b/;
-const REPLACE_ADD_RE =
-  /\b(bir de|bi de|birde|bide|ayrica|also|too|plus|another|ekle\w*|add|yanina|de olsun|da olsun|one more|daha|extra)\b/;
-
-/**
- * Change / undo that the model returned as an addition only (28.11 sınıflama
- * A: "make that 2 acili instead", "yarım değil tam olsun hepsi", "no ice tea
- * lemon, final", "no no, keep the ayran"): the cart line the new product
- * replaces. Returns the cart menuItemIds to remove, or null.
- *
- * Only one product added (no pack), no removal from the model, no addition
- * word, and exactly one other line of the same category family in the cart.
- * "instead / yerine / değil" always count; softer words ("final", "kesin",
- * "make it", "keep the", a leading "no / yok / hayır") only for a product not
- * already in the cart, and a leading "no" only right after a message of ours
- * that asked nothing (after "would you like a dessert?" "no, a cola" is an answer).
- */
-export function planReplacement(opts: {
-  userText: string;
-  lastAssistant: string | null;
-  items: Array<{ menuItemId: string; action: string; category: string; isPack: boolean }>;
-  cart: Array<{ menuItemId: string; category: string; isPack: boolean }>;
-  /** products named in this message (direct matches) */
-  namedIds: Set<string>;
-}): string[] | null {
-  const t = ` ${foldTr(opts.userText).replace(/[^\p{L}\p{N}']+/gu, ' ').replace(/\s+/g, ' ').trim()} `;
-  if (opts.items.some((i) => i.action === 'remove')) return null;
-  if (REPLACE_ADD_RE.test(t.replace(/\bdaha (iyi|guzel)\b/g, ' '))) return null;
-  const changing = opts.items.filter((i) => i.action === 'add' || i.action === 'set');
-  const ids = [...new Set(changing.map((i) => i.menuItemId))];
-  if (ids.length !== 1) return null;
-  const added = changing.find((i) => i.menuItemId === ids[0])!;
-  if (added.isPack || !added.category) return null;
-  const inCart = opts.cart.some((c) => c.menuItemId === added.menuItemId);
-  const strong = STRONG_REPLACE_RE.test(t);
-  const leadingNo = /^\s(no|nope|hayir|yok)\b/.test(t) && !(opts.lastAssistant ?? '').includes('?');
-  const soft = SOFT_REPLACE_RE.test(t) || leadingNo;
-  if (!strong && !(soft && !inCart)) return null;
-  const others = [...new Map(
-    opts.cart
-      .filter((c) => c.menuItemId !== added.menuItemId && !c.isPack && sameCategoryFamily(c.category, added.category))
-      .map((c) => [c.menuItemId, c] as const),
-  ).values()];
-  // "X yerine Y": the named line wins
-  const named = others.filter((c) => opts.namedIds.has(c.menuItemId));
-  const target = named.length === 1 ? named : named.length === 0 ? others : [];
-  return target.length === 1 ? [target[0].menuItemId] : null;
-}
+// Moved to cart-grounding.ts (unchanged); re-exported for the existing callers and specs.
+export { planReplacement, inheritReplacedQuantity };
 
 /**
  * Names chosen right after we priced or listed ONE pack ("3lü eko pizza tatlılı
@@ -368,51 +323,6 @@ export function unnamedCartReAdds(
   return items
     .map((i, k) => (i.action === 'add' && cartIds.has(i.menuItemId) && !isNamed(i.menuItemId) && !(i.optionSelections?.length) ? k : -1))
     .filter((k) => k >= 0);
-}
-
-/** Number words / digits the customer wrote, with menu names ("Choco Five", "Seven Up") taken out. */
-function spokenNumbers(userText: string, productNames: string[]): { t: string; numberTokens: string[] } {
-  let t = ` ${foldTr(userText).replace(/[^\p{L}\p{N}']+/gu, ' ').replace(/\s+/g, ' ')} `;
-  for (const n of productNames) {
-    const nw = foldTr(n).replace(/[^\p{L}\p{N}]+/gu, ' ').trim().split(' ').filter(Boolean);
-    if (nw.length === 0 || /^\d/.test(nw[0])) continue; // "2'li …": its number is the pack size
-    // the whole name or a 2+ word prefix of it ("choco five" for "Choco Five Tam")
-    for (let k = nw.length; k >= 2; k--) t = t.split(` ${nw.slice(0, k).join(' ')} `).join('  ');
-  }
-  const numberTokens = t.match(/\d+|\b(bir|iki|uc|dort|bes|alti|yedi|sekiz|dokuz|on|one|two|three|four|five|six|seven|eight|nine|ten|tane|adet|couple|dozen|pair)\b/g) ?? [];
-  return { t, numberTokens };
-}
-
-/**
- * A changed cart line keeps its quantity when the customer said none
- * ("arkadaş diyor pepsi değil seven up olsun" with 2 Pepsi → 2 Seven Up;
- * "can I get the pepsi zero version instead?"; "no, regular su is fine,
- * switch back" with 2 Damla Su). 28.11 tur 3 gerilemesi: TR-497, EN-162, EN-385.
- * One product added (no pack), the removed cart lines of the same category
- * family give the qty. Mutates the added item. Returns true when it changed.
- */
-export function inheritReplacedQuantity(opts: {
-  userText: string;
-  items: Array<{ menuItemId: string; action: string; qty: number; category: string; isPack: boolean }>;
-  cart: Array<{ menuItemId: string; qty: number; category: string }>;
-  productNames?: string[];
-}): boolean {
-  const t = ` ${foldTr(opts.userText).replace(/[^\p{L}\p{N}']+/gu, ' ').replace(/\s+/g, ' ').trim()} `;
-  if (REPLACE_ADD_RE.test(t.replace(/\bdaha (iyi|guzel)\b/g, ' '))) return false;
-  if (spokenNumbers(opts.userText, opts.productNames ?? []).numberTokens.length > 0) return false;
-  const adds = opts.items.filter((i) => i.action === 'add');
-  if (new Set(adds.map((i) => i.menuItemId)).size !== 1 || adds.length !== 1) return false;
-  const add = adds[0];
-  if (add.isPack || !add.category) return false;
-  const removedIds = new Set(
-    opts.items
-      .filter((i) => i.action === 'remove' && i.menuItemId !== add.menuItemId && sameCategoryFamily(i.category, add.category))
-      .map((i) => i.menuItemId),
-  );
-  const qty = opts.cart.filter((c) => removedIds.has(c.menuItemId)).reduce((s, c) => s + c.qty, 0);
-  if (qty <= 0 || qty === add.qty) return false;
-  add.qty = Math.min(qty, 50);
-  return true;
 }
 
 /**
@@ -478,13 +388,6 @@ export function fixUnspokenQuantities(
     }
   }
 }
-
-// Dishes a customer may ask for that a menu may not have (Turkish and common
-// English). "karışık pide" must not become the Karışık pizza (TR-460).
-const DISH_TYPE_WORDS = [
-  'pide', 'lahmacun', 'kebap', 'kebab', 'doner', 'durum', 'burger', 'hamburger', 'corba', 'salata', 'tost', 'borek',
-  'kofte', 'kumpir', 'manti', 'iskender', 'sushi', 'taco', 'wrap', 'nugget', 'nuggets', 'soup', 'salad', 'kebabi', 'pidesi',
-];
 
 /**
  * A dish type the menu does not have, written right next to a product name the
@@ -705,6 +608,10 @@ export class NluOrchestratorService {
       // (review 28.11). Pack numbers ("4'lü") and durations ("1 hour") are not quantities.
       // 28.11 sınıflama D: "4 eko pizza deal price?", "what about just a water
       // and a juice?" — a pack size or an article is not an order quantity.
+      // NLU_DAYANAK=1: the cart-grounding check (cart-grounding.ts) takes over the
+      // unspoken-quantity, cart re-add and replacement guards. Off = the old path.
+      const groundingOn = process.env.NLU_DAYANAK === '1';
+      const modelItems = groundingOn ? new Set(extraction.items) : null;
       const isQuestionTurn =
         (isInformationalQuestion(userText) && !hasAddSignal(userText) && !questionHasOrderQuantity(userText)) ||
         // "3 lü makarna kaç para" → "4 lü makarna": the next price question (TR-235)
@@ -722,6 +629,7 @@ export class NluOrchestratorService {
         optionGroups,
         existingDraft,
         history,
+        ...(groundingOn ? { grounding: true } : {}),
       });
       // 5c. Picks of a NEW pack only when named in this message: the model filled
       // "3 pasta combo with drinks" with Napolitan ×3, Su ×3 (or "<UNKNOWN>").
@@ -785,15 +693,17 @@ export class NluOrchestratorService {
 
       // 6b. "make that 2 acili instead", "yarım değil tam olsun hepsi": the
       // replaced cart line goes when the model only added the new one.
-      await this.applyReplacementCue({
-        tenantId,
-        userText,
-        extraction,
-        candidates,
-        directMatchIds,
-        existingDraft,
-        history,
-      });
+      if (!groundingOn) {
+        await this.applyReplacementCue({
+          tenantId,
+          userText,
+          extraction,
+          candidates,
+          directMatchIds,
+          existingDraft,
+          history,
+        });
+      }
 
       // The intent row stores what the extractor returned (before the synthetic
       // bundle force-add below), same as before; it is written after the
@@ -859,6 +769,26 @@ export class NluOrchestratorService {
             break;
           }
         }
+      }
+
+      // 7b. NLU_DAYANAK=1: every part of the cart change must point at this
+      // message; the rest is not applied, at most one question is asked (R12).
+      let grounding: { ask: string | null; reasons: GroundingReason[] } | null = null;
+      if (groundingOn && modelItems) {
+        grounding = await this.applyCartGrounding({
+          tenantId,
+          userText,
+          extraction,
+          candidates,
+          existingDraft,
+          history,
+          modelItems,
+          noteItemIdx: srApply.noteItemIdx,
+        });
+        hasExtractedItems = extraction.items.some((i) => i.action === 'add');
+        result.itemsExtracted = extraction.items.length > 0;
+        const keptItems = new Set(extraction.items);
+        for (let k = lowConfidenceItems.length - 1; k >= 0; k--) if (!keptItems.has(lowConfidenceItems[k])) lowConfidenceItems.splice(k, 1);
       }
 
       // A "no-op keep" is an extraction that names menu items but changes
@@ -973,6 +903,17 @@ export class NluOrchestratorService {
         result.weakClarification = true;
       }
 
+      // 7c. The grounding question (one per turn): after the updated cart, or alone.
+      if (grounding?.ask && !result.pendingOptionSelection) {
+        if (result.confirmationMessage) {
+          const withQuestion = `${result.confirmationMessage}\n\n${grounding.ask}`;
+          if (withQuestion.length <= 1024) result.confirmationMessage = withQuestion;
+        } else {
+          result.clarificationQuestion = grounding.ask;
+          result.weakClarification = false;
+        }
+      }
+
       // 8. Special-request outcome: either the note landed on a draft (tell the
       // customer), or we keep it and keep the product question open. Never a
       // "staff will get back to you" dead end.
@@ -1064,7 +1005,9 @@ export class NluOrchestratorService {
         messageId,
         extractionForIntent,
         candidates.map((c) => c.menuItemId),
-        pendingToPersist ? { _pendingSpecialRequest: pendingToPersist } : undefined
+        grounding && (grounding.reasons.length > 0 || grounding.ask)
+          ? { ...(pendingToPersist ? { _pendingSpecialRequest: pendingToPersist } : {}), _grounding: grounding }
+          : pendingToPersist ? { _pendingSpecialRequest: pendingToPersist } : undefined
       );
       result.orderIntent = this.mapOrderIntentToDto(orderIntent);
 
@@ -1328,6 +1271,8 @@ export class NluOrchestratorService {
     optionGroups: OptionGroupsMap;
     existingDraft: { items: Array<{ menuItemId: string; menuItemName: string }> } | null;
     history: Array<{ role: 'user' | 'assistant'; content: string }>;
+    /** NLU_DAYANAK=1: quantities and cart re-adds are judged by verifyCartChange (E2 / E3 skipped) */
+    grounding?: boolean;
   }): Promise<{ pluralSwap?: boolean }> {
     const { extraction, userText, candidates, freshCandidates } = o;
     const candOf = (id: string) => candidates.find((c) => c.menuItemId === id);
@@ -1366,7 +1311,7 @@ export class NluOrchestratorService {
     const ft = foldTr(userText);
     const isChange =
       cartIds.size > 0 && (STRONG_REPLACE_RE.test(ft) || SOFT_REPLACE_RE.test(ft) || /^\s*(no|nope|hayir|yok)\b/.test(ft));
-    fixUnspokenQuantities(userText, qtyView, names, isChange);
+    if (!o.grounding) fixUnspokenQuantities(userText, qtyView, names, isChange);
     qtyView.forEach((v, k) => {
       if (extraction.items[k].qty !== v.qty) {
         logger.info({ from: extraction.items[k].qty, to: v.qty }, 'Unspoken quantity set to what the customer said');
@@ -1381,7 +1326,7 @@ export class NluOrchestratorService {
       if (o.directMatchIds.has(id) || (c && menuCandidateService.nameFullyInText(c.name, userText) > 0)) return true;
       return !!c && (c.synonymsMatched?.length ?? 0) > 0 && freshCandidates.some((f) => f.menuItemId === id);
     };
-    for (const k of unnamedCartReAdds(userText, extraction.items, cartIds, isNamed)) {
+    for (const k of o.grounding ? [] : unnamedCartReAdds(userText, extraction.items, cartIds, isNamed)) {
       logger.info({ item: candOf(extraction.items[k].menuItemId)?.name }, 'Cart product not named in this message — kept, not added again');
       extraction.items[k].action = 'keep';
     }
@@ -1578,6 +1523,78 @@ export class NluOrchestratorService {
       }
     } catch (err) {
       logger.warn({ err }, 'Replacement check failed — extraction kept');
+    }
+  }
+
+  /**
+   * NLU_DAYANAK=1: run verifyCartChange (cart-grounding.ts) on the extraction
+   * and keep only the grounded part. The model's own items are judged; items
+   * our deterministic code produced (pending pack, plural swap, bundle
+   * force-add) pass through. Returns the question and the reasons (stored on
+   * the order intent), or null when the check could not run (extraction kept).
+   */
+  private async applyCartGrounding(o: {
+    tenantId: string;
+    userText: string;
+    extraction: LlmExtractionResponse;
+    candidates: MenuCandidateDto[];
+    existingDraft: { items: Array<{ menuItemId: string; menuItemName: string; qty: number; optionsJson?: unknown; notes?: string | null }> } | null;
+    history: Array<{ role: 'user' | 'assistant'; content: string }>;
+    modelItems: Set<LlmExtractedItem>;
+    noteItemIdx: Set<number>;
+  }): Promise<{ ask: string | null; reasons: GroundingReason[] } | null> {
+    try {
+      const cart = o.existingDraft?.items ?? [];
+      const ops = o.extraction.items;
+      const ids = [...new Set([...cart.map((c) => c.menuItemId), ...ops.map((i) => i.menuItemId)])];
+      const rows = ids.length > 0
+        ? await prisma.menuItem.findMany({ where: { id: { in: ids }, tenantId: o.tenantId }, select: { id: true, name: true, category: true, description: true } })
+        : [];
+      const meta = new Map(rows.map((r) => [r.id, r]));
+      const menu = new Map<string, { menuItemId: string; name: string; category: string; synonyms: string[]; description: string | null }>();
+      for (const c of o.candidates) {
+        menu.set(c.menuItemId, {
+          menuItemId: c.menuItemId,
+          name: c.name,
+          category: c.category || meta.get(c.menuItemId)?.category || '',
+          synonyms: c.synonymsMatched ?? [],
+          description: c.description ?? meta.get(c.menuItemId)?.description ?? null,
+        });
+      }
+      for (const r of rows) {
+        if (!menu.has(r.id)) menu.set(r.id, { menuItemId: r.id, name: r.name, category: r.category ?? '', synonyms: [], description: r.description ?? null });
+      }
+      const h = o.history.slice();
+      if (h.length > 0 && h[h.length - 1].role === 'user') h.pop();
+      const lastBotText = [...h].reverse().find((x) => x.role === 'assistant')?.content ?? null;
+      const trusted = new Set(ops.map((op, k) => (o.modelItems.has(op) ? -1 : k)).filter((k) => k >= 0));
+      const r = verifyCartChange({
+        cart: cart.map((c) => ({
+          menuItemId: c.menuItemId,
+          name: c.menuItemName,
+          qty: c.qty,
+          options: c.optionsJson,
+          category: menu.get(c.menuItemId)?.category ?? '',
+          notes: c.notes ?? null,
+        })),
+        ops,
+        message: o.userText,
+        lastBotText,
+        menu: [...menu.values()],
+        trusted,
+      });
+      // the special-request note indices follow their items into the new list
+      const noted = [...o.noteItemIdx].map((k) => ops[k]).filter(Boolean);
+      o.extraction.items = r.apply;
+      o.noteItemIdx.clear();
+      r.apply.forEach((op, k) => {
+        if (noted.some((n) => n === op || (n.menuItemId === op.menuItemId && n.notes === op.notes && n.action === op.action))) o.noteItemIdx.add(k);
+      });
+      if (r.reasons.length > 0 || r.ask) logger.info({ reasons: r.reasons, ask: r.ask }, 'Cart grounding: ungrounded parts not applied');
+      return { ask: r.ask, reasons: r.reasons };
+    } catch (err) {
+      logger.warn({ err }, 'Cart grounding failed — extraction kept');
+      return null;
     }
   }
 
