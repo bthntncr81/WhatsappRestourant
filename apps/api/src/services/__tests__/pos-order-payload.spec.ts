@@ -182,10 +182,8 @@ test('paid online + a courier fee (review 29.11): the fee still goes to the POS,
   assert.equal(withFee.deliveryFee, 25, 'deliveryFee still sent');
   assert.equal('paymentMethod' in withFee, false);
   assert.equal(withFee.notes, 'ONLINE ÖDENDİ (1859.00 TL, kurye ücreti dahil değil) — ürün bedelini TAHSİL ETMEYİN');
-  // delivery, fee never told (OtOrder applies its default): not included either
-  assert.match(buildPosOrderPayload(order({ deliveryFee: null }), IDS, new Map(), paid).payload.notes!, /kurye ücreti dahil değil/);
-  // told fee 0 / pickup: the plain line
-  for (const over of [{ deliveryFee: 0 }, { deliveryType: 'PICKUP', deliveryFee: 25 }]) {
+  // fee never told (null, review 29.11 third DÜŞÜK-10) / told fee 0 / pickup: the plain line
+  for (const over of [{ deliveryFee: null }, {}, { deliveryFee: 0 }, { deliveryType: 'PICKUP', deliveryFee: 25 }]) {
     assert.equal(buildPosOrderPayload(order(over), IDS, new Map(), paid).payload.notes, 'ONLINE ÖDENDİ (1859.00 TL) — ürün bedelini TAHSİL ETMEYİN', JSON.stringify(over));
   }
   // cash with a fee: no online line at all
