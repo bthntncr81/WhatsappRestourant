@@ -8,7 +8,7 @@ import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import prismaClient from '../../db/prisma';
 import type { FakePrisma } from './fakes/prisma';
-import { buildPosOrderPayload, optionIdKey, posPaymentMethod, readChoices, type PosPayloadOrder } from '../pos-order-payload';
+import { buildPosOrderPayload, onlinePaidNote, optionIdKey, posPaymentMethod, readChoices, type PosPayloadOrder } from '../pos-order-payload';
 import { posIntegrationService } from '../pos-integration.service';
 
 const fake = prismaClient as unknown as FakePrisma;
@@ -113,13 +113,60 @@ test('pushOrder really sends the choices (tenant-scoped reads)', async () => {
   assert.deepEqual(body.items[1].modifiers, ['ekstra cheddar']);
 });
 
-test('payment method: cash / card at the door / paid online; a paid order never looks like "collect by card"', () => {
+test('payment method (review 29.11): cash → CASH, card at the door → CREDIT_CARD, paid online → NO field + a note at the END; never ONLINE', () => {
   assert.equal(posPaymentMethod('CASH', false), 'CASH');
   assert.equal(posPaymentMethod('CREDIT_CARD', false), 'CREDIT_CARD');
-  assert.equal(posPaymentMethod('CREDIT_CARD', true), 'ONLINE');
+  assert.equal(posPaymentMethod('CREDIT_CARD', true), undefined);
   assert.equal(posPaymentMethod(null, false), undefined);
-  assert.equal(buildPosOrderPayload(order({ paymentMethod: 'CREDIT_CARD' }), IDS, new Map(), true).payload.paymentMethod, 'ONLINE');
+
+  const cash = buildPosOrderPayload(order({ paymentMethod: 'CASH' }), IDS).payload;
+  assert.equal(cash.paymentMethod, 'CASH');
+  assert.equal(cash.notes, undefined);
+  assert.equal(buildPosOrderPayload(order({ paymentMethod: 'CREDIT_CARD' }), IDS).payload.paymentMethod, 'CREDIT_CARD');
+
+  const paid = buildPosOrderPayload(order({ paymentMethod: 'CREDIT_CARD', deliveryType: 'PICKUP', notes: '[VOICE] zili çalma' }), IDS, new Map(), { amount: 1859 }).payload;
+  assert.equal('paymentMethod' in paid, false, 'paid online: paymentMethod is not sent');
+  assert.ok(!JSON.stringify(paid).includes('ONLINE"'), 'the value ONLINE is never sent');
+  assert.ok(paid.notes!.startsWith('[VOICE] zili çalma\n'), `[VOICE] stays first: ${paid.notes}`);
+  assert.ok(paid.notes!.endsWith('\nONLINE ÖDENDİ (1859.00 TL) — ürün bedelini TAHSİL ETMEYİN'), paid.notes);
+  assert.equal(paid.source, 'VOICE');
+  assert.equal(onlinePaidNote(610), 'ONLINE ÖDENDİ (610.00 TL) — ürün bedelini TAHSİL ETMEYİN');
+
+  // a missing product line and the paid line: the paid line is the last one
+  const both = buildPosOrderPayload(order({ deliveryType: 'PICKUP' }), new Map([['pm', 'P-pm']]), new Map(), { amount: 610 }).payload;
+  const lines = both.notes!.split('\n');
+  assert.match(lines[0], /^POS'ta karşılığı olmayan ürün/);
+  assert.match(lines[lines.length - 1], /^ONLINE ÖDENDİ \(610\.00 TL\)/);
   assert.equal('paymentMethod' in buildPosOrderPayload(order(), IDS).payload, false, 'unknown → not sent (old body)');
+});
+
+test('pushOrder of an order paid online: no paymentMethod, the note with what iyzico charged; a door card stays CREDIT_CARD', async () => {
+  for (const [payments, method] of [[[{ amount: 1859 }], undefined], [[], 'CREDIT_CARD']] as const) {
+    const wheres: any[] = [];
+    fake.__handlers.tenant = { findUnique: async () => ({ posApiUrl: 'http://pos.invalid/', posApiKey: 'k' }) };
+    fake.__handlers.order = {
+      findFirst: async () => ({ ...order({ paymentMethod: 'CREDIT_CARD', deliveryType: 'PICKUP' }), externalOrderId: null }),
+      update: async () => ({}),
+    };
+    fake.__handlers.menuItem = { findMany: async () => [{ id: 'pack', externalItemId: 'P-pack', optionGroups: [] }, { id: 'pm', externalItemId: 'P-pm', optionGroups: [] }] };
+    fake.__handlers.orderPayment = {
+      findMany: async (a: any) => {
+        wheres.push(a.where);
+        return payments;
+      },
+    };
+    let body: any;
+    globalThis.fetch = (async (_u: string, o: any) => {
+      body = JSON.parse(o.body);
+      return { ok: true, status: 201, json: async () => ({ orderId: 'pos1', orderNumber: 1 }) };
+    }) as any;
+    await posIntegrationService.pushOrder('t1', 'o1');
+    assert.deepEqual(wheres[0], { orderId: 'o1', tenantId: 't1', method: 'CREDIT_CARD', status: 'SUCCESS' });
+    assert.equal(body.paymentMethod, method);
+    if (method) assert.equal(body.notes, undefined);
+    else assert.equal(body.notes, 'ONLINE ÖDENDİ (1859.00 TL) — ürün bedelini TAHSİL ETMEYİN');
+    fake.__reset();
+  }
 });
 
 test('courier fee: the fee the customer was told goes to the POS on delivery; never on pickup; not told → not sent', () => {
