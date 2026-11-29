@@ -256,6 +256,7 @@ model MenuOption {
   isDefault  Boolean  @default(false)
   isActive   Boolean  @default(true)
   sortOrder  Int      @default(0)
+  externalOptionId String? // POS id: modifier id, or the chosen product's id in a package
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
 

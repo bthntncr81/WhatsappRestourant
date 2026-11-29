@@ -92,9 +92,8 @@ function world(over: Row = {}, opts: { pos?: boolean } = {}): World {
       return { ...r };
     },
   };
-  // Release branch: the live payload looks each product up by id (findFirst).
   fake.__handlers.menuItem = {
-    findFirst: async () => ({ id: 'm1', externalItemId: 'P-m1' }),
+    findMany: async () => [{ id: 'm1', externalItemId: 'P-m1', optionGroups: [] }],
   };
   fake.__handlers.message = {
     create: async (a: any) => {

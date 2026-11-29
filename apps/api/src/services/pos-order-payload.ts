@@ -1,0 +1,162 @@
+/**
+ * The order body sent to the POS (OtOrder POST /api/external/orders). Pure.
+ *
+ * WHY (28.11.2026): the push read `opt.name`, but the bot stores its choices as
+ * { groupName, optionName, priceDelta } — so `modifiers` was ALWAYS [] and the
+ * kitchen never got the pizzas / drinks of a package or a paid extra.
+ *
+ * Backward compatible: `modifiers` stays string[] (today's server prints it as
+ * is). New fields are additive and ignored by a server that does not know them:
+ *   items[].options          the same choices with POS id (when known), group, qty, price
+ *   items[].quotedUnitPrice  the unit price the customer was told (options included)
+ *   quotedTotal              the order total the customer was told (after discount, without delivery fee)
+ * The server prices from its own records; the quoted values are for comparing.
+ */
+
+export interface PosPayloadOrderItem {
+  menuItemId: string;
+  menuItemName: string;
+  qty: number;
+  unitPrice: unknown;
+  optionsJson: unknown;
+  notes: string | null;
+}
+
+export interface PosPayloadOrder {
+  id: string;
+  deliveryType: string | null;
+  customerName: string | null;
+  customerPhone: string | null;
+  deliveryAddress: string | null;
+  notes: string | null;
+  totalPrice: unknown;
+  discountAmount: unknown;
+  items: PosPayloadOrderItem[];
+}
+
+export interface PosOption {
+  id?: string;
+  group?: string;
+  name: string;
+  quantity: number;
+  price: number;
+}
+
+export interface PosPayloadItem {
+  menuItemId: string;
+  quantity: number;
+  modifiers: string[];
+  notes?: string;
+  options?: PosOption[];
+  quotedUnitPrice: number;
+}
+
+export interface PosOrderPayload {
+  externalOrderId: string;
+  type: 'TAKEAWAY' | 'DELIVERY';
+  customerName?: string;
+  customerPhone?: string;
+  customerAddress?: string;
+  notes?: string;
+  source: 'VOICE' | 'WHATSAPP';
+  items: PosPayloadItem[];
+  discount?: number;
+  quotedTotal: number;
+}
+
+interface Choice {
+  group?: string;
+  name: string;
+  price: number;
+}
+
+/** The stored choices of a line, in order, repeats kept. Older shapes (string, {name}) still read. */
+export function readChoices(optionsJson: unknown): Choice[] {
+  if (!Array.isArray(optionsJson)) return [];
+  const out: Choice[] = [];
+  for (const o of optionsJson as any[]) {
+    const name = String(typeof o === 'string' ? o : o?.optionName ?? o?.name ?? '').trim();
+    if (!name) continue;
+    const price = Number(o?.priceDelta);
+    const group = typeof o?.groupName === 'string' && o.groupName.trim() ? o.groupName.trim() : undefined;
+    out.push({ group, name, price: Number.isFinite(price) ? price : 0 });
+  }
+  return out;
+}
+
+/** Lookup key of a POS option id: bot menu item + group + option name. */
+export function optionIdKey(menuItemId: string, group: string | undefined, name: string): string {
+  return `${menuItemId}|${group ?? ''}|${name}`;
+}
+
+/**
+ * @param externalItemIds bot menu item id → POS item id
+ * @param externalOptionIds optionIdKey → POS option id (only known ones)
+ * `skipped`: lines with no POS id. They cannot be sent as lines, so they are
+ * written into the order note — the kitchen must not silently miss a product.
+ */
+export function buildPosOrderPayload(
+  order: PosPayloadOrder,
+  externalItemIds: Map<string, string>,
+  externalOptionIds: Map<string, string> = new Map(),
+): { payload: PosOrderPayload; skipped: PosPayloadOrderItem[] } {
+  const items: PosPayloadItem[] = [];
+  const skipped: PosPayloadOrderItem[] = [];
+
+  for (const line of order.items) {
+    const externalId = externalItemIds.get(line.menuItemId);
+    if (!externalId) {
+      skipped.push(line);
+      continue;
+    }
+    const choices = readChoices(line.optionsJson);
+    const options: PosOption[] = [];
+    for (const c of choices) {
+      const same = options.find((o) => o.name === c.name && o.group === c.group && o.price === c.price);
+      if (same) {
+        same.quantity += 1;
+        continue;
+      }
+      const id = externalOptionIds.get(optionIdKey(line.menuItemId, c.group, c.name));
+      options.push({ ...(id ? { id } : {}), ...(c.group ? { group: c.group } : {}), name: c.name, quantity: 1, price: c.price });
+    }
+    items.push({
+      menuItemId: externalId,
+      quantity: line.qty,
+      modifiers: choices.map((c) => c.name),
+      notes: line.notes || undefined,
+      ...(options.length > 0 ? { options } : {}),
+      quotedUnitPrice: Number(line.unitPrice),
+    });
+  }
+
+  const missing = skipped
+    .map((l) => {
+      const names = readChoices(l.optionsJson).map((c) => c.name);
+      return `${l.qty}x ${l.menuItemName}${names.length ? ` (${names.join(', ')})` : ''}${l.notes ? ` [${l.notes}]` : ''}`;
+    })
+    .join('; ');
+  // The [VOICE] signature must stay at the start of the note, so this is appended.
+  const notes = [order.notes || '', missing ? `POS'ta karşılığı olmayan ürün: ${missing}` : ''].filter(Boolean).join('\n');
+
+  return {
+    payload: {
+      externalOrderId: order.id,
+      type: order.deliveryType === 'PICKUP' ? 'TAKEAWAY' : 'DELIVERY',
+      customerName: order.customerName || undefined,
+      customerPhone: order.customerPhone || undefined,
+      customerAddress: order.deliveryAddress || undefined,
+      notes: notes || undefined,
+      // Sesli asistan siparişleri not imzasıyla ayrışır — whatres Order'da
+      // kaynak kolonu yok, şema değişikliğine değmeyecek kadar dar bir ihtiyaç.
+      // startsWith: müşteri serbest metni notes'a EKLENEBİLİYOR ama başa geçemez;
+      // sesli hattın notu her zaman [VOICE] ile başlar.
+      source: order.notes?.startsWith('[VOICE]') ? 'VOICE' : 'WHATSAPP',
+      items,
+      // locationId is auto-resolved from IntegrationPartner in POS API
+      discount: order.discountAmount ? Number(order.discountAmount) : undefined,
+      quotedTotal: Number(order.totalPrice),
+    },
+    skipped,
+  };
+}
