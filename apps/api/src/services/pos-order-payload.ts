@@ -109,15 +109,15 @@ export function onlinePaidNote(amount: number, courierFeeNotIncluded = false): s
 }
 
 /**
- * Does a courier fee apply on top of what was paid online? A delivery whose
- * told fee is > 0, or unknown (null: OtOrder applies its own default fee).
- * Pickup or a told fee of 0: no.
+ * Does a courier fee apply on top of what was paid online? Only a delivery
+ * whose told fee is > 0. A fee never told (null), a told fee of 0 or pickup:
+ * no — the note never mentions a fee the customer was not told (review 29.11
+ * third, DÜŞÜK-10).
  */
 function courierFeeApplies(order: PosPayloadOrder): boolean {
-  if (order.deliveryType === 'PICKUP') return false;
-  if (order.deliveryFee == null) return true;
+  if (order.deliveryType === 'PICKUP' || order.deliveryFee == null) return false;
   const fee = Number(order.deliveryFee);
-  return !Number.isFinite(fee) || fee > 0;
+  return Number.isFinite(fee) && fee > 0;
 }
 
 interface Choice {
