@@ -81,6 +81,23 @@ router.get('/pos-alerts', async (req: Request, res: Response<ApiResponse<PosFail
 });
 
 /**
+ * POST /orders/:id/pos-ack
+ * "Elle girdim" on the panel POS band: the order was entered into the POS by
+ * hand, its alert stops. OWNER / ADMIN / AGENT, tenant-scoped.
+ */
+router.post(
+  '/:id/pos-ack',
+  requireRole(['OWNER', 'ADMIN', 'AGENT']),
+  async (req: Request, res: Response<ApiResponse<{ acknowledgedAt: string }>>, next: NextFunction) => {
+    try {
+      res.json({ success: true, data: await posIntegrationService.acknowledgePosFailure(req.tenantId!, req.params.id) });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+/**
  * GET /orders/customer/:phone
  * Get customer details aggregated by phone number
  */
