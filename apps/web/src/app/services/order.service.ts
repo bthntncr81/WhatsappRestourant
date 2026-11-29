@@ -172,6 +172,15 @@ export class OrderService {
     return this.http.get<ApiResponse<PosFailureAlertDto[]>>(`${environment.apiBaseUrl}/orders/pos-alerts`, this.headers);
   }
 
+  /** "Elle girdim": the order was entered into the POS by hand — its alert stops. */
+  acknowledgePosFailure(orderId: string): Observable<ApiResponse<{ acknowledgedAt: string }>> {
+    return this.http.post<ApiResponse<{ acknowledgedAt: string }>>(
+      `${environment.apiBaseUrl}/orders/${orderId}/pos-ack`,
+      {},
+      this.headers
+    );
+  }
+
   getOrder(id: string): Observable<ApiResponse<OrderDto>> {
     return this.http.get<ApiResponse<OrderDto>>(
       `${environment.apiBaseUrl}/orders/${id}`,

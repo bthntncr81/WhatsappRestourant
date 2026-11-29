@@ -455,6 +455,7 @@ model Order {
   posPushNextAt    DateTime? // next retry due (null = nothing scheduled)
   posPushLastError String?   // short reason, max 300 chars, never a secret
   posPushFailedAt  DateTime? // the last retry failed too: staff must enter it by hand
+  posPushAcknowledgedAt DateTime? // staff pressed "Elle girdim" in the panel (29.11): no more POS alert
   createdAt       DateTime    @default(now())
   updatedAt       DateTime    @updatedAt
   confirmedAt     DateTime?

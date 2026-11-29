@@ -54,7 +54,19 @@ const MAX_NAMES = 3;
         <span class="text">
           <b>POS'a ulaşmayan sipariş — elle girin</b>
           @for (p of posFailures().slice(0, MAX_NAMES); track p.orderId) {
-            <span class="who">#{{ p.orderNumber || '—' }}</span>
+            <span class="who">
+              #{{ p.orderNumber || '—' }}
+              <button
+                type="button"
+                class="ack"
+                [disabled]="acking().has(p.orderId)"
+                (click)="acknowledge(p)"
+                [attr.aria-label]="'Sipariş #' + (p.orderNumber || '—') + ' elle girildi'"
+                data-testid="pos-ack"
+              >
+                Elle girdim
+              </button>
+            </span>
           }
           @if (posFailures().length > MAX_NAMES) {
             <span class="who">+{{ posFailures().length - MAX_NAMES }} sipariş daha</span>
@@ -98,6 +110,17 @@ const MAX_NAMES = 3;
       }
       .who {
         opacity: 0.9;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      button.ack {
+        padding: 2px 8px;
+        font-size: 12px;
+      }
+      button:disabled {
+        opacity: 0.6;
+        cursor: default;
       }
       button {
         border: 1px solid #fff;
@@ -127,6 +150,8 @@ export class HumanRequestAlertComponent implements OnInit, OnDestroy {
   readonly canAnswer = this.auth.hasRole(['OWNER', 'ADMIN', 'AGENT']);
   unseen = signal<HumanRequestDto[]>([]);
   posFailures = signal<PosFailureAlertDto[]>([]);
+  /** Orders whose "Elle girdim" is on its way (button disabled meanwhile). */
+  acking = signal<ReadonlySet<string>>(new Set());
   shownNames = computed(() => this.unseen().slice(0, MAX_NAMES));
   moreNames = computed(() => Math.max(0, this.unseen().length - MAX_NAMES));
   /** Rung alert keys ("h:<conversationId>" / "p:<orderId>") + last ring time, per browser session. */
@@ -161,6 +186,26 @@ export class HumanRequestAlertComponent implements OnInit, OnDestroy {
 
   openOrders(): void {
     this.router.navigate(['/orders']);
+  }
+
+  /** "Elle girdim": the order was entered into the POS by hand — it leaves the band (and stops ringing). */
+  acknowledge(p: PosFailureAlertDto): void {
+    if (this.acking().has(p.orderId)) return;
+    this.acking.update((s) => new Set(s).add(p.orderId));
+    const done = () =>
+      this.acking.update((s) => {
+        const n = new Set(s);
+        n.delete(p.orderId);
+        return n;
+      });
+    this.orders.acknowledgePosFailure(p.orderId).subscribe({
+      next: () => {
+        this.posFailures.update((list) => list.filter((x) => x.orderId !== p.orderId));
+        done();
+        this.afterPoll();
+      },
+      error: () => done(), // stays on the band; the next poll shows the truth
+    });
   }
 
   private poll(): void {
