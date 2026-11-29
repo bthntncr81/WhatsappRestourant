@@ -1217,7 +1217,7 @@ function onlyHumanWordAndFiller(t: string, word: RegExp): boolean {
  * The customer withdraws a request for a person: "boşver gerek kalmadı",
  * "tamam yetkiliye gerek yok", "never mind", "no need anymore".
  */
-export function isHumanRequestWithdrawn(raw: string): boolean {
+export function isHumanRequestWithdrawn(raw: string, opts: { bare?: boolean } = {}): boolean {
   const t = foldTr(raw).replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
   // Only a bare withdrawal ("boşver", "tamam gerek kalmadı", "never mind") or one
   // that names the person ("yetkiliye gerek yok", "no need for staff"); "soğana
@@ -1232,7 +1232,9 @@ export function isHumanRequestWithdrawn(raw: string): boolean {
     /\b(bosver\w*|gerek kalmadi|gerek yok|vazgectim|ihtiyac kalmadi|never ?mind|no need|not needed|its fine|it s fine|all good|forget it)\b/.test(t);
   const person = /\b(yetkili\w*|insan\w*|temsilci\w*|mudur\w*|personel\w*|aramaniz\w*|someone|somebody|staff|manager|person|human)\b/.test(t);
   const withdraw = /\b(gerek (yok|kalmadi)|vazgectim|bosver\w*|istemiyorum|never ?mind|no need|not needed|dont need|don t need|forget it|cancel)\b/.test(t);
-  return bare || (person && withdraw);
+  // `bare: false` (review 29.11 A9): a bare "gerek yok" may answer another
+  // question (an upsell, a sauce) — only a withdrawal that names the person.
+  return (opts.bare !== false && bare) || (person && withdraw);
 }
 
 /**

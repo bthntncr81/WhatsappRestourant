@@ -39,6 +39,7 @@ import { whatsappProviderService } from '../whatsapp-provider.service';
 import { chatbotService } from '../chatbot.service';
 import { whisperService } from '../nlu/whisper.service';
 import { TEMPLATES } from '../message-templates';
+import { humanHandoffService, HUMAN_FORWARDED_REPLY } from '../human-handoff.service';
 import type { GeoCheckResult, MessageDto, WhatsAppWebhookPayload } from '@whatres/shared';
 
 const fake = prismaClient as unknown as FakePrisma;
@@ -1990,4 +1991,67 @@ test('A1c: an explicit request inside the step answer is recorded AND the answer
   assert.ok(personRequested());
   assert.ok(said(b.sent, /ilettim\. Bu arada/), bodies(b.sent));
   assert.equal(b.order.deliveryAddress, null, 'the request is not stored as the address');
+});
+
+// ---------------------------------------------------------------- review 29.11 A9: an open request is not closed by another answer
+
+const OPEN_REQUEST = { humanRequestedAt: new Date(Date.now() - 60_000), humanRepliedAt: null, humanClosedAt: null };
+const lastBot = (text: string) => (a: any) => (a?.select?.text && a?.where?.direction === 'OUT' ? { text } : null);
+
+test('A9: a bare «gerek yok» to an upsell question declines the upsell and keeps the person request open; to the request reply it closes it', async () => {
+  const upsell = { flowSubState: 'UPSELL_OFFERED', flowMetadata: JSON.stringify({ upsellItemId: 'mi-kola', upsellItemName: 'Kola', upsellPrice: 50, upsellSource: 'rule' }) };
+  const s = setupFlow({ phase: 'ORDER_REVIEW', conv: { ...OPEN_REQUEST, ...upsell }, messageFindFirst: lastBot('Yanına bir Kola ister misiniz?') });
+  const closes = stub(humanHandoffService, 'close', async () => undefined);
+  await send('gerek yok');
+  assert.equal(closes.length, 0, `request closed by the upsell answer: ${bodies(s.sent)}`);
+  assert.ok(!said(s.sent, /Kola sepete eklendi/), bodies(s.sent));
+  resetAll();
+
+  setupFlow({ phase: 'ORDER_REVIEW', conv: { ...OPEN_REQUEST }, messageFindFirst: lastBot(HUMAN_FORWARDED_REPLY) });
+  const closes2 = stub(humanHandoffService, 'close', async () => undefined);
+  await send('gerek yok');
+  assert.equal(closes2.length, 1, 'the answer to "ilettim" closes it');
+  resetAll();
+
+  // naming the person closes it whatever the last question was
+  setupFlow({ phase: 'ORDER_REVIEW', conv: { ...OPEN_REQUEST, ...upsell }, messageFindFirst: lastBot('Yanına bir Kola ister misiniz?') });
+  const closes3 = stub(humanHandoffService, 'close', async () => undefined);
+  await send('yetkiliye gerek kalmadı');
+  assert.equal(closes3.length, 1);
+});
+
+test('A9: «iptal» cancels the order but keeps the person request open; «sıfırla» closes it', async () => {
+  const s = setupFlow({ phase: 'ORDER_REVIEW', conv: { ...OPEN_REQUEST } });
+  const closes = stub(humanHandoffService, 'close', async () => undefined);
+  await send('iptal');
+  assert.ok(cancelledNow(s), `order not cancelled: ${bodies(s.sent)}`);
+  assert.equal(closes.length, 0, 'iptal closed the person request');
+  resetAll();
+
+  setupFlow({ phase: 'ORDER_REVIEW', conv: { ...OPEN_REQUEST } });
+  const closes2 = stub(humanHandoffService, 'close', async () => undefined);
+  await send('sıfırla');
+  assert.equal(closes2.length, 1);
+});
+
+test('A9 (EN): a bare «no need» to an upsell keeps the person request open; «cancel» cancels the order and keeps it open; «no need for a manager» closes it', async () => {
+  const upsell = { flowSubState: 'UPSELL_OFFERED', flowMetadata: JSON.stringify({ upsellItemId: 'mi-kola', upsellItemName: 'Kola', upsellPrice: 50, upsellSource: 'rule' }) };
+  const s = setupFlow({ phase: 'ORDER_REVIEW', conv: { ...OPEN_REQUEST, ...upsell }, messageFindFirst: lastBot('Yanına bir Kola ister misiniz?') });
+  const closes = stub(humanHandoffService, 'close', async () => undefined);
+  await send('no need');
+  assert.equal(closes.length, 0, `request closed by the upsell answer: ${bodies(s.sent)}`);
+  assert.ok(!said(s.sent, /Kola sepete eklendi/), bodies(s.sent));
+  resetAll();
+
+  const c = setupFlow({ phase: 'ORDER_REVIEW', conv: { ...OPEN_REQUEST } });
+  const closes2 = stub(humanHandoffService, 'close', async () => undefined);
+  await send('cancel');
+  assert.ok(cancelledNow(c), `order not cancelled: ${bodies(c.sent)}`);
+  assert.equal(closes2.length, 0, 'cancel closed the person request');
+  resetAll();
+
+  setupFlow({ phase: 'ORDER_REVIEW', conv: { ...OPEN_REQUEST, ...upsell }, messageFindFirst: lastBot('Yanına bir Kola ister misiniz?') });
+  const closes3 = stub(humanHandoffService, 'close', async () => undefined);
+  await send('no need for a manager anymore');
+  assert.equal(closes3.length, 1);
 });
