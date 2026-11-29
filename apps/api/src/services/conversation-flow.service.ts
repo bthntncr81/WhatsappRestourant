@@ -547,7 +547,7 @@ export class ConversationFlowService {
       // Check if order is already confirmed (payment change scenario)
       const order = await prisma.order.findFirst({
         where: { id: orderId, tenantId },
-        select: { status: true, orderNumber: true },
+        select: { status: true, orderNumber: true, externalOrderId: true, posPushFailedAt: true },
       });
 
       if (order && order.status !== 'DRAFT') {
@@ -566,6 +566,9 @@ export class ConversationFlowService {
           data: { flowSubState: null },
         });
         await inboxService.updateConversationPhase(tenantId, conversationId, 'ORDER_CONFIRMED', null);
+        await this.warnStaffPaidOnlineAfterPos(tenantId, orderId, order).catch((error) =>
+          logger.warn({ error, tenantId, orderId }, 'Paid-online-after-POS staff notice failed'),
+        );
         return;
       }
 
@@ -603,6 +606,31 @@ export class ConversationFlowService {
       await whatsappService.sendText(tenantId, conversationId, TEMPLATES.paymentFailed);
       // Stay in PAYMENT_PENDING - user can retry or switch to cash
     }
+  }
+
+  /**
+   * Review 29.11: the order went to the POS as cash / card at the door and the
+   * customer paid online AFTERWARDS — the POS is not updated, so the courier
+   * would collect a second time. Staff get ONE notice (only for the order's
+   * first successful online payment; an addition payment of an order already
+   * paid online is no change). An order still waiting for a retry needs none:
+   * the next push carries the paid-online note. No customer data in it.
+   */
+  private async warnStaffPaidOnlineAfterPos(
+    tenantId: string,
+    orderId: string,
+    order: { orderNumber: number | null; externalOrderId: string | null; posPushFailedAt: Date | null },
+  ): Promise<void> {
+    // In the POS: pushed, or given up and entered by hand by staff.
+    if (!order.externalOrderId && !order.posPushFailedAt) return;
+    const online = await prisma.orderPayment.count({ where: { orderId, tenantId, method: 'CREDIT_CARD', status: 'SUCCESS' } });
+    if (online !== 1) return;
+    const no = order.orderNumber || 0;
+    await orderService.notifyStaff(
+      tenantId,
+      `*Sipariş #${no} ONLINE ÖDENDİ — POS'ta tahsil etmeyin*\n\nMüşteri ödemeyi sipariş POS'a gittikten sonra online yaptı. POS'taki ödeme yöntemi değişmedi: kapıda / kasada TAHSİL ETMEYİN.`,
+      `#${no} online odendi, tahsil etmeyin`,
+    );
   }
 
   // ==================== PHASE HANDLERS ====================
