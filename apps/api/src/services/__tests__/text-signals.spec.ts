@@ -636,3 +636,24 @@ test('review 29.11 third DÜŞÜK-7: «görüşürüz», «görüşmek üzere» 
   for (const t of ['görüşürüz, ama önce yetkiliyle görüşmek istiyorum', 'personelinizle görüşmek istiyorum, görüşmek üzere'])
     assert.ok(isHumanRequest(t), `request: ${t}`);
 });
+
+test('review 29.11 third DÜŞÜK-8: «bir insan lazım», «need a human», «müşteri hizmetlerine bağlanmak istiyorum», «müdüre bağlar mısınız», «beni arar mısınız», «aloo kimse yok mu», «agent please» are requests', async () => {
+  const { isHumanRequest, isExplicitHumanRequest } = await import('../nlu/flow-text-signals');
+  for (const t of ['bir insan lazım', 'bana bir insan lazım', 'insan istiyorum', 'need a human', 'I need a human', 'Is this a bot? I want a human', 'talk to human',
+    'can I speak to an agent', 'müşteri hizmetlerine bağlanmak istiyorum', 'müşteri hizmetlerinize bağlar mısınız', 'müdüre bağlar mısınız', 'müdür bey ile konuşabilir miyim',
+    'müdür hanımla görüşmek istiyorum', 'beni arar mısınız', 'beni arayabilir misiniz', 'aloo kimse yok mu', 'kimse yok mu', 'alo orada kimse var mı', 'agent please', 'agent'])
+    assert.ok(isHumanRequest(t), `request: ${t}`);
+  for (const t of ['bir insan lazım', 'need a human', 'müşteri hizmetlerine bağlanmak istiyorum', 'müdüre bağlar mısınız', 'agent please', 'aloo kimse yok mu'])
+    assert.ok(isExplicitHumanRequest(t), `explicit: ${t}`);
+  // still no request
+  for (const t of ['2 insan için menü istiyorum', 'iki insan lazım bu porsiyona', 'insan gibi bir pide lazım', 'Kola soğuk mudur?', 'kapıya gelince beni arar mısınız',
+    'kuryeniz beni arayabilir mi', 'evde kimse yok kapıya bırakın', 'agent menü', 'I want a manager pizza'])
+    assert.ok(!isHumanRequest(t), `not a request: ${t}`);
+  // a call back to fix the address is a request (not a delivery note), even at the address step
+  for (const t of ['Yanlış adres yazdım, beni arayın', 'adresi yanlış yazdım beni arar mısınız', 'adresim eksik kaldı beni arayın']) {
+    assert.ok(isHumanRequest(t), `request: ${t}`);
+    assert.ok(isExplicitHumanRequest(t), `explicit: ${t}`);
+  }
+  assert.ok(!isHumanRequest('adrese gelince beni arayın'));
+  assert.ok(!isExplicitHumanRequest('nakit, beni arayın'));
+});

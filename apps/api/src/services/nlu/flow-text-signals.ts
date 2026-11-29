@@ -1107,7 +1107,7 @@ export function isBareMenuMention(raw: string): boolean {
 // "yetkiliyle", "temsilciye"; never "sorumluluk", "temsilcilik", "operatörüm"
 // (an operator is counted only with a connect / talk verb, below).
 // STRONG: asks for a person by itself (with a request verb, or alone).
-const HUMAN_STRONG_TR = /\b(yetkili(ye|yle|le|yi|niz|nize|nizle|lerle|lerden|den)?|yetkili biri\w*|temsilci(ye|yle|le|yi|niz|nizle|den)?|mudurle|mudurunuz|mudurunuzle|mudurunuze|muduru|muduruyle|sorumlu(ya|yla|su|suyla|nuz|nuzla)?|canli destek|musteri hizmetleri|biri(yle|siyle) (gorus|konus)\w*|telefonla (gorus|konus)\w*|beni arayin|beni arasin)\b/;
+const HUMAN_STRONG_TR = /\b(yetkili(ye|yle|le|yi|niz|nize|nizle|lerle|lerden|den)?|yetkili biri\w*|temsilci(ye|yle|le|yi|niz|nizle|den)?|mudurle|mudure|mudur (bey|hanim)\w*|mudurunuz|mudurunuzle|mudurunuze|muduru|muduruyle|sorumlu(ya|yla|su|suyla|nuz|nuzla)?|canli destek|musteri hizmetler\w*|biri(yle|siyle) (gorus|konus)\w*|telefonla (gorus|konus)\w*|beni arayin|beni arasin|beni arar misiniz|beni arayabilir misiniz)\b/;
 // WEAK (review 29.11 A2): a person only with a TALK verb — "insan gibi pişmiş
 // 2 lahmacun", "2 insan için menü", "insan başı", "personel menü istiyorum",
 // "personeliniz çok ilgiliydi", "sen insan mısın" are not requests;
@@ -1125,7 +1125,7 @@ const HUMAN_FILLER = new Set(['lutfen', 'acil', 'hemen', 'bir', 'biri', 'ile', '
 const OPERATOR_REQUEST = /\boperator(e|le|la|u|un)?\b.*\b(bagla\w*|aktar\w*|konus\w*|gorus\w*|yonlendir\w*)|\b(bagla\w*|aktar\w*) .*\boperator/;
 // "manager" alone is a menu name ("Manager menü", "I want a manager pizza"):
 // only "talk to the manager", "a manager please", "manager" as the whole message.
-const HUMAN_REQUEST_EN = /\b(real person|real human|supervisor|representative|human agent|live agent|staff member|(talk|speak) (to|with) (someone|somebody|a person|a human|a real person|staff|the owner|the manager|a manager|your manager|an employee)|call me( back)?|customer service|live support|connect me( to (someone|somebody|a person|staff|the owner|a manager|a human))?|transfer me|put me through|(give|get) (me|us) (a|an|some|the) (person|human|employee|manager)|someone real|need to talk to the owner)\b|^ (a |the |your )?(real )?(human|manager|person)( please| now)? $|\b(want|need) (a|the|your) manager( please| now)? $/;
+const HUMAN_REQUEST_EN = /\b(real person|real human|supervisor|representative|human agent|live agent|staff member|(talk|speak) (to|with) (someone|somebody|a person|a human|a real person|staff|the owner|the manager|a manager|your manager|an employee)|call me( back)?|customer service|live support|connect me( to (someone|somebody|a person|staff|the owner|a manager|a human))?|transfer me|put me through|(give|get) (me|us) (a|an|some|the) (person|human|employee|manager)|someone real|need to talk to the owner|(talk|speak) (to|with) (a |an |the |your )?(human|agent|live agent)|(need|want) (a |an )?(real )?human)\b|^ (an? |live |human )?agent( please| pls| now)? $|^ (a |the |your )?(real )?(human|manager|person)( please| now)? $|\b(want|need) (a|the|your) manager( please| now)? $/;
 
 /** Every word but the request words is filler ("evet yetkili", "canlı destek lütfen"). */
 function onlyHumanWordAndFiller(t: string, word: RegExp): boolean {
@@ -1171,9 +1171,17 @@ function foldHumanText(raw: string): string {
   return ` ${foldTr(raw).replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim()} `;
 }
 
+/**
+ * "Yanlış adres yazdım, beni arayın", "adresim eksik, arar mısınız": a call
+ * back to fix the address is a request for a person, not a delivery note — the
+ * customer cannot fix a sent order alone (review 29.11 third, DÜŞÜK-8). The
+ * address word then gives no delivery context.
+ */
+const WRONG_ADDRESS = /\b(yanlis|hatali|eksik) adres\w*|\badres\w* (yanlis|hatali|eksik|degis\w*|duzelt\w*)/g;
+
 /** The call-me words of a delivery note are dropped; whatever else the message asks still counts. */
 function withoutCourierCall(t: string): string {
-  if (!COURIER_CALL.test(t)) return t;
+  if (!COURIER_CALL.test(t.replace(WRONG_ADDRESS, ' '))) return t;
   return ` ${t.replace(CALL_ME, ' ').replace(/\s+/g, ' ').trim()} `;
 }
 
@@ -1196,6 +1204,8 @@ export function isHumanRequest(raw: string): boolean {
  */
 export function isExplicitHumanRequest(raw: string): boolean {
   const t = foldHumanText(raw);
+  // "Yanlış adres yazdım, beni arayın" is no address / payment answer either
+  if (new RegExp(WRONG_ADDRESS.source).test(t) && humanRequestIn(withoutCourierCall(t))) return true;
   return humanRequestIn(` ${t.replace(CALL_ME, ' ').replace(/\s+/g, ' ').trim()} `);
 }
 
@@ -1250,6 +1260,11 @@ function humanRequestIn(t: string): boolean {
   if (HUMAN_REQUEST_EN.test(t)) return true;
   if (OPERATOR_REQUEST.test(t)) return true;
   if (HUMAN_WEAK_TR.test(t) && HUMAN_TALK_VERB.test(t)) return true;
+  // "bir insan lazım", "insan istiyorum" — the word right before the verb, never
+  // "2 insan için menü istiyorum", "insan gibi bir pide lazım" (DÜŞÜK-8)
+  if (/(?<!\b(\d+|iki|uc|dort|bes|alti) )\b(bir |gercek (bir )?)?insan (lazim|istiyorum|isterim|ariyorum)\b/.test(t)) return true;
+  // "aloo kimse yok mu", "orada kimse var mı"
+  if (/^ ((alo+|hey|merhaba|selam|ya|hocam|abi|pardon) )*(orada |orda )?kimse (yok mu|var mi)( ya| acaba| orada)? $/.test(t)) return true;
   // "bot değil insan olsun lütfen": a person instead of the bot
   if (/\b(bir |gercek (bir )?)?insan olsun\b/.test(t)) return true;
   if (PATRON_REQUEST.test(t) && (HUMAN_TALK_VERB.test(t) || HUMAN_REQUEST_VERB.test(t))) return true;
