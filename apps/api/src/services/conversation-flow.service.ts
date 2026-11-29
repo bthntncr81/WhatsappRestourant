@@ -65,6 +65,7 @@ import {
   LEGACY_INACTIVITY_WARNINGS,
   LEGACY_ORDER_NOTICE_TEMPLATES,
   LEGACY_TEXTS,
+  LEGACY_MIXED_TEXTS,
   GREETING_TEMPLATE_MARKER,
   textContainsAny,
   optionSelectionPrompt,
@@ -1777,12 +1778,12 @@ export class ConversationFlowService {
       );
 
       await this.sendText(ctx, TEMPLATES.orderItemAdded(result.itemName, 1));
-      await this.sendText(ctx, 'Yanında başka bir şey ister mısınız?');
+      await this.sendText(ctx, 'Yanında başka bir şey ister misiniz?');
 
       return 'ORDER_COLLECTING';
     } catch (error) {
       logger.error({ error, tenantId, menuItemId }, 'Failed to add favorite to order');
-      await this.sendText(ctx, 'Bu ürün şu anda müsait değil. Başka bir ürün denemek ister mısınız?');
+      await this.sendText(ctx, 'Bu ürün şu anda müsait değil. Başka bir ürün denemek ister misiniz?');
       return 'IDLE';
     }
   }
@@ -3769,6 +3770,8 @@ export class ConversationFlowService {
       LEGACY_TEXTS.menuNotAvailable,
       LEGACY_TEXTS.menuResumeBridge,
       LEGACY_TEXTS.inactivityResumed,
+      // Rows stored before the 29.11 «var mı» fix.
+      LEGACY_MIXED_TEXTS.menuMediaFooter,
     ]);
     try {
       const inAt = message.createdAt ? new Date(message.createdAt) : null;
