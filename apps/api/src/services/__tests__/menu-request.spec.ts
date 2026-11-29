@@ -1325,6 +1325,16 @@ test('human request (owner decision 28.11): staff-visible note, the bot answers 
   assert.equal(s.conv.phase, 'ORDER_REVIEW', 'the order step stays');
 });
 
+test('review 29.11 third DÜŞÜK-6: ORDER_REVIEW «evet, yetkiliyle görüşmek istiyorum» — the request is recorded AND the «evet» confirms the order (like «onayla, …»), never dropped', async () => {
+  const s = setupFlow({ phase: 'ORDER_REVIEW' });
+  const created: any[] = [];
+  fake.__handlers.message = { ...(fake.__handlers.message || {}), findFirst: async () => null, create: async (a: any) => (created.push(a.data), { id: 'm-sys' }) };
+  await send('evet, yetkiliyle görüşmek istiyorum');
+  assert.ok(created.some((d) => d.kind === 'SYSTEM' && String(d.text).startsWith('[insan-istegi]')), JSON.stringify(created));
+  assert.ok(said(s.sent, /^Talebinizi restoran ekibimize ilettim\.$/), bodies(s.sent));
+  assert.notEqual(s.conv.phase, 'ORDER_REVIEW', `the yes confirmed the order: ${bodies(s.sent)}`);
+});
+
 test('isHumanRequest: requests for a person, not other uses of the words', async () => {
   const { isHumanRequest } = await import('../nlu/flow-text-signals');
   for (const t of ['yetkili biriyle görüşmek istiyorum', 'bot değil insan olsun lütfen', 'canlı destek', 'destek', 'müdürle görüşebilir miyim', 'can I speak to a manager?', 'I want a real person', 'please call me back'])
