@@ -449,6 +449,7 @@ model Order {
   deliveryType    String?     // 'PICKUP' | 'DELIVERY'
   discountPercent Int?        // Gel al indirimi yüzdesi
   discountAmount  Decimal?    @db.Decimal(10, 2) // İndirim tutarı
+  deliveryFee     Decimal?    @db.Decimal(10, 2) // Courier fee the bot TOLD the customer (sent to the POS)
   rejectionReason String?     // Reason text when restaurant rejects
   externalOrderId String?     // POS order ID
   // POS push retry (28.11.2026): a failed push is retried by the worker 1, 5, 15 min later

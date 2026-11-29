@@ -31,6 +31,8 @@ export interface PosPayloadOrder {
   notes: string | null;
   /** 'CASH' | 'CREDIT_CARD' (card at the door AND paid online are both CREDIT_CARD here) */
   paymentMethod?: string | null;
+  /** Courier fee the bot told the customer (null = never told) */
+  deliveryFee?: unknown;
   totalPrice: unknown;
   discountAmount: unknown;
   items: PosPayloadOrderItem[];
@@ -63,6 +65,8 @@ export interface PosOrderPayload {
   source: 'VOICE' | 'WHATSAPP';
   items: PosPayloadItem[];
   discount?: number;
+  /** The courier fee the customer was told (delivery only); OtOrder otherwise applies its own default. */
+  deliveryFee?: number;
   /** OtOrder PaymentMethod: CASH / CREDIT_CARD (at the door or counter) / ONLINE (already paid online). */
   paymentMethod?: 'CASH' | 'CREDIT_CARD' | 'ONLINE';
   quotedTotal: number;
@@ -174,6 +178,9 @@ export function buildPosOrderPayload(
       items,
       // locationId is auto-resolved from IntegrationPartner in POS API
       discount: order.discountAmount ? Number(order.discountAmount) : undefined,
+      ...(order.deliveryType !== 'PICKUP' && order.deliveryFee != null && Number.isFinite(Number(order.deliveryFee)) && Number(order.deliveryFee) >= 0
+        ? { deliveryFee: Number(order.deliveryFee) }
+        : {}),
       ...(posPaymentMethod(order.paymentMethod, paidOnline) ? { paymentMethod: posPaymentMethod(order.paymentMethod, paidOnline) } : {}),
       quotedTotal: Number(order.totalPrice),
     },

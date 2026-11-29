@@ -121,3 +121,10 @@ test('payment method: cash / card at the door / paid online; a paid order never 
   assert.equal(buildPosOrderPayload(order({ paymentMethod: 'CREDIT_CARD' }), IDS, new Map(), true).payload.paymentMethod, 'ONLINE');
   assert.equal('paymentMethod' in buildPosOrderPayload(order(), IDS).payload, false, 'unknown → not sent (old body)');
 });
+
+test('courier fee: the fee the customer was told goes to the POS on delivery; never on pickup; not told → not sent', () => {
+  assert.equal(buildPosOrderPayload(order({ deliveryFee: 25 }), IDS).payload.deliveryFee, 25);
+  assert.equal(buildPosOrderPayload(order({ deliveryFee: 0 }), IDS).payload.deliveryFee, 0);
+  assert.equal('deliveryFee' in buildPosOrderPayload(order({ deliveryFee: 25, deliveryType: 'PICKUP' }), IDS).payload, false);
+  assert.equal('deliveryFee' in buildPosOrderPayload(order(), IDS).payload, false);
+});

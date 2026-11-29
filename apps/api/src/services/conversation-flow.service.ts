@@ -3080,6 +3080,18 @@ export class ConversationFlowService {
     return this.offerPaymentWithoutOnline(ctx, orderId);
   }
 
+  /**
+   * The courier fee the customer was just told is kept on the order and sent
+   * to the POS (29.11): without it OtOrder applies its own default fee and the
+   * kitchen / courier total differs from what the bot said. Never blocks.
+   */
+  private async recordToldDeliveryFee(orderId: string | null | undefined, fee: number | null | undefined): Promise<void> {
+    if (!orderId || fee == null || !Number.isFinite(Number(fee)) || Number(fee) < 0) return;
+    await prisma.order
+      .update({ where: { id: orderId }, data: { deliveryFee: Number(fee) } })
+      .catch((error) => logger.warn({ error, orderId }, 'Told delivery fee not recorded'));
+  }
+
   /** Online card payment is set up for the tenant (iyzico keys present). */
   private async onlinePaymentConfigured(tenantId: string): Promise<boolean> {
     const t = await prisma.tenant.findUnique({ where: { id: tenantId }, select: { iyzicoApiKey: true, iyzicoSecretKey: true } });
@@ -3416,6 +3428,7 @@ export class ConversationFlowService {
 
       const storeName = geoResult.nearestStore?.name || 'En yakın şube';
       const deliveryFee = geoResult.deliveryRule ? Number(geoResult.deliveryRule.deliveryFee) : 0;
+      await this.recordToldDeliveryFee(order?.id, deliveryFee);
       await this.sendText(ctx, TEMPLATES.locationConfirmed(storeName, deliveryFee, geoResult.distance));
 
       // Skip address collection — go straight to payment
@@ -3623,6 +3636,7 @@ export class ConversationFlowService {
     // Location confirmed - show delivery info and payment buttons
     const storeName = geoCheck.nearestStore?.name || 'En yakın şube';
     const deliveryFee = geoCheck.deliveryRule ? Number(geoCheck.deliveryRule.deliveryFee) : 0;
+    await this.recordToldDeliveryFee(order?.id, deliveryFee);
 
     await this.sendText(ctx, TEMPLATES.locationConfirmed(storeName, deliveryFee, geoCheck.distance));
 
@@ -5815,6 +5829,7 @@ export class ConversationFlowService {
       'Written delivery address accepted (no verified pin)',
     );
 
+    await this.recordToldDeliveryFee(order.id, terms.deliveryFee);
     await this.sendText(ctx, TEMPLATES.typedAddressAccepted(address, terms.store?.name ?? null, terms.deliveryFee));
     const tmpl = TEMPLATES.addressConfirmButtons;
     await whatsappService.sendInteractiveButtons(tenantId, conversationId, tmpl.body, tmpl.buttons);
