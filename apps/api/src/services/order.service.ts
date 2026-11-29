@@ -730,7 +730,7 @@ export class OrderService {
     // Staff must see special requests ("Ozel istek: ...") and delivery notes.
     const notesLine = order.notes ? `\nNot: ${order.notes}` : '';
     const verifyLine = typedAddress
-      ? '\n*DIKKAT: Konum paylasilmadi, yazili adres - teslimat bolgesini teyit edin.*'
+      ? '\n*DİKKAT: Konum paylaşılmadı, yazılı adres - teslimat bölgesini teyit edin.*'
       : '';
 
     // Text labels replace the emoji that used to carry the meaning here.

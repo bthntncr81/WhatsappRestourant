@@ -70,6 +70,8 @@ try {
     NODE_ENV: 'test',
     LOG_LEVEL: 'fatal',
     NODE_PATH: path.join(root, 'node_modules'),
+    // Specs that read source files (customer-text.spec) find them here: cwd is a temp dir.
+    API_SRC_DIR: apiSrc,
   };
   for (const k of ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'OPENAI_BASE_URL', 'AI_ROUTER_ENABLED']) delete env[k];
 

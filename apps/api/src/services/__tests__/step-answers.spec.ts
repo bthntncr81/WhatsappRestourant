@@ -213,7 +213,7 @@ function setup(s: Setup) {
     if (nluMode === 'add' && found && order) {
       order.items.push({ ...TAVUK, menuItemId: found.menuItemId, menuItemName: found.name });
       order.totalPrice += 250;
-      return { success: true, draftOrderId: order.id, itemsExtracted: true, confirmationMessage: `Siparisiniz:\n\n  1x ${found.name}` };
+      return { success: true, draftOrderId: order.id, itemsExtracted: true, confirmationMessage: `Siparişiniz:\n\n  1x ${found.name}` };
     }
     return { success: true, itemsExtracted: false, clarificationQuestion: null, confirmationMessage: null };
   });
@@ -454,7 +454,7 @@ test('ORDER_REVIEW: "kolayı çıkar" takes the removal route; an NLU that empti
     f.order.items.map((i: any) => i.menuItemName),
     ['Tavuk Döner Menü', 'Kola']
   );
-  assert.ok(said(f, /Hangi urunu/), bodies(f));
+  assert.ok(said(f, /Hangi ürünü/), bodies(f));
   assert.ok(asked(f, 'confirm_order'), bodies(f));
   assert.ok(!cancelled(f));
 });
@@ -477,7 +477,7 @@ test('UPSELL_OFFERED: a refusal never adds the offered item; "ekle" / "evet ekle
 test('DELIVERY_TYPE: "gel al istemiyorum" chooses nothing; "paket istemiyorum gel al" / "paket değil gel al" choose Gel Al', async () => {
   await each(['gel al istemiyorum'], { phase: 'DELIVERY_TYPE_SELECTION', order: { deliveryType: null } }, (f) => {
     assert.equal(f.order.deliveryType, null, bodies(f));
-    assert.ok(!said(f, /^Gel al secildi/), bodies(f));
+    assert.ok(!said(f, /^Gel al seçildi/), bodies(f));
     assert.ok(asked(f, 'delivery_type_pickup'), 'the question again');
   });
   await each(['paket istemiyorum gel al', 'paket değil gel al'], { phase: 'DELIVERY_TYPE_SELECTION', order: { deliveryType: null } }, (f, t) => {
@@ -498,11 +498,11 @@ test('PAYMENT_METHOD: the choice follows the last "no"; "kapıda kartla" is card
   await each(['kapıda kartla ödeyeceğim', 'kapıda nakit değil kartla'], { phase: 'PAYMENT_METHOD_SELECTION' }, (f, t) => {
     assert.equal(f.cardPayments.length, 0, `${t}: ${bodies(f)}`);
     assert.equal(f.statusChanges.length, 1, t);
-    assert.ok(said(f, /Odeme: Kapida kredi karti/), `${t}: card at the door: ${bodies(f)}`);
+    assert.ok(said(f, /Ödeme: Kapıda kredi kartı/), `${t}: card at the door: ${bodies(f)}`);
   });
   await each(['kart değil nakit'], { phase: 'PAYMENT_METHOD_SELECTION' }, (f) => {
     assert.equal(f.cardPayments.length, 0, bodies(f));
-    assert.ok(said(f, /Odeme: Kapida nakit/), bodies(f));
+    assert.ok(said(f, /Ödeme: Kapıda nakit/), bodies(f));
   });
   await each(['menü kartını atar mısınız', 'menü kartı'], { phase: 'PAYMENT_METHOD_SELECTION' }, (f, t) => {
     assert.ok(f.sent.some((m) => m.method === 'sendImage'), `${t}: menu expected: ${bodies(f)}`);
@@ -577,7 +577,7 @@ test('post-confirm steps: only an explicit edit naming a product reaches the NLU
   let f = setup({ phase: 'PAYMENT_METHOD_SELECTION' });
   await send('bir de kola ekle');
   assert.equal(f.nluCalls.length, 1, bodies(f));
-  assert.ok(said(f, /^Guncellendi! Guncel siparisiniz/), bodies(f));
+  assert.ok(said(f, /^Güncellendi! Güncel siparişiniz/), bodies(f));
   assert.equal(f.order.items.length, 2);
   assert.ok(asked(f, 'pay_cash'), 'the payment buttons again');
   resetAll();
@@ -586,7 +586,7 @@ test('post-confirm steps: only an explicit edit naming a product reaches the NLU
   await send('kolayı sil');
   assert.equal(f.orderCreates.length, 1, `the emptied cart is restored: ${bodies(f)}`);
   assert.equal(f.order.items.length, 1);
-  assert.ok(said(f, /^Hangi urunu cikaralim/), bodies(f));
+  assert.ok(said(f, /^Hangi ürünü çıkaralım/), bodies(f));
   assert.ok(!cancelled(f));
 });
 

@@ -59,7 +59,12 @@ import {
   TEMPLATES,
   TYPED_ADDRESS_NOTE,
   ADDRESS_ASK_MARKER,
+  LEGACY_ADDRESS_ASK_MARKER,
   LEGACY_INACTIVITY_WARNINGS,
+  LEGACY_ORDER_NOTICE_TEMPLATES,
+  LEGACY_TEXTS,
+  GREETING_TEMPLATE_MARKER,
+  textContainsAny,
   optionSelectionPrompt,
   stripTypedAddressNote as stripTypedAddressFlag,
 } from './message-templates';
@@ -136,6 +141,8 @@ const ORDER_NOTICE_PATTERNS: RegExp[] = [
   (n: number) => TEMPLATES.orderReady(n),
   (n: number) => TEMPLATES.orderDelivered(n),
   (n: number) => TEMPLATES.orderCancelledNotification(n),
+  // The same notices as stored before the 28.11.2026 spelling fix.
+  ...LEGACY_ORDER_NOTICE_TEMPLATES,
 ].map((tmpl) => {
   const escaped = tmpl(987654321)
     .split('987654321')
@@ -319,7 +326,7 @@ export class ConversationFlowService {
             where: { conversationId, tenantId, direction: 'OUT' },
             orderBy: { createdAt: 'desc' },
           });
-          if (!lastOut || lastOut.text !== TEMPLATES.storeClosed) {
+          if (!lastOut || (lastOut.text !== TEMPLATES.storeClosed && lastOut.text !== LEGACY_TEXTS.storeClosed)) {
             await this.sendText(ctx, TEMPLATES.storeClosed);
           }
           return;
@@ -477,7 +484,7 @@ export class ConversationFlowService {
     } catch (error) {
       logger.error({ error, tenantId, conversationId, phase: currentPhase }, 'Flow service error');
       // Never expose a raw/technical error to the customer.
-      await this.sendText(ctx, 'Kusura bakmayin, bunu isleyemedim. Ne yapmak istediginizi tekrar yazar misiniz?');
+      await this.sendText(ctx, 'Kusura bakmayın, bunu işleyemedim. Ne yapmak istediğinizi tekrar yazar mısınız?');
     }
   }
 
@@ -542,7 +549,7 @@ export class ConversationFlowService {
         await whatsappService.sendText(
           tenantId,
           conversationId,
-          'Online odeme basarisiz oldu. Mevcut odeme yonteminiz gecerli olmaya devam edecektir.',
+          'Online ödeme başarısız oldu. Mevcut ödeme yönteminiz geçerli olmaya devam edecektir.',
         );
         await prisma.conversation.update({
           where: { id: conversationId },
@@ -579,18 +586,18 @@ export class ConversationFlowService {
             return (await this.answerMenuRequest(fakeCtx, 'IDLE')) ?? this.handleIdle(fakeCtx);
           }
         }
-        await this.sendText(ctx, 'Sesli mesajinizi anlayamadim. Ne almak istediginizi yazar misiniz?');
+        await this.sendText(ctx, 'Sesli mesajınızı anlayamadım. Ne almak istediğinizi yazar mısınız?');
         return 'IDLE';
       }
       if (message.kind === 'IMAGE') {
-        await this.sendText(ctx, 'Gorseli okuyamiyorum. Ne almak istediginizi yazar misiniz?');
+        await this.sendText(ctx, 'Görseli okuyamıyorum. Ne almak istediğinizi yazar mısınız?');
       } else if (message.kind === 'LOCATION') {
         // The pin really is reused at the address step (getFreshGeoCheck).
         const open = await nluOrchestratorService.getOpenSpecialRequestQuestion(tenantId, conversationId);
-        await this.sendText(ctx, `${TEMPLATES.locationReceivedEarly}\n\n${open ?? 'Once ne yemek istersiniz?'}`);
+        await this.sendText(ctx, `${TEMPLATES.locationReceivedEarly}\n\n${open ?? 'Önce ne yemek istersiniz?'}`);
       } else {
         // CATCH-ALL FIX: an unreadable message type is not a greeting.
-        await this.sendText(ctx, 'Bu mesaj turunu okuyamadim. Ne yapmak istediginizi yazar misiniz?');
+        await this.sendText(ctx, 'Bu mesaj türünü okuyamadım. Ne yapmak istediğinizi yazar mısınız?');
       }
       return 'IDLE';
     }
@@ -619,7 +626,7 @@ export class ConversationFlowService {
         await this.sendText(ctx, TEMPLATES.broadcastOptOutConfirmed);
       } catch (err) {
         logger.warn({ err }, 'Broadcast opt-out failed');
-        await this.sendText(ctx, 'Kampanya bildirimleri kapatildi.');
+        await this.sendText(ctx, 'Kampanya bildirimleri kapatıldı.');
       }
       return 'IDLE';
     }
@@ -654,7 +661,7 @@ export class ConversationFlowService {
 
     // Help request
     if (!hasOrderSignal && this.matchesKeyword(text, HELP_KEYWORDS)) {
-      await this.sendText(ctx, 'Tabii, yardimci olayim. Ne yemek istersiniz ya da menu hakkinda neyi merak ediyorsunuz?');
+      await this.sendText(ctx, 'Tabii, yardımcı olayım. Ne yemek istersiniz ya da menü hakkında neyi merak ediyorsunuz?');
       return 'IDLE';
     }
 
@@ -739,7 +746,7 @@ export class ConversationFlowService {
           await this.sendText(ctx, addResult.clarificationQuestion);
           return 'IDLE';
         }
-        await this.sendGreetingOnce(ctx, 'Buyurun, nasil yardimci olabilirim?');
+        await this.sendGreetingOnce(ctx, 'Buyurun, nasıl yardımcı olabilirim?');
         return 'IDLE';
       }
     }
@@ -804,7 +811,7 @@ export class ConversationFlowService {
         await this.sendText(ctx, result.clarificationQuestion);
         return 'ORDER_COLLECTING';
       }
-      await this.sendGreetingOnce(ctx, 'Buyurun, nasil yardimci olabilirim?');
+      await this.sendGreetingOnce(ctx, 'Buyurun, nasıl yardımcı olabilirim?');
       return 'IDLE';
     }
 
@@ -838,7 +845,7 @@ export class ConversationFlowService {
       // Supports two UI shapes: top-level `closed: string[]` (settings) and per-day `closed: boolean` (onboarding).
       if (closedDays.includes(today) || daySchedule?.closed === true) {
         const nextOpen = this.getNextOpenDay(wh, today);
-        await this.sendText(ctx, `Bugun kapali gunumuz. ${nextOpen}\n\nCalisma saatlerimiz:\n${this.formatWorkingHours(wh)}`);
+        await this.sendText(ctx, `Bugün kapalı günümüz. ${nextOpen}\n\nÇalışma saatlerimiz:\n${this.formatWorkingHours(wh)}`);
         return true;
       }
 
@@ -851,7 +858,7 @@ export class ConversationFlowService {
           ? currentTime >= open && currentTime < close
           : currentTime >= open || currentTime < close;
         if (!isOpenNow) {
-          await this.sendText(ctx, `Su an siparis alamiyoruz. Bugunun calisma saati: ${open} - ${close}\n\nCalisma saatlerimiz:\n${this.formatWorkingHours(wh)}`);
+          await this.sendText(ctx, `Şu an sipariş alamıyoruz. Bugünün çalışma saati: ${open} - ${close}\n\nÇalışma saatlerimiz:\n${this.formatWorkingHours(wh)}`);
           return true;
         }
       }
@@ -859,9 +866,9 @@ export class ConversationFlowService {
 
     // Busy mode check
     if (tenant?.isBusy) {
-      const estimate = tenant.busyEstimateMinutes ? `Tahmini teslimat suresi: ~${tenant.busyEstimateMinutes} dakika.` : '';
+      const estimate = tenant.busyEstimateMinutes ? `Tahmini teslimat süresi: ~${tenant.busyEstimateMinutes} dakika.` : '';
       const custom = tenant.busyMessage || '';
-      const busyText = `Su an yogun bir donemimiz var. ${estimate} ${custom}\n\nSiparis vermeye devam edebilirsiniz.`.trim();
+      const busyText = `Şu an yoğun bir dönemimiz var. ${estimate} ${custom}\n\nSipariş vermeye devam edebilirsiniz.`.trim();
       await this.sendText(ctx, busyText);
     }
 
@@ -1104,7 +1111,7 @@ export class ConversationFlowService {
             where: { id: conversationId },
             data: { flowSubState: null, flowMetadata: null },
           });
-          await this.sendText(ctx, 'Tamam, ekleme kaydedildi! Baska bir istegininiz olursa yazabilirsiniz.');
+          await this.sendText(ctx, 'Tamam, ekleme kaydedildi! Başka bir isteğiniz olursa yazabilirsiniz.');
           return 'ORDER_COLLECTING';
         }
 
@@ -1114,7 +1121,7 @@ export class ConversationFlowService {
             where: { id: conversationId },
             data: { flowSubState: null, flowMetadata: null },
           });
-          await this.sendText(ctx, 'Ekleme iptal edildi. Baska bir istegininiz var mi?');
+          await this.sendText(ctx, 'Ekleme iptal edildi. Başka bir isteğiniz var mı?');
           return 'ORDER_COLLECTING';
         }
 
@@ -1150,7 +1157,7 @@ export class ConversationFlowService {
           await this.sendText(ctx, addResult.clarificationQuestion);
           return 'IDLE';
         }
-        await this.sendGreetingOnce(ctx, 'Buyurun, baska ne yapabilirim?');
+        await this.sendGreetingOnce(ctx, 'Buyurun, başka ne yapabilirim?');
         return 'IDLE';
       }
     }
@@ -1189,11 +1196,11 @@ export class ConversationFlowService {
             return (await this.answerMenuRequest(fakeCtx, 'ORDER_COLLECTING')) ?? this.handleOrderCollecting(fakeCtx);
           }
         }
-        await this.sendText(ctx, 'Sesli mesajinizi anlayamadim. Ne eklemek istediginizi yazar misiniz?');
+        await this.sendText(ctx, 'Sesli mesajınızı anlayamadım. Ne eklemek istediğinizi yazar mısınız?');
         return 'ORDER_COLLECTING';
       }
       if (message.kind === 'IMAGE') {
-        await this.sendText(ctx, 'Gorseli okuyamiyorum. Ne eklemek istediginizi yazar misiniz?');
+        await this.sendText(ctx, 'Görseli okuyamıyorum. Ne eklemek istediğinizi yazar mısınız?');
       }
       return 'ORDER_COLLECTING';
     }
@@ -1331,11 +1338,11 @@ export class ConversationFlowService {
           const voiceCtx = { ...ctx, message: { ...message, kind: 'TEXT' as const, text: transcribed } };
           return (await this.answerMenuRequest(voiceCtx, 'ORDER_REVIEW')) ?? this.handleOrderReview(voiceCtx);
         }
-        await this.sendText(ctx, 'Sesli mesajinizi anlayamadim. Siparisinizi onaylamak icin asagidaki *Onayla* butonunu kullanabilirsiniz.');
+        await this.sendText(ctx, 'Sesli mesajınızı anlayamadım. Siparişinizi onaylamak için aşağıdaki *Onayla* butonunu kullanabilirsiniz.');
       } else if (message.kind === 'LOCATION') {
         await this.sendText(ctx, TEMPLATES.locationReceivedEarly);
       } else if (message.kind === 'IMAGE') {
-        await this.sendText(ctx, 'Gorseli okuyamiyorum. Siparisinizde degisiklik varsa yazabilirsiniz.');
+        await this.sendText(ctx, 'Görseli okuyamıyorum. Siparişinizde değişiklik varsa yazabilirsiniz.');
       }
       const current = await this.getActiveOrder(ctx);
       if (message.kind !== 'VOICE' && current && current.items.length > 0) {
@@ -1433,7 +1440,7 @@ export class ConversationFlowService {
           tenantId, conversationId, 'ORDER_REVIEW', restoredOrder.id,
         );
 
-        await this.sendText(ctx, 'Hangi urunu siparisinizden cikaralim? Lutfen urun adini belirtin.');
+        await this.sendText(ctx, 'Hangi ürünü siparişinizden çıkaralım? Lütfen ürün adını belirtin.');
         const summary = this.buildOrderSummary(restoredOrder);
         await this.sendOrderConfirmButtons(ctx, summary);
         return 'ORDER_REVIEW';
@@ -1462,7 +1469,7 @@ export class ConversationFlowService {
       ((leadWord === 'hayir' || leadWord.startsWith('degis')) &&
         !(await this.confirmTextNamesItem(ctx, message.text || '')))
     ) {
-      await this.sendText(ctx, 'Tabii, siparisinizde neyi degistirelim?');
+      await this.sendText(ctx, 'Tabii, siparişinizde neyi değiştirelim?');
       return 'ORDER_COLLECTING';
     }
 
@@ -1668,7 +1675,7 @@ export class ConversationFlowService {
       }
     } else {
       // Unrecognized response — remind
-      await this.sendText(ctx, 'Lutfen butonlardan birini secin.');
+      await this.sendText(ctx, 'Lütfen butonlardan birini seçin.');
       return 'ORDER_REVIEW';
     }
 
@@ -1738,12 +1745,12 @@ export class ConversationFlowService {
       );
 
       await this.sendText(ctx, TEMPLATES.orderItemAdded(result.itemName, 1));
-      await this.sendText(ctx, 'Yaninda baska bir sey ister misiniz?');
+      await this.sendText(ctx, 'Yanında başka bir şey ister mısınız?');
 
       return 'ORDER_COLLECTING';
     } catch (error) {
       logger.error({ error, tenantId, menuItemId }, 'Failed to add favorite to order');
-      await this.sendText(ctx, 'Bu urun su anda musait degil. Baska bir urun denemek ister misiniz?');
+      await this.sendText(ctx, 'Bu ürün şu anda müsait değil. Başka bir ürün denemek ister mısınız?');
       return 'IDLE';
     }
   }
@@ -1829,10 +1836,10 @@ export class ConversationFlowService {
         // "kapiya getirin" / "kapiya birakin" is also the delivery choice itself.
         if (this.isDeliveryIntent(text) || foldTr(raw).includes('kapiya')) {
           await prisma.order.update({ where: { id: order.id }, data: { deliveryType: 'DELIVERY' } });
-          await this.sendText(ctx, 'Teslimat notunuzu aldim.');
+          await this.sendText(ctx, 'Teslimat notunuzu aldım.');
           return this.proceedToAddressFlow(ctx);
         }
-        await this.sendText(ctx, 'Teslimat notunuzu aldim.');
+        await this.sendText(ctx, 'Teslimat notunuzu aldım.');
         return this.proceedToDeliveryTypeSelection(ctx);
       }
     }
@@ -1861,7 +1868,7 @@ export class ConversationFlowService {
     await whatsappService.sendInteractiveButtons(
       ctx.tenantId,
       ctx.conversationId,
-      'Lutfen "Gel Al" veya "Paket Servis" seceneklerinden birini secin:',
+      'Lütfen "Gel Al" veya "Paket Servis" seçeneklerinden birini seçin:',
       [
         { id: 'delivery_type_pickup', title: 'Gel Al' },
         { id: 'delivery_type_delivery', title: 'Paket Servis' },
@@ -1981,7 +1988,7 @@ export class ConversationFlowService {
 
     // 2. Other message kinds
     if (message.kind === 'IMAGE') {
-      await this.sendText(ctx, 'Gorseli okuyamiyorum. Konumunuzu paylasabilir ya da acik adresinizi yazabilirsiniz.');
+      await this.sendText(ctx, 'Görseli okuyamıyorum. Konumunuzu paylaşabilir ya da açık adresinizi yazabilirsiniz.');
       return 'LOCATION_REQUEST';
     }
     if (message.kind === 'VOICE') {
@@ -1990,7 +1997,7 @@ export class ConversationFlowService {
         const voiceCtx = { ...ctx, message: { ...message, kind: 'TEXT' as const, text: transcribed } };
         return (await this.answerMenuRequest(voiceCtx, 'LOCATION_REQUEST')) ?? this.handleLocationRequest(voiceCtx);
       }
-      await this.sendText(ctx, 'Sesli mesajinizi anlayamadim. Konumunuzu paylasabilir ya da acik adresinizi yazabilirsiniz.');
+      await this.sendText(ctx, 'Sesli mesajınızı anlayamadım. Konumunuzu paylaşabilir ya da açık adresinizi yazabilirsiniz.');
       return 'LOCATION_REQUEST';
     }
     if (message.kind !== 'TEXT' || !raw) {
@@ -2243,7 +2250,7 @@ export class ConversationFlowService {
           where: { id: conversationId },
           data: { flowSubState: null },
         });
-        await this.sendText(ctx, 'Online odeme iptal edildi. Mevcut odeme yonteminiz gecerlidir.');
+        await this.sendText(ctx, 'Online ödeme iptal edildi. Mevcut ödeme yönteminiz geçerlidir.');
         return 'ORDER_CONFIRMED';
       }
       // Remind about payment link
@@ -2281,13 +2288,13 @@ export class ConversationFlowService {
             data: { status: 'CANCELLED' },
           });
           await inboxService.updateConversationPhase(tenantId, conversationId, 'IDLE', null);
-          await this.sendText(ctx, 'Siparisiniz iptal edildi.\nYeni siparis icin istediginiz urunleri yazabilirsiniz.');
+          await this.sendText(ctx, 'Siparişiniz iptal edildi.\nYeni sipariş için istediğiniz ürünleri yazabilirsiniz.');
           return 'IDLE';
         } else {
           // Order already confirmed/preparing — block cancel
           await this.sendText(
             ctx,
-            'Siparisiniz hazirlaniyor. Bu asamada iptal yapilamaz.\nYardim icin *"destek"* yazabilirsiniz.',
+            'Siparişiniz hazırlanıyor. Bu aşamada iptal yapılamaz.\nYardım için *"destek"* yazabilirsiniz.',
           );
           return 'ORDER_CONFIRMED';
         }
@@ -2323,7 +2330,7 @@ export class ConversationFlowService {
 
     if (!rating) {
       // Unrecognized — remind
-      await this.sendText(ctx, 'Lutfen 1-5 arasi bir puan verin veya butonlardan secim yapin.');
+      await this.sendText(ctx, 'Lütfen 1-5 arası bir puan verin veya butonlardan seçim yapın.');
       return 'ORDER_CONFIRMED';
     }
 
@@ -2374,7 +2381,7 @@ export class ConversationFlowService {
     const text = (ctx.message.text || '').trim();
 
     if (!text) {
-      await this.sendText(ctx, 'Lutfen yazili mesaj gonderin.');
+      await this.sendText(ctx, 'Lütfen yazılı mesaj gönderin.');
       return 'ORDER_CONFIRMED';
     }
 
@@ -2477,7 +2484,7 @@ export class ConversationFlowService {
     }
 
     // Unrecognized response — remind
-    await this.sendText(ctx, 'Lutfen butonlardan birini secin.');
+    await this.sendText(ctx, 'Lütfen butonlardan birini seçin.');
     return 'ORDER_CONFIRMED';
   }
 
@@ -2527,13 +2534,13 @@ export class ConversationFlowService {
       paymentMethod: 'CASH',
     });
 
-    const locationText = isPickup ? 'Kasada nakit' : 'Kapida nakit';
+    const locationText = isPickup ? 'Kasada nakit' : 'Kapıda nakit';
     await this.sendText(
       ctx,
-      `*Siparisiniz alindi!*\n\n` +
-      `Siparis No: #${pendingOrder.orderNumber || 0}\n` +
-      `Odeme: ${locationText}\n` +
-      `Restoran onayiniz bekleniyor...`,
+      `*Siparişiniz alındı!*\n\n` +
+      `Sipariş No: #${pendingOrder.orderNumber || 0}\n` +
+      `Ödeme: ${locationText}\n` +
+      `Restoran onayınız bekleniyor...`,
     );
     await inboxService.updateConversationPhase(tenantId, conversationId, 'ORDER_CONFIRMED', null);
     return 'ORDER_CONFIRMED';
@@ -2559,13 +2566,13 @@ export class ConversationFlowService {
       paymentMethod: 'CREDIT_CARD',
     });
 
-    const locationText = isPickup ? 'Kasada kredi karti' : 'Kapida kredi karti';
+    const locationText = isPickup ? 'Kasada kredi kartı' : 'Kapıda kredi kartı';
     await this.sendText(
       ctx,
-      `*Siparisiniz alindi!*\n\n` +
-      `Siparis No: #${pendingOrder.orderNumber || 0}\n` +
-      `Odeme: ${locationText}\n` +
-      `Restoran onayiniz bekleniyor...`,
+      `*Siparişiniz alındı!*\n\n` +
+      `Sipariş No: #${pendingOrder.orderNumber || 0}\n` +
+      `Ödeme: ${locationText}\n` +
+      `Restoran onayınız bekleniyor...`,
     );
     await inboxService.updateConversationPhase(tenantId, conversationId, 'ORDER_CONFIRMED', null);
     return 'ORDER_CONFIRMED';
@@ -2595,11 +2602,11 @@ export class ConversationFlowService {
     } catch (error) {
       const errMsg = error instanceof Error ? error.message : String(error);
       logger.error({ error: errMsg, tenantId, orderId }, 'Failed to create payment link');
-      await this.sendText(ctx, `Odeme linki olusturulamadi: ${errMsg}\nNakit odemek icin "nakit" yazin.`);
+      await this.sendText(ctx, `Ödeme linki oluşturulamadı: ${errMsg}\nNakit ödemek için "nakit" yazın.`);
       return 'PAYMENT_METHOD_SELECTION';
     }
 
-    await this.sendText(ctx, 'Odeme linki olusturulamadi. Nakit odemek icin "nakit" yazin.');
+    await this.sendText(ctx, 'Ödeme linki oluşturulamadı. Nakit ödemek için "nakit" yazın.');
     return 'PAYMENT_METHOD_SELECTION';
   }
 
@@ -2649,7 +2656,7 @@ export class ConversationFlowService {
     if (!order.deliveryAddress) {
       // --- Sub-state: waiting for address text ---
       if (message.kind !== 'TEXT' || !text) {
-        await this.sendText(ctx, 'Lutfen teslimat adresinizi metin olarak yazin.');
+        await this.sendText(ctx, 'Lütfen teslimat adresinizi metin olarak yazın.');
         return 'ADDRESS_COLLECTION';
       }
       if (isUndoLastChangeIntent(raw) === 'undo') {
@@ -2658,7 +2665,7 @@ export class ConversationFlowService {
       }
       if (classifyAddressText(raw).kind === 'directions') {
         await this.appendOrderNote(order, `Teslimat notu: ${raw}`);
-        await this.sendText(ctx, `Teslimat notunuzu aldim.\n\n${TEMPLATES.addressRequest}`);
+        await this.sendText(ctx, `Teslimat notunuzu aldım.\n\n${TEMPLATES.addressRequest}`);
         return 'ADDRESS_COLLECTION';
       }
       // "tamam yaziyorum", "bir saniye", a question: the address is still coming.
@@ -2706,7 +2713,7 @@ export class ConversationFlowService {
             where: { id: ctx.conversationId },
             data: { flowSubState: null },
           });
-          await this.sendText(ctx, 'Adresinizi aldik. Simdi odeme yontemini secelim.');
+          await this.sendText(ctx, 'Adresinizi aldık. Şimdi ödeme yöntemini seçelim.');
           await this.sendPaymentButtons(ctx);
           return 'PAYMENT_METHOD_SELECTION';
         }
@@ -2746,7 +2753,7 @@ export class ConversationFlowService {
         const tmpl = TEMPLATES.addressConfirmButtons;
         if (classifyAddressText(raw).kind === 'directions') {
           await this.appendOrderNote(order, `Teslimat notu: ${raw}`);
-          await this.sendText(ctx, 'Teslimat notunuzu aldim.');
+          await this.sendText(ctx, 'Teslimat notunuzu aldım.');
           await whatsappService.sendInteractiveButtons(ctx.tenantId, ctx.conversationId, tmpl.body, tmpl.buttons);
           return 'ADDRESS_COLLECTION';
         }
@@ -2875,7 +2882,7 @@ export class ConversationFlowService {
         });
       }
 
-      const storeName = geoResult.nearestStore?.name || 'En yakin sube';
+      const storeName = geoResult.nearestStore?.name || 'En yakın şube';
       const deliveryFee = geoResult.deliveryRule ? Number(geoResult.deliveryRule.deliveryFee) : 0;
       await this.sendText(ctx, TEMPLATES.locationConfirmed(storeName, deliveryFee, geoResult.distance));
 
@@ -2990,14 +2997,14 @@ export class ConversationFlowService {
       if (buttonId === 'addr_name_ev') {
         name = 'Ev';
       } else if (buttonId === 'addr_name_is') {
-        name = 'Is';
+        name = 'İş';
       } else if (buttonId === 'addr_name_diger') {
         // "Diger" selected — ask to type a custom name
         await prisma.conversation.update({
           where: { id: conversationId },
           data: { flowSubState: 'WAITING_ADDRESS_NAME_CUSTOM' },
         });
-        await this.sendText(ctx, 'Adres icin bir isim yazin (ornek: _Annemin Evi_, _Ofis_):');
+        await this.sendText(ctx, 'Adres için bir isim yazın (örnek: _Annemin Evi_, _Ofis_):');
         return 'ADDRESS_SAVE_PROMPT';
       } else if (message.kind === 'TEXT' && text) {
         name = (message.text || '').trim();
@@ -3022,7 +3029,7 @@ export class ConversationFlowService {
 
     if (subState === 'WAITING_ADDRESS_NAME_CUSTOM') {
       if (message.kind !== 'TEXT' || !text) {
-        await this.sendText(ctx, 'Lutfen adres icin bir isim yazin:');
+        await this.sendText(ctx, 'Lütfen adres için bir isim yazın:');
         return 'ADDRESS_SAVE_PROMPT';
       }
       const customName = (message.text || '').trim();
@@ -3070,7 +3077,7 @@ export class ConversationFlowService {
     }
 
     // Location confirmed - show delivery info and payment buttons
-    const storeName = geoCheck.nearestStore?.name || 'En yakin sube';
+    const storeName = geoCheck.nearestStore?.name || 'En yakın şube';
     const deliveryFee = geoCheck.deliveryRule ? Number(geoCheck.deliveryRule.deliveryFee) : 0;
 
     await this.sendText(ctx, TEMPLATES.locationConfirmed(storeName, deliveryFee, geoCheck.distance));
@@ -3106,7 +3113,7 @@ export class ConversationFlowService {
       select: { status: true, orderNumber: true },
     });
 
-    if (!parentOrder) return 'Ana siparis bulunamadi. Lutfen yeni siparis verin.';
+    if (!parentOrder) return 'Ana sipariş bulunamadı. Lütfen yeni sipariş verin.';
 
     // DELIVERED or CANCELLED -> cannot add
     if (parentOrder.status === 'DELIVERED' || parentOrder.status === 'CANCELLED') {
@@ -3178,9 +3185,9 @@ export class ConversationFlowService {
     // "type this" tutorial.
     const order = await this.getActiveOrder(ctx);
     if (order && order.items.length > 0) {
-      await this.sendText(ctx, 'Bunu su an net cikaramadim. Siparisinize eklemek istediginiz baska bir sey var mi?');
+      await this.sendText(ctx, 'Bunu şu an net çıkaramadım. Siparişinize eklemek istediğiniz başka bir şey var mı?');
     } else {
-      await this.sendText(ctx, 'Bunu su an net cikaramadim. Bugun canin ne cekiyor, yardimci olayim?');
+      await this.sendText(ctx, 'Bunu şu an net çıkaramadım. Bugün canın ne çekiyor, yardımcı olayım?');
     }
   }
 
@@ -3333,7 +3340,8 @@ export class ConversationFlowService {
           conversationId: ctx.conversationId,
           tenantId: ctx.tenantId,
           direction: 'OUT',
-          text: { contains: GREETING_MARKER },
+          // new spelling + the ASCII rows sent before 28.11.2026 (GREETING_MARKER)
+          ...textContainsAny(GREETING_TEMPLATE_MARKER, GREETING_MARKER),
         },
         select: { id: true },
       });
@@ -3391,14 +3399,14 @@ export class ConversationFlowService {
         }
         const lead =
           cls.kind === 'directions'
-            ? 'Teslimat notunuzu aldim, siparisinize ekleyecegim.'
-            : 'Adresinizi teslimat adiminda alacagim.';
-        await this.sendText(ctx, `${lead} ${open ?? 'Once ne siparis etmek istediginizi yazar misiniz?'}`);
+            ? 'Teslimat notunuzu aldım, siparişinize ekleyeceğim.'
+            : 'Adresinizi teslimat adımında alacağım.';
+        await this.sendText(ctx, `${lead} ${open ?? 'Önce ne sipariş etmek istediğinizi yazar mısınız?'}`);
         return true;
       }
       if (cls.kind === 'directions') {
         await this.appendOrderNote(order, `Teslimat notu: ${rawText.trim()}`);
-        await this.sendText(ctx, 'Teslimat notunuzu aldim, teslimat adiminda kullanacagim.');
+        await this.sendText(ctx, 'Teslimat notunuzu aldım, teslimat adımında kullanacağım.');
         return true;
       }
       // Do not lose the address: park it on the draft so the address step can
@@ -3412,7 +3420,7 @@ export class ConversationFlowService {
     } catch (error) {
       logger.warn({ error, conversationId: ctx.conversationId }, 'Failed to park early address');
     }
-    await this.sendText(ctx, 'Adres bilginizi not aldim, teslimat adiminda kullanacagim.');
+    await this.sendText(ctx, 'Adres bilginizi not aldım, teslimat adımında kullanacağım.');
     return true;
   }
 
@@ -3663,6 +3671,12 @@ export class ConversationFlowService {
       TEMPLATES.inactivityWarning,
       ...LEGACY_INACTIVITY_WARNINGS,
       TEMPLATES.inactivityResumed,
+      // Rows stored before the 28.11.2026 spelling fix.
+      LEGACY_TEXTS.menuMediaIntro,
+      LEGACY_TEXTS.menuMediaFooter,
+      LEGACY_TEXTS.menuNotAvailable,
+      LEGACY_TEXTS.menuResumeBridge,
+      LEGACY_TEXTS.inactivityResumed,
     ]);
     try {
       const inAt = message.createdAt ? new Date(message.createdAt) : null;
@@ -3748,7 +3762,7 @@ export class ConversationFlowService {
       if (orderTotal < minBasketInfo.minBasket) {
         await this.sendText(
           ctx,
-          `Not: Minimum siparis tutari ${minBasketInfo.minBasket.toFixed(2)} TL. Mevcut sepetiniz: ${orderTotal.toFixed(2)} TL`,
+          `Not: Minimum sipariş tutarı ${minBasketInfo.minBasket.toFixed(2)} TL. Mevcut sepetiniz: ${orderTotal.toFixed(2)} TL`,
         );
       }
     } catch (error) {
@@ -3782,15 +3796,15 @@ export class ConversationFlowService {
 
   private formatWorkingHours(wh: any): string {
     const dayLabels: Record<string, string> = {
-      mon: 'Pazartesi', tue: 'Sali', wed: 'Carsamba', thu: 'Persembe',
+      mon: 'Pazartesi', tue: 'Salı', wed: 'Çarşamba', thu: 'Perşembe',
       fri: 'Cuma', sat: 'Cumartesi', sun: 'Pazar',
     };
     const closedDays: string[] = Array.isArray(wh.closed) ? wh.closed : [];
     const days = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
     return days.map(d => {
       const s = wh[d];
-      if (closedDays.includes(d) || s?.closed === true) return `${dayLabels[d]}: Kapali`;
-      if (s?.allDay === true || (s?.open && s.open === s.close)) return `${dayLabels[d]}: 24 Saat Acik`;
+      if (closedDays.includes(d) || s?.closed === true) return `${dayLabels[d]}: Kapalı`;
+      if (s?.allDay === true || (s?.open && s.open === s.close)) return `${dayLabels[d]}: 24 Saat Açık`;
       if (s?.open && s?.close) return `${dayLabels[d]}: ${s.open} - ${s.close}`;
       return `${dayLabels[d]}: -`;
     }).join('\n');
@@ -3798,7 +3812,7 @@ export class ConversationFlowService {
 
   private getNextOpenDay(wh: any, currentDay: string): string {
     const dayLabels: Record<string, string> = {
-      mon: 'Pazartesi', tue: 'Sali', wed: 'Carsamba', thu: 'Persembe',
+      mon: 'Pazartesi', tue: 'Salı', wed: 'Çarşamba', thu: 'Perşembe',
       fri: 'Cuma', sat: 'Cumartesi', sun: 'Pazar',
     };
     const days = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
@@ -3808,8 +3822,8 @@ export class ConversationFlowService {
       const nextDay = days[(startIdx + i) % 7];
       const s = wh[nextDay];
       if (closedDays.includes(nextDay) || s?.closed === true) continue;
-      if (s?.allDay === true) return `Bir sonraki acilis: ${dayLabels[nextDay]} (24 saat acik)`;
-      if (s?.open) return `Bir sonraki acilis: ${dayLabels[nextDay]} ${s.open}`;
+      if (s?.allDay === true) return `Bir sonraki açılış: ${dayLabels[nextDay]} (24 saat açık)`;
+      if (s?.open) return `Bir sonraki açılış: ${dayLabels[nextDay]} ${s.open}`;
     }
     return '';
   }
@@ -3850,11 +3864,11 @@ export class ConversationFlowService {
       await whatsappService.sendInteractiveButtons(
         ctx.tenantId,
         ctx.conversationId,
-        'Odeme yontemini secin:',
+        'Ödeme yöntemini seçin:',
         [
           { id: 'pay_cash', title: 'Nakit (kasada)' },
           { id: 'pay_card_door', title: 'Kart (kasada)' },
-          { id: 'pay_card_online', title: 'Online Kredi Karti' },
+          { id: 'pay_card_online', title: 'Online Kredi Kartı' },
         ],
       );
     } else {
@@ -3946,7 +3960,7 @@ export class ConversationFlowService {
     if (!draft || draft.items.length === 0) {
       // CATCH-ALL FIX: nothing to add is not a reason to greet again.
       if (!(await this.answerConversationally(ctx, ctx.message.text || ''))) {
-        await this.sendText(ctx, 'Siparisinize eklenecek bir sey bulamadim. Ne eklemek istersiniz?');
+        await this.sendText(ctx, 'Siparişinize eklenecek bir şey bulamadım. Ne eklemek istersiniz?');
       }
       return 'IDLE';
     }
@@ -4049,7 +4063,7 @@ export class ConversationFlowService {
     // Already paid online — nothing to change
     const wasOnline = await this.wasOriginalPaymentOnline(tenantId, activeOrder.id);
     if (wasOnline) {
-      await this.sendText(ctx, 'Siparisiniz zaten online odeme ile onaylandi.');
+      await this.sendText(ctx, 'Siparişiniz zaten online ödeme ile onaylandı.');
       return 'ORDER_CONFIRMED';
     }
 
@@ -4087,7 +4101,7 @@ export class ConversationFlowService {
       logger.warn({ err: errMsg, tenantId, orderId: activeOrder.id }, 'Payment change link creation failed');
     }
 
-    await this.sendText(ctx, 'Online odeme linki olusturulamadi. Mevcut odeme yonteminiz gecerli olmaya devam edecektir.');
+    await this.sendText(ctx, 'Online ödeme linki oluşturulamadı. Mevcut ödeme yönteminiz geçerli olmaya devam edecektir.');
     return 'ORDER_CONFIRMED';
   }
 
@@ -4174,7 +4188,7 @@ export class ConversationFlowService {
     if (beforeOrder && before.length > 0 && (!afterOrder || afterOrder.items.length === 0)) {
       const restored = await this.recreateDraft(ctx, { ...beforeOrder, totalPrice: beforeTotal, notes: beforeNotes }, before, phase);
       logger.warn({ tenantId, conversationId, phase }, 'Mid-flow NLU emptied the cart — draft restored');
-      await this.sendText(ctx, `Hangi urunu cikaralim? Lutfen urun adini yazin.\n\n${this.buildOrderSummary(restored)}`);
+      await this.sendText(ctx, `Hangi ürünü çıkaralım? Lütfen ürün adını yazın.\n\n${this.buildOrderSummary(restored)}`);
       return { handled: true };
     }
 
@@ -4229,7 +4243,7 @@ export class ConversationFlowService {
       }
       await this.sendText(
         ctx,
-        `Guncellendi! Guncel siparisiniz:\n\n${this.buildOrderSummary(afterOrder)}\n\n${TEMPLATES.midFlowUndoHint}`,
+        `Güncellendi! Güncel siparişiniz:\n\n${this.buildOrderSummary(afterOrder)}\n\n${TEMPLATES.midFlowUndoHint}`,
       );
       return { handled: true };
     }
@@ -4285,7 +4299,7 @@ export class ConversationFlowService {
     const mid = await this.runMidFlowEdit(ctx, phase, pending.text);
     if (mid.nextPhase) return mid.nextPhase;
     if (!mid.handled) {
-      await this.sendText(ctx, 'Bu urunu siparisinize ekleyemedim. Eklemek istediginiz urunun adini yazar misiniz?');
+      await this.sendText(ctx, 'Bu ürünü siparişinize ekleyemedim. Eklemek istediğiniz ürünün adını yazar mısınız?');
     }
     return this.repromptCurrentStep(ctx, phase);
   }
@@ -4548,7 +4562,7 @@ export class ConversationFlowService {
 
     const restored = await this.getActiveOrder(ctx);
     let reply = TEMPLATES.midFlowUndoDone(this.buildOrderSummary(restored || draft), remaining.length > 0);
-    if (kind === 'soft') reply += '\n\nSiparisin tamamini iptal etmek isterseniz *iptal* yazin.';
+    if (kind === 'soft') reply += '\n\nSiparişin tamamını iptal etmek isterseniz *iptal* yazın.';
     await this.sendText(ctx, reply);
     return this.repromptCurrentStep(ctx, phase);
   }
@@ -4669,7 +4683,7 @@ export class ConversationFlowService {
       case 'ADDRESS_SAVE_PROMPT': {
         const sub = ctx.conversation.flowSubState || 'WAITING_SAVE_CONFIRM';
         if (sub === 'WAITING_ADDRESS_NAME_CUSTOM') {
-          await this.sendText(ctx, 'Lutfen adres icin bir isim yazin:');
+          await this.sendText(ctx, 'Lütfen adres için bir isim yazın:');
         } else {
           const tmpl = sub === 'WAITING_ADDRESS_NAME' ? TEMPLATES.askAddressNameButtons : TEMPLATES.askSaveAddressButtons;
           await whatsappService.sendInteractiveButtons(tenantId, conversationId, tmpl.body, tmpl.buttons);
@@ -5001,7 +5015,7 @@ export class ConversationFlowService {
           conversationId: ctx.conversationId,
           tenantId: ctx.tenantId,
           direction: 'OUT',
-          text: { contains: ADDRESS_ASK_MARKER },
+          ...textContainsAny(ADDRESS_ASK_MARKER, LEGACY_ADDRESS_ASK_MARKER),
           ...(order?.createdAt ? { createdAt: { gte: new Date(order.createdAt) } } : {}),
         },
         select: { id: true },
@@ -5149,11 +5163,11 @@ export class ConversationFlowService {
       await prisma.order.update({ where: { id: order.id }, data: updateData });
       await this.sendText(
         ctx,
-        `${prefix}Gel al secildi! %${tenant.pickupDiscountPercent} indirim uygulandı (${discountAmount.toFixed(2)} TL indirim). Yeni toplam: ${newTotal.toFixed(2)} TL`,
+        `${prefix}Gel al seçildi! %${tenant.pickupDiscountPercent} indirim uygulandı (${discountAmount.toFixed(2)} TL indirim). Yeni toplam: ${newTotal.toFixed(2)} TL`,
       );
     } else {
       await prisma.order.update({ where: { id: order.id }, data: updateData });
-      await this.sendText(ctx, `${prefix}Gel al secildi!`);
+      await this.sendText(ctx, `${prefix}Gel al seçildi!`);
     }
 
     // Skip address flow — go directly to payment
@@ -5329,14 +5343,14 @@ export class ConversationFlowService {
             data: { flowSubState: 'OPTION_SELECTION', activeOrderId: r.draftOrderId || ctx.conversation.activeOrderId },
           });
           await inboxService.updateConversationPhase(tenantId, conversationId, 'ORDER_COLLECTING');
-          await this.sendText(ctx, 'Az once yazdiginiz siparise devam edelim.');
+          await this.sendText(ctx, 'Az önce yazdığınız siparişe devam edelim.');
           await this.sendOptionSelectionList(ctx, r.pendingOptionSelection);
           replayed = true;
         } else if (r.draftOrderId && r.confirmationMessage) {
           await inboxService.updateConversationPhase(tenantId, conversationId, 'ORDER_REVIEW', r.draftOrderId);
           ctx.conversation.activeOrderId = r.draftOrderId;
           ctx.conversation.phase = 'ORDER_REVIEW';
-          await this.sendText(ctx, 'Az once yazdiginiz siparisi ozel isteginizle birlikte hazirladim, kontrol edip onaylar misiniz?');
+          await this.sendText(ctx, 'Az önce yazdığınız siparişi özel isteğinizle birlikte hazırladım, kontrol edip onaylar mısınız?');
           await this.sendOrderConfirmButtons(ctx, r.confirmationMessage);
           await this.checkMinBasketWarning(ctx, r.draftOrderId);
           replayed = true;

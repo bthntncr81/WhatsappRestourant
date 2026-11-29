@@ -198,7 +198,7 @@ function setupFlow(s: FlowSetup) {
       success: true,
       draftOrderId: order?.id,
       itemsExtracted: true,
-      confirmationMessage: "Siparisiniz:\n\n  2x 2'li Pizza Menü",
+      confirmationMessage: "Siparişiniz:\n\n  2x 2'li Pizza Menü",
     };
   });
 
@@ -340,7 +340,7 @@ test('IDLE: "menüyü görebilir miyim" gets the menu (media + footer), stays ID
   const s = setupFlow({ phase: 'IDLE', order: null });
   await send('menüyü görebilir miyim');
   expectMenuWithFooter(s);
-  assert.ok(said(s.sent, /^Menumuze goz atin/));
+  assert.ok(said(s.sent, /^Menümüze göz atın/));
   assert.equal(s.conv.phase, 'IDLE');
 });
 
@@ -357,7 +357,7 @@ test('IDLE: forms the old ≤3-word check missed ("merhaba menü", "menüyü gö
 test('IDLE: no menu media uploaded → the existing menuNotAvailable note', async () => {
   const s = setupFlow({ phase: 'IDLE', order: null, media: [] });
   await send('menü');
-  assert.ok(said(s.sent, /Menu gorseli henuz yuklenmemis/), bodies(s.sent));
+  assert.ok(said(s.sent, /Menü görseli henüz yüklenmemiş/), bodies(s.sent));
   assert.equal(s.nluCalls.length, 0);
 });
 
@@ -394,7 +394,7 @@ test('ORDER_COLLECTING: "2\'li Pizza Menü" is an order — it reaches the NLU/c
   assert.equal(s.nluCalls.length, 1, bodies(s.sent));
   assert.equal(s.order.items.length, 2);
   assert.ok(!s.sent.some((m) => m.method === 'sendImage'), bodies(s.sent));
-  assert.ok(!said(s.sent, /^Menumuze goz atin/));
+  assert.ok(!said(s.sent, /^Menümüze göz atın/));
 });
 
 test('ORDER_REVIEW: "pizza menü" is an order too — NLU, not the menu dump', async () => {
@@ -569,7 +569,7 @@ test('ADDRESS_SAVE_PROMPT (every sub-state): no SavedAddress, no name, the same 
     [null, 'tamam menüyü göster', hasButton('save_address_yes')],
     ['WAITING_SAVE_CONFIRM', 'tamam menüyü göster', hasButton('save_address_yes')],
     ['WAITING_ADDRESS_NAME', 'menü', hasButton('addr_name_ev')],
-    ['WAITING_ADDRESS_NAME_CUSTOM', 'menüyü görebilir miyim', (m) => /adres icin bir isim yazin/.test(m.body)],
+    ['WAITING_ADDRESS_NAME_CUSTOM', 'menüyü görebilir miyim', (m) => /adres için bir isim yazın/.test(m.body)],
   ];
   for (const [sub, text, isQuestion] of cases) {
     const s = setupFlow({
@@ -639,7 +639,7 @@ test('SURVEY_RATING / SURVEY_COMMENT / BROADCAST_OPT_IN_ASKED: menu, survey clos
     assert.equal(s.surveys.length, 0, `${sub}: rating written`);
     assert.equal(s.comments.length, 0, `${sub}: comment written`);
     assert.equal(s.optIns.length, 0, `${sub}: campaign consent written`);
-    assert.ok(!said(s.sent, /1-5 arasi|butonlardan birini/), `${sub}: ${bodies(s.sent)}`);
+    assert.ok(!said(s.sent, /1-5 arası|butonlardan birini/), `${sub}: ${bodies(s.sent)}`);
     assert.equal(s.conv.flowSubState, null, `${sub}: sub-state cleared`);
     assert.equal(s.conv.flowMetadata, null, `${sub}: metadata cleared`);
     assert.equal(s.conv.phase, 'IDLE', `${sub}: phase`);
@@ -715,7 +715,7 @@ test('a list reply titled "Menü" is NOT intercepted: it selects the option', as
   };
   await send('Menü', { type: 'interactive', interactive: { type: 'list_reply', listReply: { id: 'opt_Menü', title: 'Menü' } } } as any);
   assert.ok(!s.sent.some((m) => m.method === 'sendImage'), bodies(s.sent));
-  assert.ok(!said(s.sent, /^Menumuze goz atin/));
+  assert.ok(!said(s.sent, /^Menümüze göz atın/));
   assert.equal(updates[0]?.data?.optionsJson?.[0]?.optionName, 'Menü', 'the option was selected');
   assert.ok(s.sent.some((m) => m.method === 'sendListMessage' && /1\. Pizza/.test(m.body)), bodies(s.sent));
 });
@@ -876,7 +876,7 @@ test('a cart summary naming "2\'li Pizza Menü" is no clarification: a bare "men
     messageFindMany: () => [
       {
         kind: 'TEXT',
-        text: "Siparisiniz:\n\n  1x 2'li Pizza Menü\n\nOnayliyor musunuz?",
+        text: "Siparişiniz:\n\n  1x 2'li Pizza Menü\n\nOnayliyor musunuz?",
         payloadJson: { isSystemMessage: true, interactive: { buttons: [{ id: 'confirm_order', title: 'Onayla' }] } },
       },
     ],
@@ -945,7 +945,7 @@ test('outside working hours: a menu request in a free state gets the hours text,
     const s = setupFlow({ phase, order: null });
     closedToday();
     await send('menü');
-    assert.ok(said(s.sent, /Bugun kapali gunumuz/), `${phase}: ${bodies(s.sent)}`);
+    assert.ok(said(s.sent, /Bugün kapalı günümüz/), `${phase}: ${bodies(s.sent)}`);
     assert.ok(!s.sent.some((m) => m.method === 'sendImage'), `${phase}: menu sent while closed`);
     assert.ok(!s.sent.some((m) => m.body === FOOTER), `${phase}: order-inviting footer sent while closed`);
     assert.equal(s.conv.phase, 'IDLE');
@@ -959,7 +959,7 @@ test('outside working hours: KVKK first contact + "menü" → the notice, then t
   closedToday();
   await send('menüyü görebilir miyim');
   assert.match(s.sent[0]?.body ?? '', /kişisel verileriniz işlenmektedir/);
-  assert.ok(said(s.sent, /Bugun kapali gunumuz/), bodies(s.sent));
+  assert.ok(said(s.sent, /Bugün kapalı günümüz/), bodies(s.sent));
   assert.ok(!s.sent.some((m) => m.method === 'sendImage'), bodies(s.sent));
 });
 
@@ -977,7 +977,7 @@ test('SEAMLESS_ADDITION: an order-status notice sent after the clarification is 
   });
   await send('menü');
   expectMenuThenSameStep(s, (m) => m.body === clarification);
-  assert.ok(!said(s.sent, /onaylandi|hazirlaniyor/i), `a status notice was re-sent: ${bodies(s.sent)}`);
+  assert.ok(!said(s.sent, /onayland[ıi]|haz[ıi]rlan[ıi]yor/i), `a status notice was re-sent: ${bodies(s.sent)}`);
 });
 
 test('ORDER_REVIEW with no draft left: menu + footer, phase IDLE — never a dangling bridge', async () => {
@@ -1042,7 +1042,7 @@ function resetAll() {
 }
 const cancelledNow = (s: Flow) =>
   s.sent.some((m) => m.body === TEMPLATES.orderCancelled) || writes('order', 'updateMany').length > 0;
-const EDIT_PROMPT = /siparisinizde neyi degistirelim/;
+const EDIT_PROMPT = /siparişinizde neyi değiştirelim/;
 
 test('B1 ADDRESS_COLLECTION confirm: "hayır doğru değil" / "doğru değil" / "yanlış adres" re-open the address; no save question', async () => {
   for (const text of ['hayır doğru değil', 'doğru değil', 'yanlış adres', 'hayir dogru degil', 'dogru degil']) {
@@ -1155,7 +1155,7 @@ test('B5: "sil" is only the delete verb at every other cancel check (option list
       pendingPayment: { checkoutFormUrl: 'https://pay.test/change', createdAt: new Date().toISOString() },
     });
     await send(text);
-    assert.equal(said(s.sent, /Online odeme iptal edildi/), cancels, `${text}: ${bodies(s.sent)}`);
+    assert.equal(said(s.sent, /Online ödeme iptal edildi/), cancels, `${text}: ${bodies(s.sent)}`);
     assert.equal(s.conv.flowSubState, cancels ? null : 'PAYMENT_CHANGE_PENDING', text);
     resetAll();
   }
@@ -1173,7 +1173,7 @@ test('B5: "sil" is only the delete verb at every other cancel check (option list
     s = setupFlow({ phase: 'ORDER_CONFIRMED', order: draftOrder({ status: 'PENDING_CONFIRMATION' }) });
     await send(text);
     assert.equal(s.order.status, cancels ? 'CANCELLED' : 'PENDING_CONFIRMATION', `${text}: ${bodies(s.sent)}`);
-    assert.equal(said(s.sent, /Siparisiniz iptal edildi/), cancels, `${text}: ${bodies(s.sent)}`);
+    assert.equal(said(s.sent, /Siparişiniz iptal edildi/), cancels, `${text}: ${bodies(s.sent)}`);
     resetAll();
   }
 });
@@ -1183,7 +1183,7 @@ test('B2 BROADCAST_OPT_IN_ASKED: a compliment, a greeting or a refusal is never 
     const s = setupFlow({ phase: 'ORDER_CONFIRMED', order: null, conv: { flowSubState: 'BROADCAST_OPT_IN_ASKED' } });
     await send(text);
     assert.equal(s.optIns.length, 0, `${text}: ${JSON.stringify(s.optIns)}`);
-    assert.ok(said(s.sent, /butonlardan birini secin/), `${text}: ${bodies(s.sent)}`);
+    assert.ok(said(s.sent, /butonlardan birini seçin/), `${text}: ${bodies(s.sent)}`);
     assert.equal(s.conv.flowSubState, 'BROADCAST_OPT_IN_ASKED', text);
     resetAll();
   }

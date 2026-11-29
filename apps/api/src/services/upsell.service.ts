@@ -267,7 +267,7 @@ export class UpsellService {
     if (previousCount > 0) {
       return `${name}${suggestion.itemName}'i unuttun sanki :) sadece ${price}!`;
     }
-    return `${name}${currentItemNames[0]} yanina ${suggestion.itemName} ne gider be! ${price}`;
+    return `${name}${currentItemNames[0]} yanına ${suggestion.itemName} ne gider be! ${price}`;
   }
 
   /**
