@@ -1931,3 +1931,63 @@ test('rerun 28.11: in an option step "seven up" is no delivery word ("s-eve-n"),
   await send('paket servis olsun');
   assert.ok(said(s2.sent, /Önce paketteki seçimi tamamlayalım/), bodies(s2.sent));
 });
+
+// ---------------------------------------------------------------- review 29.11 A1: delivery notes are no person request
+
+const personRequested = () =>
+  writes('conversation', 'updateMany').some((c) => c.args?.data && 'humanRequestedAt' in c.args.data) ||
+  writes('message', 'create').some((c) => String(c.args?.data?.text || '').startsWith('[insan-istegi]'));
+
+test('A1: at the address step "…, zili çalmayın beni arayın" is the address (with its note), no person request, no staff alarm', async () => {
+  for (const text of ['Gül sokak no 5 daire 3, zili çalmayın beni arayın', 'Atatürk cad. No:12 Kat 3 zil bozuk beni arayın', 'Gül sk no 5 site girişinde beni arayın']) {
+    const s = setupFlow({ phase: 'ADDRESS_COLLECTION' });
+    await send(text);
+    assert.ok(!personRequested(), `person request: ${text}`);
+    assert.ok(!said(s.sent, /Talebinizi restoran ekibimize ilettim/), bodies(s.sent));
+    assert.ok(String(s.order.deliveryAddress || '').includes(text.split(/[, ]/)[0]), `address not taken: ${text} → ${s.order.deliveryAddress} ${bodies(s.sent)}`);
+    resetAll();
+  }
+});
+
+test('A1: «kapıyı çalmayın beni arayın», «zil bozuk beni arayın», «site girişinde beni arayın», «kuryeniz beni arasın» at the location / address steps: no person request', async () => {
+  for (const phase of ['LOCATION_REQUEST', 'ADDRESS_COLLECTION'] as const) {
+    for (const text of ['kapıyı çalmayın beni arayın', 'zil bozuk beni arayın', 'site girişinde beni arayın', 'kuryeniz beni arasın']) {
+      setupFlow({ phase });
+      await send(text);
+      assert.ok(!personRequested(), `${phase}: ${text}`);
+      resetAll();
+    }
+  }
+});
+
+test('A1: at the payment step «nakit, beni arayın» is cash (order submitted), no person request', async () => {
+  const s = setupFlow({ phase: 'PAYMENT_METHOD_SELECTION' });
+  stub(orderService, 'setPendingConfirmation', async () => ({ orderNumber: 12, totalPrice: 640 }));
+  await send('nakit, beni arayın');
+  assert.ok(!personRequested(), bodies(s.sent));
+  assert.equal(s.cashPayments.length, 1, `cash not taken: ${bodies(s.sent)}`);
+  assert.ok(said(s.sent, /Siparişiniz alındı/), bodies(s.sent));
+});
+
+test('A1c: an explicit request inside the step answer is recorded AND the answer is processed (never swallowed)', async () => {
+  const s = setupFlow({ phase: 'ADDRESS_COLLECTION' });
+  await send('Gül sokak no 5 daire 3, yetkiliyle görüşmek istiyorum');
+  assert.ok(personRequested(), 'request recorded');
+  assert.ok(said(s.sent, /^Talebinizi restoran ekibimize ilettim\.$/), bodies(s.sent));
+  assert.equal(s.order.deliveryAddress, 'Gül sokak no 5 daire 3', bodies(s.sent));
+  resetAll();
+
+  const p = setupFlow({ phase: 'PAYMENT_METHOD_SELECTION' });
+  stub(orderService, 'setPendingConfirmation', async () => ({ orderNumber: 12, totalPrice: 640 }));
+  await send('nakit ve yetkiliyle görüşmek istiyorum');
+  assert.ok(personRequested());
+  assert.equal(p.cashPayments.length, 1, bodies(p.sent));
+  resetAll();
+
+  // a bare request still gets the full answer and nothing else
+  const b = setupFlow({ phase: 'ADDRESS_COLLECTION' });
+  await send('yetkiliyle görüşmek istiyorum');
+  assert.ok(personRequested());
+  assert.ok(said(b.sent, /ilettim\. Bu arada/), bodies(b.sent));
+  assert.equal(b.order.deliveryAddress, null, 'the request is not stored as the address');
+});

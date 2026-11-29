@@ -25,6 +25,8 @@ import {
   isExplicitMidFlowEdit,
   isExplicitRefusalReply,
   isHumanRequest,
+  isExplicitHumanRequest,
+  humanRequestRemainder,
   hasNegatedAddVerb,
   isLocationRefusal,
   hasAddressEvidence,
@@ -84,7 +86,13 @@ import { createLogger } from '../logger';
 import { customerLanguageService } from './customer-language.service';
 import { turkishNlpService } from './nlu/turkish-nlp.service';
 import redis from '../db/redis';
-import { humanHandoffService, isClosedByWorkingHours, HUMAN_CLOSED_REPLY } from './human-handoff.service';
+import {
+  humanHandoffService,
+  isClosedByWorkingHours,
+  HUMAN_CLOSED_REPLY,
+  HUMAN_FORWARDED_REPLY,
+  HUMAN_FORWARDED_SHORT,
+} from './human-handoff.service';
 import { parseConfiguredOptionSwap, parseOptionalToggle, type SwapLine, type ToggleLine } from './nlu/option-swap';
 import { findPackSwitch, parsePackName } from './nlu/pack-switch';
 import { computeEffectivePrice } from './nlu/orchestrator.service';
@@ -209,6 +217,11 @@ const PRE_ORDER_PIN_MAX_AGE_MS = 2 * 60 * 60 * 1000;
 // Undo stack for cart changes made after the order was confirmed.
 const MID_FLOW_UNDO_MAX = 3;
 const MID_FLOW_UNDO_TTL_MS = 30 * 60 * 1000; // inactivity cancels a draft after ~15 min anyway
+
+/** Steps whose answer is an address / a pin / a payment: only an explicit request for a person counts there. */
+const HUMAN_STRICT_PHASES: ConversationPhase[] = [
+  'LOCATION_REQUEST', 'ADDRESS_SELECTION', 'ADDRESS_COLLECTION', 'ADDRESS_SAVE_PROMPT', 'PAYMENT_METHOD_SELECTION', 'PAYMENT_PENDING',
+];
 
 interface FlowContext {
   tenantId: string;
@@ -475,11 +488,29 @@ export class ConversationFlowService {
       ) {
         await humanHandoffService.close(tenantId, conversationId).catch(() => undefined);
       }
-      if (message.kind === 'TEXT' && message.text && conversation.flowSubState !== 'SURVEY_COMMENT' && isHumanRequest(message.text)) {
-        await this.handleHumanRequest(ctx, message.text);
-        // "2 lahmacun ve yetkiliyle görüşmek istiyorum": the request is recorded
-        // AND the order part goes on through the phase handler (review 28.11)
-        if (!(await this.confirmTextNamesItem(ctx, message.text))) return;
+      // At the address / location / payment steps only an explicit request
+      // counts: "zili çalmayın beni arayın", "nakit, beni arayın" are the
+      // step's answer (review 29.11 A1).
+      const strictStep = HUMAN_STRICT_PHASES.includes(currentPhase);
+      if (
+        message.kind === 'TEXT' && message.text && conversation.flowSubState !== 'SURVEY_COMMENT' &&
+        (strictStep ? isExplicitHumanRequest(message.text) : isHumanRequest(message.text))
+      ) {
+        // The request is recorded AND the rest of the message goes on through
+        // the phase handler — never swallowed (review 28.11 / 29.11 A1c):
+        // "2 lahmacun ve yetkiliyle görüşmek istiyorum" (the whole text to the
+        // NLU), "Gül sokak no 5, yetkiliyle görüşmek istiyorum" (the address),
+        // "nakit ve yetkiliyle görüşmek istiyorum" (the payment).
+        const rest = strictStep
+          ? humanRequestRemainder(message.text)
+          : (await this.confirmTextNamesItem(ctx, message.text))
+            ? message.text
+            : currentPhase === 'IDLE'
+              ? ''
+              : humanRequestRemainder(message.text);
+        await this.handleHumanRequest(ctx, message.text, { continues: !!rest });
+        if (!rest) return;
+        if (rest !== message.text) ctx.message = { ...message, text: rest };
       }
 
       // Menu request — answered in EVERY phase, before a phase handler can take
@@ -6511,7 +6542,7 @@ export class ConversationFlowService {
    * The bot stays on — the order can go on (owner decision 28.11). At most
    * one staff notice per 30 minutes per conversation.
    */
-  private async handleHumanRequest(ctx: FlowContext, raw: string): Promise<void> {
+  private async handleHumanRequest(ctx: FlowContext, raw: string, opts: { continues?: boolean } = {}): Promise<void> {
     const { tenantId, conversationId, conversation } = ctx;
     const since = new Date(Date.now() - 30 * 60 * 1000);
     const recent = await prisma.message.findFirst({
@@ -6550,7 +6581,9 @@ export class ConversationFlowService {
       ctx,
       closedNow
         ? HUMAN_CLOSED_REPLY
-        : 'Talebinizi restoran ekibimize ilettim. Bu arada siparişinizle ilgilenmeye devam edebilirim; ne yapmak istersiniz?',
+        : opts.continues
+          ? HUMAN_FORWARDED_SHORT // the step's own answer follows
+          : HUMAN_FORWARDED_REPLY,
     );
   }
 

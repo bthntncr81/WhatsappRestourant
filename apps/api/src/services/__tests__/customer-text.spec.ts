@@ -457,3 +457,9 @@ test('totals said after an upsell and on the placed order read in English', () =
     'Order no: #12|Order amount: 640.00 TL',
   );
 });
+
+test('review 29.11 A1c: the short «ilettim» reply has its English text', async () => {
+  const { HUMAN_FORWARDED_SHORT, HUMAN_FORWARDED_REPLY } = await import('../human-handoff.service');
+  assert.equal(toEnglish(HUMAN_FORWARDED_SHORT), 'I have passed your request to our restaurant team.');
+  assert.match(toEnglish(HUMAN_FORWARDED_REPLY), /^I have passed your request to our restaurant team\. Meanwhile I can keep helping/);
+});

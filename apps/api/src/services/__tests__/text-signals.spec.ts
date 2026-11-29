@@ -634,3 +634,38 @@ test('review 29.11 A2 (EN): "manager" / "human" alone in a sentence are no reque
   for (const t of ['I want to talk to a manager', 'I want to speak with your manager', 'connect me to a manager', 'can I talk to a human', 'human please', 'is there a manager?', 'I need a real person'])
     assert.ok(isHumanRequest(t), `request: ${t}`);
 });
+
+test('review 29.11 A1: "beni arayın" with a bell / door / courier / delivery / site / entrance context is a delivery note in ANY step; an explicit request beside it still counts', async () => {
+  const { isHumanRequest, isExplicitHumanRequest, humanRequestRemainder } = await import('../nlu/flow-text-signals');
+  for (const t of ['Gül sokak no 5 daire 3, zili çalmayın beni arayın', 'kapıyı çalmayın beni arayın', 'zil bozuk beni arayın', 'site girişinde beni arayın',
+    'kuryeniz beni arasın', 'Gül sokak no 5 apartmana girince beni arayın', 'Gül sokak no 5 beni arayın inerim', 'teslimatta beni arayın', 'bebek uyuyor zil çalmasın beni arayın',
+    'kapıda kart, gelirken beni arayın', 'Paket servis, zil çalışmıyor beni arayın'])
+    assert.ok(!isHumanRequest(t), t);
+  assert.ok(isHumanRequest('kurye gelmedi, yetkiliyle görüşmek istiyorum beni arayın'));
+  // explicit only (address / payment steps): "beni arayın" alone is not one
+  assert.ok(isHumanRequest('nakit, beni arayın'));
+  assert.ok(!isExplicitHumanRequest('nakit, beni arayın'));
+  for (const t of ['yetkiliyle görüşmek istiyorum', 'temsilciye bağlayın', 'müdürünüzle görüşmek istiyorum', 'canlı destek', 'insanla konuşmak istiyorum'])
+    assert.ok(isExplicitHumanRequest(t), t);
+  // what is left for the step
+  assert.equal(humanRequestRemainder('Gül sokak no 5 daire 3, yetkiliyle görüşmek istiyorum'), 'Gül sokak no 5 daire 3');
+  assert.equal(humanRequestRemainder('Atatürk Cad. No 12 yetkiliyle görüşmek istiyorum'), 'Atatürk Cad. No 12');
+  assert.equal(humanRequestRemainder('nakit ve yetkiliyle görüşmek istiyorum'), 'nakit');
+  assert.equal(humanRequestRemainder('merhaba, yetkiliyle görüşmek istiyorum lütfen'), '');
+  assert.equal(humanRequestRemainder('yetkiliyle görüşmek istiyorum'), '');
+});
+
+test('review 29.11 A1 (EN): "call me when you arrive", "ring me at the gate" are delivery notes; "I want to talk to a manager" is a request; the rest of the clause is kept', async () => {
+  const { isHumanRequest, isExplicitHumanRequest, humanRequestRemainder } = await import('../nlu/flow-text-signals');
+  for (const t of ['call me when you arrive', 'ring me at the gate', 'please call me at the gate', 'Main st 5, the bell is broken, call me', 'call me when you are downstairs',
+    'cash, ring me when you get here', 'the courier should call me', 'give me a call at the entrance'])
+    assert.ok(!isHumanRequest(t), t);
+  for (const t of ['I want to talk to a manager', 'call me back please', 'ring me', 'the bell is broken, I want to talk to a manager'])
+    assert.ok(isHumanRequest(t), t);
+  assert.ok(isHumanRequest('cash, call me') && !isExplicitHumanRequest('cash, call me'));
+  assert.ok(isExplicitHumanRequest('Main st 5, I want to talk to a manager'));
+  assert.equal(humanRequestRemainder('Main st 5, I want to talk to a manager'), 'Main st 5');
+  assert.equal(humanRequestRemainder('Main st 5 I want to talk to a manager'), 'Main st 5');
+  assert.equal(humanRequestRemainder('cash and can I speak to someone please'), 'cash');
+  assert.equal(humanRequestRemainder('hi, I want to talk to a manager please'), '');
+});

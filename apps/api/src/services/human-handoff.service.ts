@@ -21,6 +21,12 @@ export const HUMAN_BUSY_NOTICE =
 
 const STALE_MS = 23 * 60 * 60 * 1000;
 
+/** The answer to a request for a person (open hours). */
+export const HUMAN_FORWARDED_REPLY =
+  'Talebinizi restoran ekibimize ilettim. Bu arada siparişinizle ilgilenmeye devam edebilirim; ne yapmak istersiniz?';
+/** The same when the rest of the message is answered right after (an address, a payment, an item). */
+export const HUMAN_FORWARDED_SHORT = 'Talebinizi restoran ekibimize ilettim.';
+
 /** Sent instead of "ilettim" when the restaurant is closed: no busy timer then. */
 export const HUMAN_CLOSED_REPLY =
   'Talebinizi restoran ekibimize ilettim. Şu an kapalıyız; açıldığımızda ekibimiz size dönecek. Bu arada siparişinizle ilgili sorularınızı yanıtlayabilirim.';

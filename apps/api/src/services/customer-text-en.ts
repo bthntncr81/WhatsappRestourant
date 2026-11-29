@@ -200,6 +200,8 @@ const PHRASES: Array<[string, string]> = [
   ['Az önce yazdığınız siparişe devam edelim.', 'Let us continue with the order you just wrote.'],
   ['Az önce yazdığınız siparişi özel isteğinizle birlikte hazırladım, kontrol edip onaylar mısınız?', 'I have prepared the order you just wrote with your special request. Could you check and confirm it?'],
   ['Talebinizi restoran ekibimize ilettim. Bu arada siparişinizle ilgilenmeye devam edebilirim; ne yapmak istersiniz?', 'I have passed your request to our restaurant team. Meanwhile I can keep helping with your order; what would you like to do?'],
+  // the same when the rest of the message (an address, a payment) is answered right after (review 29.11 A1c)
+  ['Talebinizi restoran ekibimize ilettim.', 'I have passed your request to our restaurant team.'],
   ['Özel isteğinizi sipariş notuna ekledim, mutfağımız buna göre hazırlayacak.', 'I added your special request to the order note; our kitchen will prepare it that way.'],
   ['Ben restoranın sipariş asistanıyım, o konuda yardımcı olamıyorum. Menümüz, ürünlerimiz veya siparişiniz hakkında her şeyi sorabilirsiniz.', 'I am the restaurant\'s ordering assistant, so I cannot help with that. Ask me anything about our menu, our products or your order.'],
   ['Bu konuda size yardımcı olamıyorum. Siparişiniz için buradayım.', 'I cannot help with that. I am here for your order.'],
