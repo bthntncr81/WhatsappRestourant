@@ -39,7 +39,7 @@ import { whatsappProviderService } from '../whatsapp-provider.service';
 import { chatbotService } from '../chatbot.service';
 import { whisperService } from '../nlu/whisper.service';
 import { TEMPLATES } from '../message-templates';
-import { humanHandoffService, HUMAN_FORWARDED_REPLY, HUMAN_CLOSED_REPLY } from '../human-handoff.service';
+import { humanHandoffService, HUMAN_FORWARDED_REPLY, HUMAN_FORWARDED_SHORT, HUMAN_CLOSED_REPLY, HUMAN_BUSY_NOTICE } from '../human-handoff.service';
 import type { GeoCheckResult, MessageDto, WhatsAppWebhookPayload } from '@whatres/shared';
 
 const fake = prismaClient as unknown as FakePrisma;
@@ -1513,4 +1513,17 @@ test('A10: every store closed — «yetkiliyle görüşmek istiyorum» is record
   await send('2 lahmacun');
   assert.ok(!personRequested());
   assert.deepEqual(o.sent.map((m) => m.body), [TEMPLATES.storeClosed]);
+});
+
+test('A11: the "ilettim" / closed / busy texts are skipped when the flow looks for its last question', async () => {
+  for (const reply of [HUMAN_FORWARDED_REPLY, HUMAN_FORWARDED_SHORT, HUMAN_CLOSED_REPLY, HUMAN_BUSY_NOTICE]) {
+    const s = setupFlow({
+      phase: 'ADDRESS_COLLECTION',
+      messageFindMany: () => [{ kind: 'TEXT', text: reply, payloadJson: null }, { kind: 'TEXT', text: TEMPLATES.addressRequest, payloadJson: null }],
+    });
+    const ctx = { tenantId: 't1', conversationId: 'c1', conversation: s.conv, message: { id: 'mx', kind: 'TEXT', text: 'x', direction: 'IN' }, payload: {} };
+    const last = await (conversationFlowService as any).findLastBotMessage(ctx);
+    assert.equal(last?.text, TEMPLATES.addressRequest, reply);
+    resetAll();
+  }
 });
