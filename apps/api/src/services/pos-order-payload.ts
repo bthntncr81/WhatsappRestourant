@@ -29,6 +29,8 @@ export interface PosPayloadOrder {
   customerPhone: string | null;
   deliveryAddress: string | null;
   notes: string | null;
+  /** 'CASH' | 'CREDIT_CARD' (card at the door AND paid online are both CREDIT_CARD here) */
+  paymentMethod?: string | null;
   totalPrice: unknown;
   discountAmount: unknown;
   items: PosPayloadOrderItem[];
@@ -61,7 +63,23 @@ export interface PosOrderPayload {
   source: 'VOICE' | 'WHATSAPP';
   items: PosPayloadItem[];
   discount?: number;
+  /** OtOrder PaymentMethod: CASH / CREDIT_CARD (at the door or counter) / ONLINE (already paid online). */
+  paymentMethod?: 'CASH' | 'CREDIT_CARD' | 'ONLINE';
   quotedTotal: number;
+}
+
+/**
+ * The payment method for the POS (owner default 29.11: the courier must know
+ * how to collect). The bot stores CREDIT_CARD for BOTH the card at the door
+ * and a card paid online, so `paidOnline` (a successful online card payment
+ * exists) decides: a paid order must never look like "collect by card".
+ * Unknown → not sent (today's behaviour).
+ */
+export function posPaymentMethod(paymentMethod: string | null | undefined, paidOnline: boolean): PosOrderPayload['paymentMethod'] {
+  if (paidOnline) return 'ONLINE';
+  if (paymentMethod === 'CASH') return 'CASH';
+  if (paymentMethod === 'CREDIT_CARD') return 'CREDIT_CARD';
+  return undefined;
 }
 
 interface Choice {
@@ -99,6 +117,7 @@ export function buildPosOrderPayload(
   order: PosPayloadOrder,
   externalItemIds: Map<string, string>,
   externalOptionIds: Map<string, string> = new Map(),
+  paidOnline = false,
 ): { payload: PosOrderPayload; skipped: PosPayloadOrderItem[] } {
   const items: PosPayloadItem[] = [];
   const skipped: PosPayloadOrderItem[] = [];
@@ -155,6 +174,7 @@ export function buildPosOrderPayload(
       items,
       // locationId is auto-resolved from IntegrationPartner in POS API
       discount: order.discountAmount ? Number(order.discountAmount) : undefined,
+      ...(posPaymentMethod(order.paymentMethod, paidOnline) ? { paymentMethod: posPaymentMethod(order.paymentMethod, paidOnline) } : {}),
       quotedTotal: Number(order.totalPrice),
     },
     skipped,
