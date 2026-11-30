@@ -510,3 +510,10 @@ test('review 29.11 A8 (EN): the new and the 28.11 mixed spelling both read in En
   assert.equal(toEnglish('Menümüzde Sushi bulunmuyor. Lahmacun, Pide ister mısınız?'), 'Sushi is not on our menu. Would you like Lahmacun, Pide?');
   assert.ok(!/ister mısınız/.test(read('nlu/orchestrator.service.ts')), 'orchestrator clarification spelling');
 });
+
+test('placed order with a told courier fee: «Teslimat ücreti» and «Genel toplam» read in English', () => {
+  assert.equal(
+    toEnglish('*Siparişiniz alındı!*\n\nSipariş No: #12\nSipariş tutarı: 640.00 TL\nTeslimat ücreti: 30.00 TL\nGenel toplam: 670.00 TL\nÖdeme: Kapıda nakit\nRestoran onayınız bekleniyor...').split('\n').slice(3, 6).join('|'),
+    'Order amount: 640.00 TL|Delivery fee: 30.00 TL|Grand total: 670.00 TL',
+  );
+});

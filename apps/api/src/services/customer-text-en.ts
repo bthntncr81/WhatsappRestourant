@@ -337,6 +337,7 @@ const RAW_RULES: Rule[] = [
   [/^Yeni toplam: /gm, 'New total: '],
   [/^Güncel toplam: /gm, 'Current total: '],
   [/^Sipariş tutarı: /gm, 'Order amount: '],
+  [/^Genel toplam: /gm, 'Grand total: '],
   [/^\*(.+)\* siparişinize \(#(\d+)\) eklendi!$/gm, '*$1* added to your order (#$2)!'],
   // Wording stored before 28.11.2026 had a typo ("siparisinia").
   [/^Mevcut siparisinia \(#(\d+)\) var\. Ekleme mi yapmak istiyorsunuz, yoksa yeni siparis mi vermek istiyorsunuz\?$/gm, 'You have an open order (#$1). Do you want to add to it, or place a new order?'],
