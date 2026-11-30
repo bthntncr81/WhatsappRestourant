@@ -115,9 +115,14 @@ export function onlinePaidNote(amount: number, courierFeeNotIncluded = false): s
  * third, DÜŞÜK-10).
  */
 function courierFeeApplies(order: PosPayloadOrder): boolean {
-  if (order.deliveryType === 'PICKUP' || order.deliveryFee == null) return false;
+  return toldCourierFee(order) != null;
+}
+
+/** The courier fee told to the customer on a delivery, when > 0; otherwise null (pickup, never told, 0). */
+export function toldCourierFee(order: { deliveryType: string | null; deliveryFee?: unknown }): number | null {
+  if (order.deliveryType === 'PICKUP' || order.deliveryFee == null) return null;
   const fee = Number(order.deliveryFee);
-  return Number.isFinite(fee) && fee > 0;
+  return Number.isFinite(fee) && fee > 0 ? fee : null;
 }
 
 interface Choice {

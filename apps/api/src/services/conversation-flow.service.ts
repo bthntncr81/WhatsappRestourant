@@ -100,6 +100,7 @@ import { findPackSwitch, parsePackName } from './nlu/pack-switch';
 import { computeEffectivePrice } from './nlu/orchestrator.service';
 import { parseOptionPicks, parseOptionEdit, isSameAgainAnswer, isQuestionNotPick, isYouChooseAnswer, sameAgainOrdinal } from './nlu/option-answer';
 import { haikuGatewayService } from './ai/haiku-gateway.service';
+import { toldCourierFee } from './pos-order-payload';
 import {
   WhatsAppWebhookPayload,
   MessageDto,
@@ -618,7 +619,7 @@ export class ConversationFlowService {
       // Check if order is already confirmed (payment change scenario)
       const order = await prisma.order.findFirst({
         where: { id: orderId, tenantId },
-        select: { status: true, orderNumber: true, externalOrderId: true, posPushFailedAt: true },
+        select: { status: true, orderNumber: true, externalOrderId: true, posPushFailedAt: true, deliveryType: true, deliveryFee: true },
       });
 
       if (order && order.status !== 'DRAFT') {
@@ -690,16 +691,20 @@ export class ConversationFlowService {
   private async warnStaffPaidOnlineAfterPos(
     tenantId: string,
     orderId: string,
-    order: { orderNumber: number | null; externalOrderId: string | null; posPushFailedAt: Date | null },
+    order: { orderNumber: number | null; externalOrderId: string | null; posPushFailedAt: Date | null; deliveryType?: string | null; deliveryFee?: unknown },
   ): Promise<void> {
     // In the POS: pushed, or given up and entered by hand by staff.
     if (!order.externalOrderId && !order.posPushFailedAt) return;
     const online = await prisma.orderPayment.count({ where: { orderId, tenantId, method: 'CREDIT_CARD', status: 'SUCCESS' } });
     if (online !== 1) return;
     const no = order.orderNumber || 0;
+    // iyzico charges the products only: a courier fee the customer was told is
+    // not in the online amount (review 29.11 third, DÜŞÜK-11)
+    const fee = toldCourierFee({ deliveryType: order.deliveryType ?? null, deliveryFee: order.deliveryFee });
     await orderService.notifyStaff(
       tenantId,
-      `*Sipariş #${no} ONLINE ÖDENDİ — POS'ta tahsil etmeyin*\n\nMüşteri ödemeyi sipariş POS'a gittikten sonra online yaptı. POS'taki ödeme yöntemi değişmedi: kapıda / kasada TAHSİL ETMEYİN.`,
+      `*Sipariş #${no} ONLINE ÖDENDİ — POS'ta tahsil etmeyin*\n\nMüşteri ödemeyi sipariş POS'a gittikten sonra online yaptı. POS'taki ödeme yöntemi değişmedi: kapıda / kasada TAHSİL ETMEYİN.` +
+        (fee != null ? `\nKurye ücreti (${fee.toFixed(2)} TL) online ödemeye dahil değil.` : ''),
       `#${no} online odendi, tahsil etmeyin`,
     );
   }
