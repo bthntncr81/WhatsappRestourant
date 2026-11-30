@@ -5198,8 +5198,28 @@ export class ConversationFlowService {
     });
     ctx.conversation.activeOrderId = activeOrderId;
     ctx.conversation.flowSubState = 'OPTION_SELECTION';
+    // The message that opened the pack also names its picks and the model left
+    // them out («four cheese» answering our «2'li Gurme Pizza + Tatlı» offer:
+    // the pack opened at step 1 and Dört Peynirli was lost — holdout2 HEN-110).
+    // Only for a line with no pick yet and never for a question: the same
+    // message is then read as the step's answer.
+    if (activeOrderId && (await this.openingMessageNamesPicks(ctx, activeOrderId))) {
+      await this.handleOrderCollecting(ctx);
+      return;
+    }
     await this.sendOptionSelectionList(ctx, result.pendingOptionSelection);
     await this.tryAnswerPaymentQuestion(ctx, ctx.message.text || '', 'ORDER_COLLECTING');
+  }
+
+  private async openingMessageNamesPicks(ctx: FlowContext, orderId: string): Promise<boolean> {
+    const raw = ctx.message.text || '';
+    if (ctx.message.kind !== 'TEXT' || !raw.trim() || ctx.payload.interactive?.listReply || ctx.payload.interactive?.buttonReply) return false;
+    const open = await this.findLineNeedingOptions(orderId);
+    if (!open?.missing) return false;
+    if (((open.orderItem.optionsJson as any[]) || []).length > 0) return false;
+    const opts = open.missing.options.map((o) => ({ name: o.name, group: open.missing!.groupName }));
+    if (hasNegation(raw) || isQuestionNotPick(raw, { options: opts })) return false;
+    return parseOptionPicks(raw, opts).length > 0;
   }
 
   /** Re-send the option list for the bundle line that still misses a required option. */

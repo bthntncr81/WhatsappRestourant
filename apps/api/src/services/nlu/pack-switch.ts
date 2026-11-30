@@ -55,7 +55,7 @@ const BASES: Array<[RegExp, string]> = [
 ];
 
 const CHANGE_RE =
-  /\b(olsun|yap|yapin|yapalim|yapar|cevir|cevirin|degistir|degistirin|degistirelim|gecelim|gecin|change|switch|make|instead|upgrade|actually|aslinda|go with|lets do|let s do|rather|want|istiyorum|isterim|wait|yok|hayir|no)\b/;
+  /\b(olsun|yap|yapin|yapalim|yapar|cevir|cevirin|degistir|degistirin|degistirelim|gecelim|gecin|change|switch|make|instead|upgrade|actually|aslinda|go with|lets do|let s do|rather|want|istiyorum|isterim|wait|yok|hayir|no|enough|yeter|yeterli|kafi|just|only|sadece)\b/;
 
 /**
  * The shape the customer asks for, as changes to `current`; null when the
@@ -72,6 +72,17 @@ export function requestedShape(raw: string, current: PackShape): PackShape | nul
   for (const m of t.matchAll(/ (ikili|uclu|dortlu|besli)\b/g)) sizes.push(NUM_WORDS[m[1]]);
   if (sizes.length === 0) {
     for (const m of t.matchAll(/ (\d|two|three|four|five|iki|uc|dort|bes) (?:pizza\w*|package|deal|pack|set|menu|makarna\w*|pasta\w*|sandwich\w*|sandvic\w*|kisi\w*|people|of us)\b/g)) {
+      sizes.push(/^\d$/.test(m[1]) ? Number(m[1]) : NUM_WORDS[m[1]]);
+    }
+  }
+  // "oh wait thats too much, 2 is enough", "2 si yeter", "just 2", "make it 3"
+  // (holdout2 30.11 HEN-121: the 4'lü steps went on). A bare count, only with
+  // an enough / just / make-it word, so "2 ayran" never resizes the pack.
+  if (sizes.length === 0) {
+    for (const m of t.matchAll(/ (\d|two|three|four|five|iki|uc|dort|bes)(?: si| tane| tanesi)? (?:is enough|are enough|will do|is fine|yeter|yeterli|yeterli olur|kafi)\b/g)) {
+      sizes.push(/^\d$/.test(m[1]) ? Number(m[1]) : NUM_WORDS[m[1]]);
+    }
+    for (const m of t.matchAll(/ (?:just|only|make it|sadece) (\d|two|three|four|five)(?: then| please| pls)? $/g)) {
       sizes.push(/^\d$/.test(m[1]) ? Number(m[1]) : NUM_WORDS[m[1]]);
     }
   }

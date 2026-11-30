@@ -291,3 +291,56 @@ test('upsell: English model text is kept for an English customer; Turkish custom
   );
   assert.match(tr, /ne gider be/);
 });
+
+// ---------------------------------------------------------------- pack size / opening message
+
+import { requestedShape } from '../nlu/pack-switch';
+import { nluOrchestratorService } from '../nlu/orchestrator.service';
+
+test('pack size: "2 is enough", "just 2", "2 si yeter" resize; "2 ayran" does not', () => {
+  const cur = { n: 4, base: 'eko pizza', drink: false, dessert: false };
+  assert.equal(requestedShape('oh wait thats too much, 2 is enough', cur)?.n, 2);
+  assert.equal(requestedShape('just 2', cur)?.n, 2);
+  assert.equal(requestedShape('2 si yeter', cur)?.n, 2);
+  assert.equal(requestedShape('2 ayran', cur), null);
+  assert.equal(requestedShape('salamanca', cur), null);
+});
+
+const GURME_PACK = {
+  id: 'mi-2g',
+  name: "2'li Gurme Pizza + Tatlı",
+  versionId: 'v1',
+  optionGroups: [
+    { group: { name: 'Gurme Pizza Seçimi (2x)', required: true, minSelect: 2, maxSelect: 2, options: GURME.map((o) => ({ ...o, priceDelta: 0 })) } },
+  ],
+};
+
+function openingSetup() {
+  const f = setupPack(GURME_PACK);
+  f.conv.flowSubState = null;
+  stub(nluOrchestratorService, 'processMessage', async () => ({
+    draftOrderId: 'o1',
+    clarificationQuestion: '1. Gurme Pizza Seçimi seçin:',
+    pendingOptionSelection: {
+      itemName: GURME_PACK.name,
+      groupName: 'Gurme Pizza Seçimi',
+      stepNumber: 1,
+      options: GURME.map((o, i) => ({ id: `opt_${i}`, name: o.name, priceDelta: 0 })),
+    },
+  }));
+  return f;
+}
+
+test('flow: the message that opens a pack also names a pick → stored, next step asked (HEN-110)', async () => {
+  const f = openingSetup();
+  await send('four cheese');
+  assert.deepEqual(f.line.optionsJson.map((o: any) => o.optionName), ['Dört Peynirli']);
+  assert.equal(f.conv.flowSubState, 'OPTION_SELECTION');
+  assert.ok(f.sent.some((m) => /2\./.test(m.body)), f.sent.map((m) => m.body).join('\n'));
+});
+
+test('flow: an opening message with no option name keeps step 1 (no guess)', async () => {
+  const f = openingSetup();
+  await send('2 gourmet + dessert pls');
+  assert.deepEqual(f.line.optionsJson, []);
+});
