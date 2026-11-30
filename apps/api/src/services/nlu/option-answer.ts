@@ -1,5 +1,5 @@
 import { foldTr } from './flow-text-signals';
-import { translateFoodWords } from './menu-lexicon';
+import { translateFoodWords, NEGATION_CUE } from './menu-lexicon';
 
 /**
  * OPTION_SELECTION answers that are not one exact option name.
@@ -80,11 +80,16 @@ interface Tok {
   sep: string;
 }
 
-function toks(text: string, aliases = true): Tok[] {
-  // English food words read as the menu's Turkish ones on both sides (the
-  // option names go through the same function): «curry» = Köri, «the spicy
-  // one» = Acılı, «7up» = Seven Up, «creamy mushroom» = Kremalı Mantarlı.
-  let f = aliases ? translateFoodWords(text) : foldTr(text);
+/**
+ * 'names': English naming words read as the menu's Turkish ones («curry» =
+ * Köri, «7up» = Seven Up, «neapolitan»); 'all': taste / ingredient words too
+ * («the spicy one» = Acılı, «creamy mushroom»). Option names go through the
+ * same level as the text. false: folded only.
+ */
+type Level = 'names' | 'all';
+function toks(text: string, aliases: boolean | Level = true): Tok[] {
+  const level: Level | null = aliases === false ? null : aliases === true ? 'names' : aliases;
+  let f = level ? translateFoodWords(text, level) : foldTr(text);
   if (aliases) for (const [re, to] of ALIASES) f = f.replace(re, to);
   const out: Tok[] = [];
   const re = /[\p{L}\p{N}]+/gu;
@@ -99,8 +104,32 @@ function toks(text: string, aliases = true): Tok[] {
   return out;
 }
 
-function tokens(text: string): string[] {
-  return toks(text).map((t) => t.w);
+function tokens(text: string, level: Level = 'names'): string[] {
+  return toks(text, level).map((t) => t.w);
+}
+
+/**
+ * Mentions at the 'names' level; only when nothing is named there and nothing
+ * negates or softens, at the 'all' level («the spicy one» = Acılı, but
+ * «kıymalı with cheese» stays Kıymalı and «margherita, not too spicy» stays
+ * Margherita — review 30.11).
+ */
+function mentionsOf(text: string, options: OpenOption[]): { ts: Tok[]; found: Mention[] } {
+  const ts = toks(text, 'names');
+  const found = findMentions(ts, options, 'names');
+  if (NEGATION_CUE.test(foldTr(text))) return { ts, found };
+  const tsAll = toks(text, 'all');
+  const foundAll = findMentions(tsAll, options, 'all');
+  if (found.length === 0) return { ts: tsAll, found: foundAll };
+  // A taste word only lengthened a name already found («mushroom margherita»:
+  // Margherita → Margherita Mantarlı): same count, every name inside a longer one.
+  // Both levels keep one token per word, so positions compare.
+  const longer =
+    tsAll.length === ts.length &&
+    foundAll.length === found.length &&
+    found.every((h, k) => foundAll[k].at <= h.at && foundAll[k].end >= h.end) &&
+    foundAll.some((h, k) => h.end - h.at > found[k].end - found[k].at);
+  return longer ? { ts: tsAll, found: foundAll } : { ts, found };
 }
 
 /** Small edit distance (bounded), for typo tolerance on longer words. */
@@ -146,11 +175,11 @@ function numberValue(w: string): number | null {
 }
 
 /** Every open option named in `ts`, in text order, with its multiplier. */
-function findMentions(ts: Tok[], options: OpenOption[]): Mention[] {
+function findMentions(ts: Tok[], options: OpenOption[], level: Level = 'names'): Mention[] {
   if (ts.length === 0 || options.length === 0) return [];
   const words = ts.map((t) => t.w);
   const full = options
-    .map((o) => ({ name: o.name, ws: tokens(o.name) }))
+    .map((o) => ({ name: o.name, ws: tokens(o.name, level) }))
     .filter((o) => o.ws.length > 0);
   // Short forms: the name without its generic / size words, when no other option shares it.
   const key = (ws: string[]) => ws.join(' ');
@@ -173,7 +202,19 @@ function findMentions(ts: Tok[], options: OpenOption[]): Mention[] {
 
   const used = new Array(ts.length).fill(false);
   const hits: Mention[] = [];
-  const unordered = (o: { ws: string[] }, i: number): boolean => {
+  // Any order only inside one phrase (no "," between the words) and only when
+  // no part of the window is itself another option in order: «kaşarlı pide
+  // sucuklu pide» is two picks, never «Sucuklu Kaşarlı Pide» (review 30.11).
+  const unordered = (o: { name: string; ws: string[] }, i: number): boolean => {
+    const n = o.ws.length;
+    for (let k = i; k < i + n - 1; k++) if (/[,;/]/.test(ts[k].sep)) return false;
+    for (const other of full) {
+      // a one-word option inside («margherita» in «mushroom margherita») does not block
+      if (other.name === o.name || other.ws.length >= n || other.ws.length < 2) continue;
+      for (let k = i; k + other.ws.length <= i + n; k++) {
+        if (other.ws.every((w, x) => wordMatches(words[k + x], w))) return false;
+      }
+    }
     const free = words.slice(i, i + o.ws.length);
     return o.ws.every((w) => {
       const k = free.findIndex((t) => wordMatches(t, w));
@@ -232,7 +273,7 @@ function findMentions(ts: Tok[], options: OpenOption[]): Mention[] {
  * one of `options[].name` exactly. Empty when nothing matches.
  */
 export function parseOptionPicks(text: string, options: OpenOption[]): string[] {
-  return findMentions(toks(text), options).flatMap((h) => new Array(h.count).fill(h.name));
+  return mentionsOf(text, options).found.flatMap((h) => new Array(h.count).fill(h.name));
 }
 
 // ---------------------------------------------------------------- sentence helpers
@@ -414,9 +455,8 @@ export function sameAgainOrdinal(text: string): number | null {
 export function parseOptionEdit(text: string, options: OpenOption[], previous?: PreviousPick[]): OptionEdit {
   if (isNarrative(text)) return { add: [], remove: [] };
   const scope = editScope(text, options);
-  const ts = toks(scope.text);
+  const { ts, found } = mentionsOf(scope.text, options);
   const words = ts.map((t) => t.w);
-  const found = findMentions(ts, options);
   const j = ` ${words.join(' ')} `;
   const whole = joined(text);
 

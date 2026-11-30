@@ -922,8 +922,7 @@ export class ConversationFlowService {
 
     // Option selection needed — ask via interactive list before confirming order
     if (result.pendingOptionSelection && result.clarificationQuestion) {
-      await this.startOptionSelection(ctx, result);
-      return 'ORDER_COLLECTING';
+      return (await this.startOptionSelection(ctx, result)) ?? 'ORDER_COLLECTING';
     }
 
     if (result.draftOrderId && result.confirmationMessage) {
@@ -1566,8 +1565,7 @@ export class ConversationFlowService {
     // path used to send only "1. Pizza secin:" as text, and a payment question
     // in the same message was ignored.
     if (result.pendingOptionSelection && result.clarificationQuestion) {
-      await this.startOptionSelection(ctx, result);
-      return 'ORDER_COLLECTING';
+      return (await this.startOptionSelection(ctx, result)) ?? 'ORDER_COLLECTING';
     }
 
     if (result.confirmationMessage) {
@@ -1844,8 +1842,7 @@ export class ConversationFlowService {
 
     // A newly named bundle with required options: the list (and any payment question) first.
     if (result.pendingOptionSelection && result.clarificationQuestion) {
-      await this.startOptionSelection(ctx, result);
-      return 'ORDER_COLLECTING';
+      return (await this.startOptionSelection(ctx, result)) ?? 'ORDER_COLLECTING';
     }
 
     if (result.confirmationMessage) {
@@ -5189,8 +5186,8 @@ export class ConversationFlowService {
   private async startOptionSelection(
     ctx: FlowContext,
     result: { draftOrderId?: string; pendingOptionSelection?: OptionSelectionRequest },
-  ): Promise<void> {
-    if (!result.pendingOptionSelection) return;
+  ): Promise<ConversationPhase | null> {
+    if (!result.pendingOptionSelection) return null;
     const activeOrderId = result.draftOrderId || ctx.conversation.activeOrderId;
     await prisma.conversation.update({
       where: { id: ctx.conversationId },
@@ -5204,11 +5201,12 @@ export class ConversationFlowService {
     // Only for a line with no pick yet and never for a question: the same
     // message is then read as the step's answer.
     if (activeOrderId && (await this.openingMessageNamesPicks(ctx, activeOrderId))) {
-      await this.handleOrderCollecting(ctx);
-      return;
+      // the step's own phase (ORDER_REVIEW once the pack is complete — review 30.11)
+      return this.handleOrderCollecting(ctx);
     }
     await this.sendOptionSelectionList(ctx, result.pendingOptionSelection);
     await this.tryAnswerPaymentQuestion(ctx, ctx.message.text || '', 'ORDER_COLLECTING');
+    return null;
   }
 
   private async openingMessageNamesPicks(ctx: FlowContext, orderId: string): Promise<boolean> {
@@ -5219,7 +5217,15 @@ export class ConversationFlowService {
     if (((open.orderItem.optionsJson as any[]) || []).length > 0) return false;
     const opts = open.missing.options.map((o) => ({ name: o.name, group: open.missing!.groupName }));
     if (hasNegation(raw) || isQuestionNotPick(raw, { options: opts })) return false;
-    return parseOptionPicks(raw, opts).length > 0;
+    const picks = parseOptionPicks(raw, opts);
+    if (picks.length === 0) return false;
+    // «1 dört peynirli ve 1 tane 2'li gurme pizza»: the pick name is also a line
+    // of its own from this message — a separate pizza, not the pack's first one.
+    const lines = await prisma.orderItem.findMany({ where: { orderId } });
+    const own = new Set(
+      (Array.isArray(lines) ? lines : []).filter((l: any) => l.id !== open.orderItem.id).map((l: any) => foldTr(String(l.menuItemName || ''))),
+    );
+    return !picks.some((p) => own.has(foldTr(p)));
   }
 
   /** Re-send the option list for the bundle line that still misses a required option. */
@@ -5804,25 +5810,19 @@ export class ConversationFlowService {
   }
 
   /**
-   * Does a text with a confirm word ("olsun", "tamam", "iyi") also name a
-   * product? A word starting "menu" is enough: a plain menu request never gets
-   * this far, so it is a product ("tavuk menu olsun", "2'li menu olsun").
-   * Otherwise a strong menu match in THIS text ("kola olsun"). A lone word
-   * ("tamam", "olsun") is never searched.
-   */
-  /**
    * The open option a description points at («the pineapple one»), read
    * against the menu descriptions of the products the options name. Only
    * options whose group still has room; null when not exactly one fits.
    */
   private async describedOptionPick(
     tenantId: string,
-    menuItem: { versionId?: string | null; optionGroups: Array<{ group: { name: string; minSelect?: number | null; maxSelect?: number | null; options: Array<{ name: string }> } }> },
+    menuItem: { versionId?: string | null; optionGroups: Array<{ group: { name: string; required?: boolean | null; minSelect?: number | null; maxSelect?: number | null; options: Array<{ name: string }> } }> },
     currentOptions: any[],
     text: string,
   ): Promise<string | null> {
     const open = menuItem.optionGroups
-      .filter((og) => currentOptions.filter((co: any) => co.groupName === og.group.name).length < (og.group.maxSelect || og.group.minSelect || 1))
+      // required steps still open only — never an optional paid extra (review 30.11)
+      .filter((og) => !!og.group.required && currentOptions.filter((co: any) => co.groupName === og.group.name).length < (og.group.minSelect || 1))
       .flatMap((og) => og.group.options.map((o) => o.name));
     if (open.length === 0) return null;
     let rows: Array<{ name: string; description: string | null }> = [];
@@ -5838,6 +5838,13 @@ export class ConversationFlowService {
     return pickDescribedOption(text, [...new Set(open)].map((name) => ({ name, description: desc.get(foldTr(name)) ?? null })));
   }
 
+  /**
+   * Does a text with a confirm word ("olsun", "tamam", "iyi") also name a
+   * product? A word starting "menu" is enough: a plain menu request never gets
+   * this far, so it is a product ("tavuk menu olsun", "2'li menu olsun").
+   * Otherwise a strong menu match in THIS text ("kola olsun"). A lone word
+   * ("tamam", "olsun") is never searched.
+   */
   private async confirmTextNamesItem(ctx: FlowContext, rawText: string): Promise<boolean> {
     const ws = foldedWords(rawText);
     if (ws.some((w) => w.startsWith('menu'))) return true;
@@ -6987,17 +6994,22 @@ export class ConversationFlowService {
     // Or a bare cancel with only interjections around it ("yok iptal et", "of ya iptal", "wait cancel it pls").
     const FILL = new Set(['yok', 'abi', 'abla', 'tamam', 'ya', 'lan', 'of', 'off', 'hayir', 'evet', 'hocam', 'kardesim', 'ok',
       'please', 'pls', 'plz', 'wait', 'no', 'just', 'actually', 'aslinda', 'neyse', 'o', 'zaman', 'it', 'that', 'lutfen', 'artik',
-      // A reason or a restart around the bare cancel (holdout2 30.11: "iptal et bırak", "iptal ya fazla oldu",
-      // "iptal ediyorum ya sonra yazarım", "cancel this", "cancel it, sorry. let me start over",
-      // "wait i ordered the wrong thing, cancel it" kept the pack / the old cart). No item may be
-      // named (checked below) and no word here names a quantity or a product.
-      'birak', 'birakin', 'birakalim', 'fazla', 'oldu', 'sonra', 'yazarim', 'yazariz', 'bakarim', 'simdilik', 'bi', 'dakika',
-      'yanlis', 'sey', 'verdim', 'sectim', 'bastan', 'yeniden', 'basla', 'baslayalim', 'baslayayim', 'pardon', 'ozur', 'dilerim',
-      'kusura', 'bakmayin', 'sorry', 'oops', 'let', 'lets', 'me', 'start', 'over', 'again', 'from', 'scratch', 'this', 'i', 'the',
-      'wrong', 'thing', 'ordered', 'mistake', 'my', 'mind', 'changed', 'nevermind', 'we', 'made', 'a']);
+      // Deferring or restarting around the bare cancel (holdout2 30.11: "iptal et
+      // bırak", "iptal ediyorum ya sonra yazarım", "cancel it, sorry. let me start
+      // over" kept the pack / the old cart). No item may be named (checked below).
+      'birak', 'birakin', 'birakalim', 'sonra', 'yazarim', 'yazariz', 'bakarim', 'simdilik', 'bastan', 'yeniden',
+      'basla', 'baslayalim', 'baslayayim', 'sorry', 'let', 'lets', 'me', 'start', 'over', 'again', 'from', 'scratch']);
+    // A reason ("yanlış", "wrong", "fazla oldu", "this") alone may mean the LAST
+    // PICK ("yanlış seçtim iptal", "oops wrong, cancel that", "no, cancel this"
+    // at an offer — review 30.11): it counts only next to an order word
+    // ("i ordered the wrong thing, cancel it", "siparişi yanlış verdim iptal").
+    const REASON = new Set(['yanlis', 'sey', 'verdim', 'wrong', 'thing', 'ordered', 'i', 'the', 'this', 'fazla', 'oldu', 'mistake', 'my', 'a']);
+    const ORDER_WORD = /(^| )(ordered|order|siparis\w*|start over|bastan|from scratch)( |$)/;
     const CANCEL = /^(iptal|et|edin|ediyorum|edelim|vazgec\w*|cancel)$/;
     const ws = t.split(' ');
-    const bare = ws.some((w) => /^(iptal|vazgec|cancel)/.test(w)) && ws.every((w) => CANCEL.test(w) || FILL.has(w));
+    const bare =
+      ws.some((w) => /^(iptal|vazgec|cancel)/.test(w)) &&
+      ws.every((w) => CANCEL.test(w) || FILL.has(w) || (REASON.has(w) && ORDER_WORD.test(t)));
     if (!wholePhrase && !bare) return false;
     // An explicit whole-order phrase decides on its own ("iptal hepsi boşaltın
     // sepeti": the menu matcher took a word for a product — TR-192), unless it

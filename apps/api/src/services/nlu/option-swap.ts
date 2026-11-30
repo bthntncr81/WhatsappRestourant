@@ -1,4 +1,4 @@
-import { EN_FOOD_WORDS } from './menu-lexicon';
+import { EN_NAME_WORDS } from './menu-lexicon';
 /**
  * Changing a choice inside an already configured pack line after the summary
  * ("swap the cazip for a margherita", "meat five yerine hifaii olsun", "the
@@ -54,6 +54,9 @@ const ALIASES: Array<[RegExp, string]> = [
   [/\bpeach( ice ?tea| one)?\b/g, 'icetea seftali'],
   [/\blemon( ice ?tea| one)?\b/g, 'icetea limon'],
 ];
+
+/** Group / kind words the swap reader needs in English («the drinks», «the sandwiches»). */
+const SWAP_KEEP_WORDS = new Set(['drink', 'drinks', 'sandwich', 'sandwiches', 'dessert', 'desserts', 'half', 'whole', 'full', 'big', 'large']);
 
 const CHANGE_RE =
   /\b(instead|swap|switch|change|replace|make|makes|be|into|rather|turn|yerine|degil|olmasin|yap|yapin|yapalim|yapar|yapsaniz|yaz|yazin|olsun|olur|degistir|degistirin|degistirelim|cevir|cevirin|degissin)\b|->/;
@@ -165,10 +168,13 @@ export function parseConfiguredOptionSwap(
   if (!raw || lines.length === 0) return null;
   let text = fold(raw);
   for (const [re, to] of ALIASES) text = text.replace(re, to);
-  // The shared English food words («swap the curry for pesto» → köri), except
-  // a word the menu's own option names use («Meat Five» keeps «meat»).
+  // The shared English naming words («swap the curry for pesto» → köri), except
+  // a word the menu's own option names use («Meat Five» keeps «meat») and the
+  // group words «make the drinks ayran» reads as all slots (review 30.11).
   const nameWords = new Set(lines.flatMap((l) => l.groups.flatMap((g) => g.options.flatMap((o) => fold(o.name).split(' ')))));
-  text = text.replace(/[a-z]+/g, (w) => (nameWords.has(w) ? w : EN_FOOD_WORDS[w]?.[0] ?? w));
+  text = text.replace(/[a-z]+/g, (w) =>
+    nameWords.has(w) || SWAP_KEEP_WORDS.has(w) ? w : EN_NAME_WORDS[w]?.[0] ?? w,
+  );
   // "ikisi de ayran", "both ayran": no change verb, but nothing else it can mean
   // at the summary (not a question).
   const isQuestion = /\?/.test(raw) || /\b(mi|mu|misiniz|musunuz)\b/.test(text);

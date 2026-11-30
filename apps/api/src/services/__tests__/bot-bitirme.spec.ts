@@ -244,7 +244,7 @@ test('flow: an ambiguous description stores nothing (no guess)', async () => {
   assert.deepEqual(f.line.optionsJson, []);
 });
 
-for (const phrase of ['iptal et bırak', 'iptal ya fazla oldu', 'cancel this', 'wait i ordered the wrong thing, cancel it', 'iptal ediyorum ya sonra yazarım']) {
+for (const phrase of ['iptal et bırak', 'wait i ordered the wrong thing, cancel it', 'iptal ediyorum ya sonra yazarım', 'cancel it, sorry. let me start over']) {
   test(`flow: whole cancel with a reason in the pack step — «${phrase}»`, async () => {
     const f = setupPack(EFSANE_PACK);
     await send('meat five');
@@ -342,5 +342,113 @@ test('flow: the message that opens a pack also names a pick → stored, next ste
 test('flow: an opening message with no option name keeps step 1 (no guess)', async () => {
   const f = openingSetup();
   await send('2 gourmet + dessert pls');
+  assert.deepEqual(f.line.optionsJson, []);
+});
+
+
+// ---------------------------------------------------------------- review 30.11 (opus xhigh) negatives
+
+const MIXED = names(['Margherita', 'Margherita Mantarlı', 'Acılı', 'Karışık', 'Pepperoni']);
+const PIDE = names(['Kaşarlı Pide', 'Sucuklu Pide', 'Sucuklu Kaşarlı Pide', 'Kıymalı', 'Kaşarlı', 'Peynirli']);
+
+test('review 1: a negated / softened taste word never adds the taste option', () => {
+  assert.deepEqual(parseOptionPicks('margherita, not too spicy', MIXED), ['Margherita']);
+  assert.deepEqual(parseOptionPicks('karisik but not too hot', MIXED), ['Karışık']);
+  assert.deepEqual(parseOptionPicks('nothing spicy please', MIXED), []);
+  assert.deepEqual(parseOptionPicks('less spicy', MIXED), []);
+  assert.deepEqual(parseOptionPicks('the spicy one', MIXED), ['Acılı']);
+});
+
+test('review 6: a taste word next to a named pick is not a second pick', () => {
+  assert.deepEqual(parseOptionPicks('kiymali with cheese', PIDE), ['Kıymalı']);
+  assert.deepEqual(parseOptionPicks('kıymalı with cheese on top', PIDE), ['Kıymalı']);
+  assert.deepEqual(parseOptionPicks('mushroom margherita', MIXED), ['Margherita Mantarlı']);
+});
+
+test('review 4: two Turkish picks never merge into a third product', () => {
+  assert.deepEqual(parseOptionPicks('kaşarlı pide sucuklu pide', PIDE), ['Kaşarlı Pide', 'Sucuklu Pide']);
+  assert.deepEqual(parseOptionPicks('kaşarlı pide, sucuklu pide', PIDE), ['Kaşarlı Pide', 'Sucuklu Pide']);
+  assert.notDeepEqual(parseOptionPicks('kaşarlı, sucuklu', PIDE), ['Sucuklu Kaşarlı Pide']);
+  assert.notDeepEqual(parseOptionPicks('mantarlı, margherita', MIXED), ['Margherita Mantarlı']);
+});
+
+test('review 9: thinking out loud with a taste word keeps only the real pick', () => {
+  assert.deepEqual(parseOptionEdit('arabiatta too spicy. ok kori', MAKARNA).add, ['Köri']);
+});
+
+test('review 2+5: negated or weak descriptions never pick', () => {
+  const mantar = [
+    { name: 'Margherita Mantarlı', description: 'Domates, mozzarella, mantar' },
+    { name: 'Pepperoni', description: 'Domates sosu, mozarella, sucuk' },
+  ];
+  assert.equal(pickDescribedOption('mantarsız olan', mantar), null);
+  assert.equal(pickDescribedOption('sucuksuz olan', mantar), null);
+  assert.equal(pickDescribedOption('the one without mushrooms', mantar), null);
+  const fish = [
+    { name: 'Ton Balıklı', description: 'Ton balığı, mısır' },
+    { name: 'Margherita', description: 'Domates, zeytinyağı, fesleğen' },
+  ];
+  assert.equal(pickDescribedOption('the honey one', fish), null);
+  assert.equal(pickDescribedOption('the one with olives', fish), null);
+  const drinks = [
+    { name: 'Ayran', description: 'yoğurt, su, tuz' },
+    { name: 'Kola', description: '' },
+  ];
+  assert.equal(pickDescribedOption('i want one water', drinks), null);
+  assert.equal(pickDescribedOption('the water one', drinks), null);
+  const both = [
+    { name: 'Chicken Burger', description: '' },
+    { name: 'Tavuklu Wrap', description: '' },
+  ];
+  assert.equal(pickDescribedOption('the chicken one', both), null);
+});
+
+for (const phrase of ['yanlış seçtim iptal', 'oops wrong, cancel that', 'i made a mistake, cancel this', 'pardon yanlış oldu iptal', 'cancel this', 'iptal ya fazla oldu']) {
+  test(`review 3: «${phrase}» in the pack step is not a whole-order cancel`, async () => {
+    setupPack(EFSANE_PACK);
+    await send('meat five');
+    await send(phrase);
+    assert.ok(!fake.__calls.some((c) => c.model === 'order' && c.method === 'updateMany' && c.args?.data?.status === 'CANCELLED'), phrase);
+  });
+}
+
+test('review 8: "make the drinks ayran" at the summary still changes every drink slot', () => {
+  const lines = [
+    {
+      options: [
+        { groupName: 'İçecek Seçimi (2x)', optionName: 'Pepsi' },
+        { groupName: 'İçecek Seçimi (2x)', optionName: 'Su' },
+      ],
+      groups: [{ name: 'İçecek Seçimi (2x)', options: ICECEK.map((o) => ({ ...o, priceDelta: 0 })) }],
+    },
+  ];
+  const r = parseConfiguredOptionSwap('make the drinks ayran', lines);
+  assert.ok(r && r.length === 2, JSON.stringify(r));
+  assert.ok(r!.every((x) => x.to.name === 'Ayran'));
+});
+
+test('review 10: "sadece eko", "just gurme", "kola, sadece 2" do not switch the pack', () => {
+  const cur = { n: 4, base: 'eko pizza', drink: false, dessert: false };
+  assert.equal(requestedShape('just gurme', cur), null);
+  assert.equal(requestedShape('sadece eko', cur), null);
+  assert.equal(requestedShape('kola, sadece 2', cur), null);
+  assert.equal(requestedShape('make it 2', cur)?.n, 2);
+});
+
+test('review 7: an opening message that completes the pack leaves ORDER_REVIEW', async () => {
+  const f = openingSetup();
+  f.conv.phase = 'IDLE';
+  await send('four cheese and pepperoni');
+  assert.deepEqual(f.line.optionsJson.map((o: any) => o.optionName), ['Dört Peynirli', 'Pepperoni']);
+  assert.equal(f.conv.phase, 'ORDER_REVIEW');
+});
+
+test('review 7: a pick name that is also its own cart line from this message stays a separate product', async () => {
+  const f = openingSetup();
+  const single = { id: 'li0', orderId: 'o1', menuItemId: 'mi-dp', menuItemName: 'Dört Peynirli', qty: 1, unitPrice: 500, optionsJson: [], notes: null, createdAt: new Date() };
+  fake.__handlers.orderItem.findMany = async () => [single, f.line];
+  const findMany = fake.__handlers.menuItem.findMany;
+  fake.__handlers.menuItem = { findMany, findUnique: async (a: any) => (a?.where?.id === 'mi-dp' ? { id: 'mi-dp', name: 'Dört Peynirli', optionGroups: [] } : GURME_PACK) };
+  await send("1 dört peynirli ve 1 tane 2'li gurme pizza");
   assert.deepEqual(f.line.optionsJson, []);
 });

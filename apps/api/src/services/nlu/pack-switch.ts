@@ -55,7 +55,7 @@ const BASES: Array<[RegExp, string]> = [
 ];
 
 const CHANGE_RE =
-  /\b(olsun|yap|yapin|yapalim|yapar|cevir|cevirin|degistir|degistirin|degistirelim|gecelim|gecin|change|switch|make|instead|upgrade|actually|aslinda|go with|lets do|let s do|rather|want|istiyorum|isterim|wait|yok|hayir|no|enough|yeter|yeterli|kafi|just|only|sadece)\b/;
+  /\b(olsun|yap|yapin|yapalim|yapar|cevir|cevirin|degistir|degistirin|degistirelim|gecelim|gecin|change|switch|make|instead|upgrade|actually|aslinda|go with|lets do|let s do|rather|want|istiyorum|isterim|wait|yok|hayir|no)\b/;
 
 /**
  * The shape the customer asks for, as changes to `current`; null when the
@@ -78,11 +78,14 @@ export function requestedShape(raw: string, current: PackShape): PackShape | nul
   // "oh wait thats too much, 2 is enough", "2 si yeter", "just 2", "make it 3"
   // (holdout2 30.11 HEN-121: the 4'lü steps went on). A bare count, only with
   // an enough / just / make-it word, so "2 ayran" never resizes the pack.
+  let bareCount = false;
   if (sizes.length === 0) {
     for (const m of t.matchAll(/ (\d|two|three|four|five|iki|uc|dort|bes)(?: si| tane| tanesi)? (?:is enough|are enough|will do|is fine|yeter|yeterli|yeterli olur|kafi)\b/g)) {
+      bareCount = true;
       sizes.push(/^\d$/.test(m[1]) ? Number(m[1]) : NUM_WORDS[m[1]]);
     }
-    for (const m of t.matchAll(/ (?:just|only|make it|sadece) (\d|two|three|four|five)(?: then| please| pls)? $/g)) {
+    for (const m of t.matchAll(/^ (?:ok |okay |tamam )?(?:just|only|make it|sadece) (\d|two|three|four|five)(?: then| please| pls)? $/g)) {
+      bareCount = true;
       sizes.push(/^\d$/.test(m[1]) ? Number(m[1]) : NUM_WORDS[m[1]]);
     }
   }
@@ -134,7 +137,10 @@ export function requestedShape(raw: string, current: PackShape): PackShape | nul
   if (!changed) return null;
   // A change needs a change word or a full pack name ("2'li Eko Pizza + Tatlı")
   const named = / \d\s*(?:li|lu) /.test(t) && BASES.some(([re]) => re.test(t));
-  if (!CHANGE_RE.test(t) && !named) return null;
+  // the enough / just words count only for that bare size (review 30.11: «sadece
+  // eko», «just gurme» must not switch the pack)
+  const sizeOnly = bareCount && next.n !== current.n && next.base === current.base && next.drink === current.drink && next.dessert === current.dessert;
+  if (!CHANGE_RE.test(t) && !named && !sizeOnly) return null;
   return next;
 }
 
