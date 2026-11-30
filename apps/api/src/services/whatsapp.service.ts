@@ -3,7 +3,7 @@ import { geoService } from './geo.service';
 import { whatsappProviderService } from './whatsapp-provider.service';
 import { whatsappConfigService } from './whatsapp-config.service';
 import { createLogger } from '../logger';
-import { customerLanguageService, detectLanguage } from './customer-language.service';
+import { customerLanguageService, detectLanguage, languageScores } from './customer-language.service';
 import { toEnglish, titleToEnglish, buttonsToEnglish, sectionsToEnglish } from './customer-text-en';
 import {
   WhatsAppWebhookPayload,
@@ -143,7 +143,10 @@ export class WhatsAppService {
     // a fixed text that was translated keeps its customer parts (a Turkish
     // kitchen note inside the summary): only an untranslated text is checked
     if (original !== undefined && original !== text) return text;
-    if (detectLanguage(text) !== 'tr') return text;
+    // clearly Turkish only: two Turkish words and no English one («Köfte ve
+    // Patates is 250 TL» keeps — review 30.11)
+    const sc = languageScores(text);
+    if (detectLanguage(text) !== 'tr' || sc.tr < 2 || sc.en > 0) return text;
     logger.warn({ conversationId, chars: text.length }, 'Turkish text held back from an English conversation');
     return UNTRANSLATED_FALLBACK_EN;
   }

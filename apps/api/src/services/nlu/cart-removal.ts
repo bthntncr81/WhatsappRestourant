@@ -1,21 +1,21 @@
 import { foldTr } from './flow-text-signals';
-import { parseOptionPicks } from './option-answer';
+import { translateFoodWords } from './menu-lexicon';
 
 /**
  * Removing a cart line by name, the same way in Turkish and English (30.11,
  * holdout2 HEN-136: «cancel the yedigun, only tropicana please» became a
  * kitchen note «only tropicana (cancel yedigun)» and Yedigün was delivered).
  *
- * Pure, LLM-free. Only a clear case is read here; anything else returns null
- * and goes to the NLU as before:
- *  - a removal word in the same clause as the cart line's name («yedigünü
- *    çıkarın», «cancel the yedigun», «take out the water», «pepsi istemiyorum»);
- *  - no add / swap / question in the message («X yerine Y», «and add a pepsi»,
- *    «X'i çıkarabilir miyim?»);
- *  - not an ingredient («pizzadan soğanı çıkarın», «remove the onions from the
- *    pizza»): a line named in the ablative / after «from» is not the target.
- * «only tropicana» and «just the pepsi» clauses keep, they never remove.
- * Two lines with the same name → ask which one (never guess).
+ * Pure, LLM-free and STRICT (review 30.11: a loose reading deleted lines for
+ * «margheritada soğan olmasın», «kola soğuk olmasın», «don't remove the coke»,
+ * «pizza to take away please»). A clause with a removal word is read only
+ * when EVERY word in it is one of: the removal verb, a cart line's name (bare,
+ * accusative or plural), a count right before the name («bir», «two», «2») or
+ * «N tane / birini» after it, «ve / and», or a filler («the», «lütfen»).
+ * Any other word (an ingredient, «soğuk», «to», «at», «except», a negated
+ * verb …) → null, and the NLU reads the message as before.
+ * A line with more than one unit and no count said → ask (never guess).
+ * Clauses without a removal word («only tropicana please») are ignored.
  */
 
 export interface CartLine {
@@ -26,66 +26,146 @@ export interface CartLine {
 
 export type CartRemoval =
   | { kind: 'remove'; items: Array<{ id: string; name: string; qty: number; all: boolean }> }
-  | { kind: 'ask'; names: string[] };
+  | { kind: 'ask'; names: string[]; reason: 'which' | 'howMany' };
 
-const REMOVE_RE =
-  /\b(iptal|cikar|cikarin|cikarir misiniz|cikarabilir misiniz|cikaralim|cikarsaniz|kaldir|kaldirin|kaldiralim|sil|silin|silelim|istemiyorum|istemiyoruz|olmasin|vazgec\w*|cancel|remove|delete|drop|scrap|take (it |that |them )?(out|off|away)|get rid of|no more|forget( about)?|dont want|don t want|do not want)\b/;
+/** Removal verbs, positive forms only; multi-word ones as token sequences. */
+const VERBS: string[][] = [
+  ['iptal', 'eder', 'misiniz'], ['iptal', 'edin'], ['iptal', 'et'], ['iptal', 'edelim'], ['iptal', 'ediyorum'], ['iptal'],
+  ['cikarir', 'misiniz'], ['cikarabilir', 'misiniz'], ['cikarin'], ['cikaralim'], ['cikar'],
+  ['kaldirir', 'misiniz'], ['kaldirin'], ['kaldiralim'], ['kaldir'],
+  ['silin'], ['silelim'], ['sil'],
+  ['istemiyorum'], ['istemiyoruz'], ['olmasin'],
+  ['can', 'you', 'take', 'out'], ['could', 'you', 'take', 'out'],
+  ['can', 'you', 'remove'], ['could', 'you', 'remove'], ['can', 'you', 'cancel'], ['could', 'you', 'cancel'],
+  ['i', 'do', 'not', 'want'], ['i', 'don', 't', 'want'], ['i', 'dont', 'want'],
+  ['do', 'not', 'want'], ['don', 't', 'want'], ['dont', 'want'],
+  ['take', 'out'], ['remove'], ['cancel'], ['delete'],
+];
+const FILLERS = new Set(['the', 'my', 'please', 'pls', 'plz', 'lutfen', 'tamam', 'ya', 'abi', 'ok', 'okay', 'just']);
+const AND = new Set(['ve', 'and', 'ile']);
+const COUNT_WORDS: Record<string, number> = { bir: 1, one: 1, a: 1, an: 1, iki: 2, two: 2, uc: 3, three: 3, dort: 4, four: 4 };
+/** Never a removal: a negation, an exception. */
+const BLOCK = /\b(haric|except|disinda|not|no|never|etme\w*|silme\w*|cikarma\w*|kaldirma\w*|istemem)\b/;
+const REMOVAL_WORD = /^(iptal|cikar\w*|kaldir\w*|sil|silin|silelim|cancel|remove|delete|istemiyor\w*|olmasin)$/;
 
-const ADD_RE = /\b(ekle\w*|bir de|bi de|birde|ilave|add|plus|also|and a|one more|bir tane daha|another)\b/;
-const SWAP_RE = /\b(yerine|instead|swap|switch|change|replace|degistir\w*|cevir\w*|yap|yapin|yapar misiniz|olsun)\b|->/;
-const QUESTION_RE = /\b(mi|mu|miyim|miyiz|misiniz|musunuz|can i|could i|is it|do you|does it)\b/;
-/** A polite request is not a question: «yedigünü çıkarır mısınız», «can you take out the calzomix?». */
-const POLITE_RE = /\b(can you|could you|would you|will you)\b|\b(cikar|kaldir|sil|iptal ed)\w* (misiniz|musunuz|mi)\b/;
-/** A line named as the place something is removed FROM: an ingredient wish. */
-const ABLATIVE = /(dan|den|tan|ten|ndan|nden)$/;
-const KEEP_RE = /\b(only|just|sadece|yalniz|yalnizca|keep|kalsin|kalacak)\b/;
-const ONE_RE = /\b(one of( the)?|bir tane(sini)?|birini|birisini|tanesini|1 tane|one)\b/;
+function tokens(s: string): string[] {
+  return translateFoodWords(s, 'names').replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/).filter(Boolean);
+}
 
-function clauses(f: string): string[] {
-  return f
-    .split(/[,.;!\n]|\b(?:but|ama|fakat|only|sadece|just)\b/)
-    .map((c) => c.trim())
-    .filter(Boolean);
+function nameTokens(name: string): string[] {
+  return tokens(name.replace(/\([^)]*\)/g, ' '));
+}
+
+/** A typed word is the name's last word, bare / accusative / plural (+accusative). */
+function lastWordForm(typed: string, want: string): 'bare' | 'plural' | null {
+  if (typed === want) return 'bare';
+  if (!typed.startsWith(want)) return null;
+  const rest = typed.slice(want.length);
+  if (/^(y?[iu]|n[iu])$/.test(rest)) return 'bare';
+  if (/^(ler|lar)([iu])?$/.test(rest) || rest === 's' || rest === 'es') return 'plural';
+  return null;
 }
 
 export function parseCartRemoval(raw: string, lines: CartLine[]): CartRemoval | null {
   if (!raw || lines.length === 0) return null;
-  const f = ` ${foldTr(raw).replace(/[’'`]/g, ' ').replace(/\s+/g, ' ').trim()} `;
-  if (!REMOVE_RE.test(f) || ADD_RE.test(f) || SWAP_RE.test(f)) return null;
-  if ((raw.includes('?') || QUESTION_RE.test(f)) && !POLITE_RE.test(f)) return null;
-  if (/\b(from|icinden|uzerinden)\b/.test(f)) return null;
-
-  const names = [...new Set(lines.map((l) => l.name))];
-  const byName = new Map<string, CartLine[]>();
-  for (const l of lines) byName.set(l.name, [...(byName.get(l.name) ?? []), l]);
+  const folded = ` ${foldTr(raw).replace(/[’'`]/g, ' ').replace(/\s+/g, ' ')} `;
+  // «don't want» is a removal; any other negation / exception is not
+  if (BLOCK.test(folded.replace(/\b(dont|don t|do not) want\b/g, 'want'))) return null;
+  const named = lines.map((l) => ({ line: l, ws: nameTokens(l.name) })).filter((x) => x.ws.length > 0);
 
   const out: Array<{ id: string; name: string; qty: number; all: boolean }> = [];
-  for (const c of clauses(f.trim())) {
-    if (!REMOVE_RE.test(` ${c} `)) continue;
-    // «only tropicana» / «sadece pepsi kalsın» keeps — a keep clause never removes
-    if (KEEP_RE.test(` ${c} `)) return null;
-    // plural + case on a name: «pepsilerden», «ayranları»
-    const cw = c.split(' ').map((w) => (w.length > 6 ? w.replace(/(ler|lar)(dan|den|i|in|e|a)?$/, '') : w)).join(' ');
-    const mentioned = parseOptionPicks(cw, names.map((name) => ({ name })));
-    if (mentioned.length === 0) return null;
-    // ingredient wish: «pizzadan soğanı çıkarın» names the line in the ablative
-    const words = c.split(' ');
-    // («pepsilerden birini çıkar» is a count, not an ingredient)
-    if (!ONE_RE.test(` ${c} `) &&
-        words.some((w) => ABLATIVE.test(w) && names.some((n) => parseOptionPicks(w.replace(/(ler|lar)?(dan|den|tan|ten|ndan|nden)$/, ''), [{ name: n }]).length > 0))) {
-      return null;
+  const ask: string[] = [];
+  let reason: 'which' | 'howMany' = 'which';
+  const clauses = foldTr(raw)
+    .replace(/[’'`]/g, ' ')
+    .split(/[,.;!?\n]|\b(?:but|ama|fakat|only|sadece|yalnizca|yalniz)\b/)
+    .map((c) => tokens(c))
+    .filter((c) => c.length > 0);
+  for (const c0 of clauses) {
+    let c = c0.filter((w) => !FILLERS.has(w));
+    // the verb: at the start or at the end of the clause
+    let verb = false;
+    for (const v of VERBS) {
+      if (c.length > v.length && v.every((w, k) => c[k] === w)) {
+        c = c.slice(v.length);
+        verb = true;
+        break;
+      }
+      if (c.length > v.length && v.every((w, k) => c[c.length - v.length + k] === w)) {
+        c = c.slice(0, c.length - v.length);
+        verb = true;
+        break;
+      }
     }
-    for (const name of new Set(mentioned)) {
-      const ls = byName.get(name) ?? [];
-      if (ls.length !== 1) return { kind: 'ask', names: [name] };
-      const line = ls[0];
-      const nMention = mentioned.filter((m) => m === name).length;
-      const one = ONE_RE.test(` ${c} `) && line.qty > 1;
-      const digit = /\b([1-9])\b/.exec(c);
-      const qty = one ? 1 : digit && Number(digit[1]) < line.qty ? Number(digit[1]) : nMention > 1 && nMention < line.qty ? nMention : line.qty;
-      out.push({ id: line.id, name, qty, all: qty >= line.qty });
+    if (!verb) {
+      // no removal verb at an edge: a removal word inside means we could not read it
+      if (c0.some((w) => REMOVAL_WORD.test(w))) return null;
+      continue;
+    }
+    // the rest: ([count] name [N tane | birini | bir tanesini]) joined by ve / and
+    let i = 0;
+    while (i < c.length) {
+      if (AND.has(c[i])) {
+        i++;
+        continue;
+      }
+      // longest name that fits at a position
+      const nameAt = (at: number) => {
+        let hit: { line: CartLine; len: number; plural: boolean; ablative: boolean } | null = null;
+        for (const n of named) {
+        const L = n.ws.length;
+        if (at + L > c.length) continue;
+        if (!n.ws.slice(0, L - 1).every((w, k) => c[at + k] === w)) continue;
+        const last = c[at + L - 1];
+        const form = lastWordForm(last, n.ws[L - 1]);
+        // ablative or plural genitive: only as the place of a count («pepsilerden birini», «kolaların 2 tanesini»)
+        const abl = last.startsWith(n.ws[L - 1]) && /^((ler|lar)?(den|dan|ten|tan|nden|ndan)|(ler|lar)(in|un))$/.test(last.slice(n.ws[L - 1].length));
+        if (!form && !abl) continue;
+          if (!hit || L > hit.len) hit = { line: n.line, len: L, plural: form === 'plural', ablative: abl };
+        }
+        return hit;
+      };
+      // a name may itself start with a digit («2'li Gurme Pizza»): the name first, then «count name»
+      let count: number | null = null;
+      let at = i;
+      let hit = nameAt(i);
+      if (!hit && (/^[1-9]$/.test(c[i]) || COUNT_WORDS[c[i]] !== undefined)) {
+        count = /^[1-9]$/.test(c[i]) ? Number(c[i]) : COUNT_WORDS[c[i]];
+        at = i + 1;
+        hit = nameAt(at);
+      }
+      if (!hit) return null;
+      let j = at + hit.len;
+      // after the name: «2 tane», «2 tanesini», «birini», «bir tanesini»
+      if (/^[1-9]$/.test(c[j] ?? '') && /^(tane|tanesini|adet)$/.test(c[j + 1] ?? '')) {
+        count = Number(c[j]);
+        j += 2;
+      } else if (c[j] === 'birini') {
+        count = 1;
+        j += 1;
+      } else if (c[j] === 'bir' && c[j + 1] === 'tanesini') {
+        count = 1;
+        j += 2;
+      } else if (c[j] === 'tane' || c[j] === 'adet') {
+        j += 1;
+      }
+      // the ablative only as the place of a count («pepsilerden birini»), never of an ingredient
+      if (hit.ablative && count === null) return null;
+      const line = hit.line;
+      if (lines.filter((l) => l.name === line.name).length !== 1) {
+        ask.push(line.name);
+      } else if (count === null && !hit.plural && line.qty > 1) {
+        // «kolayı çıkarın» with 3 colas: one or all? asked, never guessed
+        ask.push(line.name);
+        reason = 'howMany';
+      } else {
+        const qty = count === null ? line.qty : Math.min(count, line.qty);
+        out.push({ id: line.id, name: line.name, qty, all: qty >= line.qty });
+      }
+      i = j;
     }
   }
+  if (ask.length > 0) return { kind: 'ask', names: [...new Set(ask)], reason };
   if (out.length === 0) return null;
   return { kind: 'remove', items: out };
 }

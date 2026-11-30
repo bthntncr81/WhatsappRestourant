@@ -149,6 +149,7 @@ const PHRASES: Array<[string, string]> = [
   ['0. Paketi sepetten çıkar', '0. Remove this pack from the cart'],
   ['Paketi sepetten çıkardım. Sepetiniz şu an boş; istediğiniz ürünü yazabilirsiniz.', 'I removed the pack from the cart. Your cart is empty now; just type what you would like.'],
   ['Paketi sepetten çıkardım.', 'I removed the pack from the cart.'],
+  ['Sepetinizde bu üründen birden fazla var. Kaç tanesini çıkaralım? Ürün adı ve adediyle yazar mısınız?', 'There is more than one of that product in your cart. How many should I remove? Please write the product name with the number.'],
   ['Sepetinizde bu üründen birden fazla var. Hangisini çıkaralım? Seçimiyle birlikte yazar mısınız?', 'There is more than one of that product in your cart. Which one should I remove? Please write it with its choices.'],
   ['Seçiminizi anlayamadım. Lütfen listeden bir seçenek seçin veya iptal etmek için "iptal" yazın.', 'I did not understand your choice. Please pick an option from the list, or type "cancel" to cancel.'],
   ['_Seçenekler listesinden seçebilir ya da adını yazabilirsiniz._', '_Pick one from the Options list or type its name._'],

@@ -1223,6 +1223,8 @@ export class ConversationFlowService {
             }
 
             if (matchedGroupName) {
+              // a pick or a take-back ends any numbered offer / miss count (review 30.11)
+              await this.writeFlowMeta(conversationId, { optMiss: undefined, optNum: undefined });
               // Update order item with the new options and recalculate price
               await prisma.orderItem.update({
                 where: { id: orderItem.id },
@@ -5851,6 +5853,19 @@ export class ConversationFlowService {
     }
   }
 
+  /** New total of the remaining lines, a pickup discount on the order kept (review 30.11). */
+  private async writeTotalKeepingDiscount(order: { id: string; discountPercent?: number | null }, rest: any[]): Promise<number> {
+    const subtotal = rest.reduce((t: number, l: any) => t + Number(l.unitPrice) * Number(l.qty || 1), 0);
+    const pct = Number(order.discountPercent || 0);
+    if (pct > 0) {
+      const discountAmount = Math.round(subtotal * pct) / 100;
+      await prisma.order.update({ where: { id: order.id }, data: { totalPrice: subtotal - discountAmount, discountAmount } });
+      return subtotal - discountAmount;
+    }
+    await prisma.order.update({ where: { id: order.id }, data: { totalPrice: subtotal } });
+    return subtotal;
+  }
+
   /**
    * «cancel the yedigun», «yedigünü çıkarın», «take out the water»: the named
    * cart line leaves the cart (or the asked count of it); two lines with that
@@ -5867,7 +5882,12 @@ export class ConversationFlowService {
     const r = parseCartRemoval(raw, items.map((i, k) => ({ id: String(k), name: String(i.menuItemName || ''), qty: Number(i.qty || 1) })));
     if (!r) return null;
     if (r.kind === 'ask') {
-      await this.sendText(ctx, 'Sepetinizde bu üründen birden fazla var. Hangisini çıkaralım? Seçimiyle birlikte yazar mısınız?');
+      await this.sendText(
+        ctx,
+        r.reason === 'howMany'
+          ? 'Sepetinizde bu üründen birden fazla var. Kaç tanesini çıkaralım? Ürün adı ve adediyle yazar mısınız?'
+          : 'Sepetinizde bu üründen birden fazla var. Hangisini çıkaralım? Seçimiyle birlikte yazar mısınız?',
+      );
       return phase;
     }
     for (const it of r.items) {
@@ -5888,8 +5908,7 @@ export class ConversationFlowService {
       await this.sendText(ctx, TEMPLATES.orderCancelled);
       return 'IDLE';
     }
-    const total = rest.reduce((t, l) => t + Number(l.unitPrice) * Number(l.qty), 0);
-    await prisma.order.update({ where: { id: order.id }, data: { totalPrice: total } });
+    const total = await this.writeTotalKeepingDiscount(order as any, rest);
     const fresh = (await orderService.getOrder(ctx.tenantId, order.id)) ?? ({ ...order, items: rest, totalPrice: total } as any);
     await inboxService.updateConversationPhase(ctx.tenantId, ctx.conversationId, 'ORDER_REVIEW', order.id);
     await this.sendOrderConfirmButtons(ctx, this.buildOrderSummary(fresh));
@@ -5945,7 +5964,8 @@ export class ConversationFlowService {
     const key = open?.missing ? `${open.orderItem.id}:${open.missing.groupName}:${open.missing.selected}` : '';
     if (key !== meta.optNum.key) return null;
     const f = ` ${foldedWords(raw).join(' ')} `;
-    if (/^ (0|sifir) $/.test(f) || /^ (paket\w* )?(sepetten )?(cikar|sil|kaldir)\w* $/.test(f) ||
+    // positive forms only: «paketi çıkarmayın», «silme» never remove (review 30.11)
+    if (/^ (0|sifir) $/.test(f) || /^ (paket\w* )?(sepetten )?(cikar|sil|kaldir)(in|iniz|alim|ir misiniz)? $/.test(f) ||
         /^ (please )?(remove|delete|drop) (the |this )?(pack|deal|combo|menu|it)( please)? $/.test(f)) return 'remove';
     const m = /^\s*(\d{1,2})\s*[.)]?\s*$/.exec(raw);
     if (!m) return null;
@@ -5970,11 +5990,17 @@ export class ConversationFlowService {
       await this.sendText(ctx, 'Paketi sepetten çıkardım. Sepetiniz şu an boş; istediğiniz ürünü yazabilirsiniz.');
       return 'IDLE';
     }
-    await prisma.order.update({
-      where: { id: orderId },
-      data: { totalPrice: lines.reduce((t: number, l: any) => t + Number(l.unitPrice) * Number(l.qty || 1), 0) },
-    });
+    const ord = await prisma.order.findFirst({ where: { id: orderId, tenantId: ctx.tenantId }, select: { id: true, discountPercent: true } });
+    await this.writeTotalKeepingDiscount(ord ?? { id: orderId }, lines);
     await this.sendText(ctx, 'Paketi sepetten çıkardım.');
+    // another pack still misses its picks: its step, not a summary with «Onayla» (review 30.11)
+    const next = await this.findLineNeedingOptions(orderId);
+    if (next?.missing) {
+      await prisma.conversation.update({ where: { id: ctx.conversationId }, data: { flowSubState: 'OPTION_SELECTION' } });
+      ctx.conversation.flowSubState = 'OPTION_SELECTION';
+      await this.resendOptionSelectionList(ctx);
+      return 'ORDER_COLLECTING';
+    }
     const order = await orderService.getOrder(ctx.tenantId, orderId);
     if (order) {
       await inboxService.updateConversationPhase(ctx.tenantId, ctx.conversationId, 'ORDER_REVIEW', orderId);
@@ -5991,6 +6017,13 @@ export class ConversationFlowService {
   private async otherProductNamed(ctx: FlowContext, orderId: string, raw: string): Promise<boolean> {
     const open = await this.findLineNeedingOptions(orderId);
     if (!open?.missing) return false;
+    // only an ADD («and 2 calzomix», «bir de kola», «also a water»), never a
+    // bare name that may be a pick («kola» for «Kutu Kola» — review 30.11)
+    const ft = ` ${foldedWords(raw).join(' ')} `;
+    if (!/ (ve|and|bir de|bi de|birde|ekle\w*|add|also|plus|too|ayrica|ayrıca) /.test(ft) && !/^ \d+ /.test(ft)) return false;
+    const optWords = [...new Set(open.menuItem.optionGroups.flatMap((og: any) => og.group.options.flatMap((o: any) => foldedWords(o.name))))].filter((w) => w.length >= 3);
+    const near = (a: string, b: string) => a === b || (a.length >= 3 && b.length >= 3 && (a.startsWith(b) || b.startsWith(a)));
+    if (foldedWords(raw).some((w) => w.length >= 3 && optWords.some((o) => near(w, o)))) return false;
     const m = await this.findMenuMatch(ctx, raw);
     if (!m.matched || !m.name) return false;
     const optionNames = open.menuItem.optionGroups.flatMap((og: any) => og.group.options.map((o: any) => foldTr(o.name)));

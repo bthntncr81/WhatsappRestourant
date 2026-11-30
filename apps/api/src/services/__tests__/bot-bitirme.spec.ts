@@ -542,7 +542,9 @@ test('pack step: «0» after the numbered offer removes the pack; empty cart →
 test('pack step: «paketi çıkar» with another line in the cart keeps that line and shows the summary', async () => {
   const f = setupPack(EFSANE_PACK);
   const other = { id: 'li9', orderId: 'o1', menuItemId: 'mi-a', menuItemName: 'Ayran', qty: 2, unitPrice: 45, optionsJson: [], notes: null, createdAt: new Date() };
-  fake.__handlers.orderItem.findMany = async () => [f.line, other];
+  const deleted = new Set<string>();
+  fake.__handlers.orderItem.findMany = async () => [f.line, other].filter((l) => !deleted.has(l.id));
+  fake.__handlers.orderItem.delete = async (a: any) => (deleted.add(a.where.id), null);
   const fu = fake.__handlers.menuItem.findUnique;
   fake.__handlers.menuItem.findUnique = async (a: any) => (a?.where?.id === 'mi-a' ? { id: 'mi-a', name: 'Ayran', optionGroups: [] } : fu(a));
   await send('asdf qwer');
@@ -615,7 +617,8 @@ test('cart removal: the same reading in English and Turkish', () => {
   assert.deepEqual(removed('yedigün olmasın'), ['Yedigün:1']);
   assert.deepEqual(removed('take out the water'), ['Su:1']);
   assert.deepEqual(removed('can you take out the calzomix?'), ['Calzomix:1']);
-  assert.deepEqual(removed('pepsi istemiyorum'), ['Pepsi:2']);
+  assert.deepEqual(parseCartRemoval('pepsi istemiyorum', CART), { kind: 'ask', names: ['Pepsi'], reason: 'howMany' });
+  assert.deepEqual(removed('pepsileri istemiyorum'), ['Pepsi:2']);
   assert.deepEqual(removed('pepsilerden birini çıkar'), ['Pepsi:1']);
   assert.deepEqual(removed('remove one pepsi'), ['Pepsi:1']);
   assert.deepEqual(removed('sadece tropicana kalsın, yedigünü çıkar'), ['Yedigün:1']);
@@ -642,7 +645,7 @@ test('cart removal: two lines with the same name → ask which one', () => {
     { id: 'x', name: "2'li Gurme Pizza", qty: 1 },
     { id: 'y', name: "2'li Gurme Pizza", qty: 1 },
   ];
-  assert.deepEqual(parseCartRemoval("2'li gurme pizzayı çıkar", two), { kind: 'ask', names: ["2'li Gurme Pizza"] });
+  assert.deepEqual(parseCartRemoval("2'li gurme pizzayı çıkar", two), { kind: 'ask', names: ["2'li Gurme Pizza"], reason: 'which' });
 });
 
 test('flow: «cancel the yedigun, only tropicana please» removes Yedigün, writes no note, shows the summary', async () => {
@@ -662,4 +665,86 @@ test('flow: «cancel the yedigun, only tropicana please» removes Yedigün, writ
   assert.ok(fake.__calls.some((c) => c.model === 'order' && c.method === 'update' && c.args?.data?.totalPrice === 530));
   assert.match(outOf(f), /\*Yedigün\* sepetten çıkarıldı/);
   assert.equal(f.conv.phase, 'ORDER_REVIEW');
+});
+
+// ---------------------------------------------------------------- review 30.11 (2. tur, opus xhigh) olumsuzları
+
+const CART2 = [
+  { id: 'm', name: 'Margherita', qty: 1 },
+  { id: 'k', name: 'Kola', qty: 3 },
+  { id: 'h', name: 'Hamburger', qty: 1 },
+  { id: 'kp', name: 'Karışık Pizza', qty: 1 },
+  { id: 'mp', name: 'Mantarlı Pizza', qty: 1 },
+  { id: 'g', name: "2'li Gurme Pizza", qty: 1 },
+];
+const rm2 = (t: string) => {
+  const r = parseCartRemoval(t, CART2);
+  return r && r.kind === 'remove' ? r.items.map((i) => `${i.name}:${i.qty}`) : r;
+};
+
+test('review3 #1/#2: ingredient, preparation, negation, take-away, except → never a removal', () => {
+  for (const t of [
+    'margheritada soğan olmasın', 'kola soğuk olmasın', 'hamburgerin soğanını çıkarın', "I don't want ice in my kola",
+    'kolayı iptal etmeyin', "don't remove the kola", "don't forget the ketchup for the hamburger", 'margherita to take away please',
+    'drop the margherita at room 204', 'remove everything except the margherita', 'margherita hariç hepsini çıkar',
+    'margheritaları yukarı çıkarır mısınız', 'karışık pizzada mantar olmasın', 'mantar olmasın', 'remove the onions on the hamburger',
+    'cancel the cheese on my hamburger', 'get rid of the onions on the margherita', 'kolayı çıkarabilir miyim?',
+  ]) {
+    assert.equal(parseCartRemoval(t, CART2), null, t);
+  }
+});
+
+test('review3 #3: counts — said before / after the name; unclear with qty > 1 → ask', () => {
+  assert.deepEqual(rm2('bir kolayı çıkarın'), ['Kola:1']);
+  assert.deepEqual(rm2('remove one kola'), ['Kola:1']);
+  assert.deepEqual(rm2('kolaların 2 tanesini çıkarın'), ['Kola:2']);
+  assert.deepEqual(rm2('kolaları çıkarın'), ['Kola:3']);
+  assert.deepEqual(parseCartRemoval('kolayı çıkarın', CART2), { kind: 'ask', names: ['Kola'], reason: 'howMany' });
+  assert.deepEqual(rm2("2'li gurme pizzayı iptal edin"), ["2'li Gurme Pizza:1"]);
+  assert.deepEqual(rm2('hamburgeri ve margheritayı çıkarın'), ['Hamburger:1', 'Margherita:1']);
+});
+
+test('review3 #4: «paketi çıkarmayın» / «silme» after the numbered offer never remove the pack', async () => {
+  for (const t of ['paketi çıkarmayın', 'silme', 'kaldırma']) {
+    const f = setupPack(EFSANE_PACK);
+    await send('asdf qwer');
+    await send('zzz yyy');
+    await send(t);
+    assert.ok(!fake.__calls.some((c) => c.model === 'orderItem' && c.method === 'delete'), t);
+    assert.ok(!fake.__calls.some((c) => c.model === 'order' && c.method === 'updateMany' && c.args?.data?.status === 'CANCELLED'), t);
+    assert.notEqual(f.conv.flowSubState, null, t);
+    fake.__reset();
+    while (restores.length) restores.pop()!();
+  }
+});
+
+test('review3 #6: «0» with a second incomplete pack → its step, no summary with Onayla', async () => {
+  const f = setupPack(EFSANE_PACK);
+  const second = { ...f.line, id: 'li2', optionsJson: [] as any[] };
+  const deleted = new Set<string>();
+  fake.__handlers.orderItem.findMany = async () => [f.line, second].filter((l) => !deleted.has(l.id));
+  fake.__handlers.orderItem.delete = async (a: any) => (deleted.add(a.where.id), null);
+  await send('asdf qwer');
+  await send('zzz yyy');
+  await send('0');
+  assert.ok(deleted.has('li1'));
+  assert.equal(f.conv.flowSubState, 'OPTION_SELECTION');
+  assert.ok(!f.sent.some((m) => m.method === 'sendInteractiveButtons' && /Onayla|confirm/i.test(JSON.stringify(m))), outOf(f));
+});
+
+test('review3 #5: a bare name near an open option («kola» for «Kutu Kola») never adds a separate product', async () => {
+  const pack = {
+    id: 'mi-k', name: "2'li Menü", versionId: 'v1',
+    optionGroups: [{ group: { name: 'İçecek Seçimi (2x)', required: true, minSelect: 2, maxSelect: 2, options: names(['Kutu Kola', 'Kutu Fanta', 'Ayran']).map((o) => ({ ...o, priceDelta: 0 })) } }],
+  };
+  setupPack(pack);
+  stub(menuCandidateService, 'findCandidates', async () => [{ menuItemId: 'mi-kola', name: 'Kola', score: 0.95, synonymsMatched: [] }]);
+  let nlu = 0;
+  stub(nluOrchestratorService, 'processMessage', async () => {
+    nlu++;
+    return {};
+  });
+  await send('kola');
+  await send('and a kola');
+  assert.equal(nlu, 0);
 });

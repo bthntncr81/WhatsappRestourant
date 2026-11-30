@@ -209,10 +209,12 @@ test('send layer: Turkish conversation is byte-identical (no sentText)', async (
 import { UNTRANSLATED_FALLBACK_EN } from '../whatsapp.service';
 
 test('30.11 detectLanguage: English food words decide only next to another English word', () => {
-  assert.equal(detectLanguage('1 spicy pizza and 1 meat five'), 'en');
-  assert.equal(detectLanguage('1 calzomix, 1 curry pasta and 1 choco five whole'), 'en');
   assert.equal(detectLanguage('i want the curry'), 'en');
-  for (const t of ['Spicy Chicken Burger', 'Mac and Cheese', 'no onion please', '2 meat five 1 water', 'extra cheese']) {
+  assert.equal(detectLanguage('can i get the spicy one with water'), 'en');
+  // review 30.11: English menu names with «and / with» never flip a Turkish customer
+  for (const t of ['Spicy Chicken Burger', 'Mac and Cheese', 'no onion please', '2 meat five 1 water', 'extra cheese',
+    '1 Chicken and Cheese Burger lütfen', '2 Spicy Chicken Wings and Fries alayım', 'Mac and Cheese ve Chicken Burger',
+    'Chicken Burger with Cheese', 'Tuna Salad with Corn', 'Big Mac and Fries', '1 spicy pizza and 1 meat five']) {
     assert.notEqual(detectLanguage(t), 'en', t);
   }
   assert.equal(detectLanguage('2 cheese burger ve 1 ayran istiyorum'), 'tr');
@@ -256,4 +258,15 @@ test('30.11 send layer: a translated summary with a long Turkish kitchen note is
   await whatsappService.sendText('t1', id, summary);
   assert.notEqual(s.provider[0].text, UNTRANSLATED_FALLBACK_EN);
   assert.match(s.provider[0].text, /Your order:/);
+});
+
+test('review3 #9: an English text with a Turkish dish name is never replaced by the fallback', async () => {
+  const id = 'conv-lang-net-dish';
+  await customerLanguageService.reset(id);
+  await customerLanguageService.observe(id, 'hi, i would like to order a pizza please');
+  const s = sendStubs();
+  for (const t of ['Köfte ve Patates is 250 TL.', 'Tavuk Şiş ve Pilav: 280 TL', 'Karışık Pizza: domates sos, sucuk, biber ve zeytin.']) {
+    await whatsappService.sendText('t1', id, t);
+  }
+  assert.ok(s.provider.every((p) => p.text !== UNTRANSLATED_FALLBACK_EN), JSON.stringify(s.provider));
 });
