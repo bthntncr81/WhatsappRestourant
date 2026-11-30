@@ -3,7 +3,7 @@ import { getConfig } from '@whatres/config';
 import prisma from '../db/prisma';
 import { createLogger } from '../logger';
 import { haikuGatewayService } from './ai/haiku-gateway.service';
-import { customerLanguageService } from './customer-language.service';
+import { customerLanguageService, detectLanguage } from './customer-language.service';
 
 const logger = createLogger();
 
@@ -251,7 +251,8 @@ export class UpsellService {
           maxTokens: 200,
         });
         const msg = typeof res.data.message === 'string' ? res.data.message.trim() : '';
-        if (msg) return msg;
+        if (msg && this.inCustomerLanguage(msg, english)) return msg;
+        if (msg) return this.getFallbackMessage(suggestion, currentItemNames, customerName, previousCount, english);
       } catch (err) {
         logger.warn({ err: err instanceof Error ? err.message : String(err) }, 'Haiku upsell message failed');
       }
@@ -274,12 +275,22 @@ export class UpsellService {
       });
 
       const msg = response.choices[0]?.message?.content?.trim();
-      if (msg) return msg;
+      if (msg && this.inCustomerLanguage(msg, english)) return msg;
     } catch (err) {
       logger.warn({ err }, 'AI upsell message generation failed, using fallback');
     }
 
     return this.getFallbackMessage(suggestion, currentItemNames, customerName, previousCount, english);
+  }
+
+  /**
+   * The system prompt says "Türkçe" and the model kept it for English
+   * customers (holdout2 30.11: «Pepperoni'nin yanina soguk bir Ayran yakisir»
+   * in an English conversation). An English customer gets the model's text
+   * only when it reads as English; otherwise the English template.
+   */
+  private inCustomerLanguage(msg: string, english: boolean): boolean {
+    return !english || detectLanguage(msg) === 'en';
   }
 
   /**

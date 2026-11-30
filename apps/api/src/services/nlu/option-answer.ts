@@ -1,4 +1,5 @@
 import { foldTr } from './flow-text-signals';
+import { translateFoodWords } from './menu-lexicon';
 
 /**
  * OPTION_SELECTION answers that are not one exact option name.
@@ -80,7 +81,10 @@ interface Tok {
 }
 
 function toks(text: string, aliases = true): Tok[] {
-  let f = foldTr(text);
+  // English food words read as the menu's Turkish ones on both sides (the
+  // option names go through the same function): «curry» = Köri, «the spicy
+  // one» = Acılı, «7up» = Seven Up, «creamy mushroom» = Kremalı Mantarlı.
+  let f = aliases ? translateFoodWords(text) : foldTr(text);
   if (aliases) for (const [re, to] of ALIASES) f = f.replace(re, to);
   const out: Tok[] = [];
   const re = /[\p{L}\p{N}]+/gu;
@@ -169,16 +173,30 @@ function findMentions(ts: Tok[], options: OpenOption[]): Mention[] {
 
   const used = new Array(ts.length).fill(false);
   const hits: Mention[] = [];
-  for (const pass of [full.sort(byLength), short.sort(byLength)]) {
+  const unordered = (o: { ws: string[] }, i: number): boolean => {
+    const free = words.slice(i, i + o.ws.length);
+    return o.ws.every((w) => {
+      const k = free.findIndex((t) => wordMatches(t, w));
+      if (k < 0) return false;
+      free.splice(k, 1);
+      return true;
+    });
+  };
+  for (const [p, pass] of [full.sort(byLength), short.sort(byLength)].entries()) {
     for (const o of pass) {
-      for (let i = 0; i + o.ws.length <= ts.length; i++) {
-        if (used.slice(i, i + o.ws.length).some(Boolean)) continue;
-        if (!o.ws.every((w, k) => wordMatches(words[i + k], w))) continue;
-        // A one-word option of ≤3 letters ("su") only as a whole word, never by typo
-        if (o.ws.length === 1 && o.ws[0].length <= 3 && words[i] !== o.ws[0]) continue;
-        const end = i + o.ws.length;
-        for (let k = i; k < end; k++) used[k] = true;
-        hits.push({ at: i, end, name: o.name, count: 1 });
+      // Words in another order: «mushroom margherita» = Margherita Mantarlı
+      // (English puts the describing word first) — full names of 2+ words,
+      // a window of exactly that many free words, before shorter names.
+      for (const anyOrder of p === 0 && o.ws.length >= 2 ? [false, true] : [false]) {
+        for (let i = 0; i + o.ws.length <= ts.length; i++) {
+          if (used.slice(i, i + o.ws.length).some(Boolean)) continue;
+          if (anyOrder ? !unordered(o, i) : !o.ws.every((w, k) => wordMatches(words[i + k], w))) continue;
+          // A one-word option of ≤3 letters ("su") only as a whole word, never by typo
+          if (o.ws.length === 1 && o.ws[0].length <= 3 && words[i] !== o.ws[0]) continue;
+          const end = i + o.ws.length;
+          for (let k = i; k < end; k++) used[k] = true;
+          hits.push({ at: i, end, name: o.name, count: 1 });
+        }
       }
     }
   }

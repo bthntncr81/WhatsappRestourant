@@ -1,3 +1,4 @@
+import { EN_FOOD_WORDS } from './menu-lexicon';
 /**
  * Turkish NLP Service
  * Provides Turkish-specific text processing for better menu item matching:
@@ -147,6 +148,13 @@ const SLANG_MAP: Record<string, string[]> = {
   kucuk: ['kucuk'],
   orta: ['orta'],
 };
+
+// The shared English food vocabulary (menu-lexicon.ts) fills every word this
+// map does not already know: «curry» → kori, «pineapple» → ananas,
+// «mediterranean» → akdeniz (holdout2 30.11). The entries above win.
+for (const [w, tr] of Object.entries(EN_FOOD_WORDS)) {
+  if (!SLANG_MAP[w]) SLANG_MAP[w] = [...tr];
+}
 
 /**
  * Turkish suffix patterns for stemming

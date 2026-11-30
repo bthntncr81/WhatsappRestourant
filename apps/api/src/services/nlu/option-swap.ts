@@ -1,3 +1,4 @@
+import { EN_FOOD_WORDS } from './menu-lexicon';
 /**
  * Changing a choice inside an already configured pack line after the summary
  * ("swap the cazip for a margherita", "meat five yerine hifaii olsun", "the
@@ -164,6 +165,10 @@ export function parseConfiguredOptionSwap(
   if (!raw || lines.length === 0) return null;
   let text = fold(raw);
   for (const [re, to] of ALIASES) text = text.replace(re, to);
+  // The shared English food words («swap the curry for pesto» → köri), except
+  // a word the menu's own option names use («Meat Five» keeps «meat»).
+  const nameWords = new Set(lines.flatMap((l) => l.groups.flatMap((g) => g.options.flatMap((o) => fold(o.name).split(' ')))));
+  text = text.replace(/[a-z]+/g, (w) => (nameWords.has(w) ? w : EN_FOOD_WORDS[w]?.[0] ?? w));
   // "ikisi de ayran", "both ayran": no change verb, but nothing else it can mean
   // at the summary (not a question).
   const isQuestion = /\?/.test(raw) || /\b(mi|mu|misiniz|musunuz)\b/.test(text);

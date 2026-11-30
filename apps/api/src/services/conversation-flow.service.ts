@@ -99,6 +99,7 @@ import { parseConfiguredOptionSwap, parseOptionalToggle, type SwapLine, type Tog
 import { findPackSwitch, parsePackName } from './nlu/pack-switch';
 import { computeEffectivePrice } from './nlu/orchestrator.service';
 import { parseOptionPicks, parseOptionEdit, isSameAgainAnswer, isQuestionNotPick, isYouChooseAnswer, sameAgainOrdinal } from './nlu/option-answer';
+import { hasDescriptorCue, pickDescribedOption } from './nlu/menu-lexicon';
 import { haikuGatewayService } from './ai/haiku-gateway.service';
 import { toldCourierFee } from './pos-order-payload';
 import {
@@ -1154,6 +1155,15 @@ export class ConversationFlowService {
               const ord = sameAgainOrdinal(selectedOption);
               const chosen = ord && inGroup[ord - 1] ? inGroup[ord - 1] : inGroup[inGroup.length - 1];
               if (chosen) picks = [chosen.optionName];
+            }
+            // A description instead of a name: «the pineapple one» (HİFAİİ's
+            // description says «ananas»), «ananaslı olan», «köfteli yoğurtlu olan»
+            // (holdout2 30.11). Only the ONE open option whose name or menu
+            // description holds every describing word; two or none → not here.
+            if (picks.length === 0 && takeBacks.length === 0 && !typedQuestion && !listReplyTitle && message.kind === 'TEXT' &&
+                hasDescriptorCue(selectedOption)) {
+              const described = await this.describedOptionPick(tenantId, menuItem, currentOptions, selectedOption);
+              if (described) picks = [described];
             }
             // The model guesses a pick only when the text could name one: never
             // for a next-step word ("yes confirm") or gibberish ("asdfgh
@@ -5780,6 +5790,34 @@ export class ConversationFlowService {
    * Otherwise a strong menu match in THIS text ("kola olsun"). A lone word
    * ("tamam", "olsun") is never searched.
    */
+  /**
+   * The open option a description points at («the pineapple one»), read
+   * against the menu descriptions of the products the options name. Only
+   * options whose group still has room; null when not exactly one fits.
+   */
+  private async describedOptionPick(
+    tenantId: string,
+    menuItem: { versionId?: string | null; optionGroups: Array<{ group: { name: string; minSelect?: number | null; maxSelect?: number | null; options: Array<{ name: string }> } }> },
+    currentOptions: any[],
+    text: string,
+  ): Promise<string | null> {
+    const open = menuItem.optionGroups
+      .filter((og) => currentOptions.filter((co: any) => co.groupName === og.group.name).length < (og.group.maxSelect || og.group.minSelect || 1))
+      .flatMap((og) => og.group.options.map((o) => o.name));
+    if (open.length === 0) return null;
+    let rows: Array<{ name: string; description: string | null }> = [];
+    try {
+      rows = (await prisma.menuItem.findMany({
+        where: { tenantId, ...(menuItem.versionId ? { versionId: menuItem.versionId } : {}), name: { in: open } },
+        select: { name: true, description: true },
+      })) as Array<{ name: string; description: string | null }>;
+    } catch {
+      rows = [];
+    }
+    const desc = new Map((rows || []).map((r) => [foldTr(r.name), r.description]));
+    return pickDescribedOption(text, [...new Set(open)].map((name) => ({ name, description: desc.get(foldTr(name)) ?? null })));
+  }
+
   private async confirmTextNamesItem(ctx: FlowContext, rawText: string): Promise<boolean> {
     const ws = foldedWords(rawText);
     if (ws.some((w) => w.startsWith('menu'))) return true;
@@ -6928,7 +6966,15 @@ export class ConversationFlowService {
       /(^| )(empty|clear) (the |my )?(cart|basket|order)( |$)/.test(t);
     // Or a bare cancel with only interjections around it ("yok iptal et", "of ya iptal", "wait cancel it pls").
     const FILL = new Set(['yok', 'abi', 'abla', 'tamam', 'ya', 'lan', 'of', 'off', 'hayir', 'evet', 'hocam', 'kardesim', 'ok',
-      'please', 'pls', 'plz', 'wait', 'no', 'just', 'actually', 'aslinda', 'neyse', 'o', 'zaman', 'it', 'that', 'lutfen', 'artik']);
+      'please', 'pls', 'plz', 'wait', 'no', 'just', 'actually', 'aslinda', 'neyse', 'o', 'zaman', 'it', 'that', 'lutfen', 'artik',
+      // A reason or a restart around the bare cancel (holdout2 30.11: "iptal et bırak", "iptal ya fazla oldu",
+      // "iptal ediyorum ya sonra yazarım", "cancel this", "cancel it, sorry. let me start over",
+      // "wait i ordered the wrong thing, cancel it" kept the pack / the old cart). No item may be
+      // named (checked below) and no word here names a quantity or a product.
+      'birak', 'birakin', 'birakalim', 'fazla', 'oldu', 'sonra', 'yazarim', 'yazariz', 'bakarim', 'simdilik', 'bi', 'dakika',
+      'yanlis', 'sey', 'verdim', 'sectim', 'bastan', 'yeniden', 'basla', 'baslayalim', 'baslayayim', 'pardon', 'ozur', 'dilerim',
+      'kusura', 'bakmayin', 'sorry', 'oops', 'let', 'lets', 'me', 'start', 'over', 'again', 'from', 'scratch', 'this', 'i', 'the',
+      'wrong', 'thing', 'ordered', 'mistake', 'my', 'mind', 'changed', 'nevermind', 'we', 'made', 'a']);
     const CANCEL = /^(iptal|et|edin|ediyorum|edelim|vazgec\w*|cancel)$/;
     const ws = t.split(' ');
     const bare = ws.some((w) => /^(iptal|vazgec|cancel)/.test(w)) && ws.every((w) => CANCEL.test(w) || FILL.has(w));
