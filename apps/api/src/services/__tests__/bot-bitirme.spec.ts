@@ -590,3 +590,76 @@ test('confirm guard: «onaylıyorum» at the summary with a pack missing picks �
   assert.match(outOf(f), /Önce paketteki seçimi tamamlayalım/);
   assert.ok(!/Nasıl almak|How would you like/i.test(outOf(f)), outOf(f));
 });
+
+// ---------------------------------------------------------------- 2) kalem çıkarma TR = EN, nota dönmez
+
+import { parseCartRemoval } from '../nlu/cart-removal';
+
+const CART = [
+  { id: 'a', name: 'Salamanca', qty: 1 },
+  { id: 'b', name: 'İceTea Mango', qty: 1 },
+  { id: 'c', name: 'Tropicana (M. Suyu)', qty: 1 },
+  { id: 'd', name: 'Yedigün', qty: 1 },
+  { id: 'e', name: 'Pepsi', qty: 2 },
+  { id: 'f', name: 'Su', qty: 1 },
+  { id: 'g', name: 'Calzomix', qty: 1 },
+];
+const removed = (t: string) => {
+  const r = parseCartRemoval(t, CART);
+  return r && r.kind === 'remove' ? r.items.map((i) => `${i.name}:${i.qty}`) : r;
+};
+
+test('cart removal: the same reading in English and Turkish', () => {
+  assert.deepEqual(removed('cancel the yedigun, only tropicana please'), ['Yedigün:1']);
+  assert.deepEqual(removed('yedigünü çıkarın'), ['Yedigün:1']);
+  assert.deepEqual(removed('yedigün olmasın'), ['Yedigün:1']);
+  assert.deepEqual(removed('take out the water'), ['Su:1']);
+  assert.deepEqual(removed('can you take out the calzomix?'), ['Calzomix:1']);
+  assert.deepEqual(removed('pepsi istemiyorum'), ['Pepsi:2']);
+  assert.deepEqual(removed('pepsilerden birini çıkar'), ['Pepsi:1']);
+  assert.deepEqual(removed('remove one pepsi'), ['Pepsi:1']);
+  assert.deepEqual(removed('sadece tropicana kalsın, yedigünü çıkar'), ['Yedigün:1']);
+});
+
+test('cart removal: unclear wording is left to the NLU (null), never guessed', () => {
+  for (const t of [
+    'pizzadan soğanı çıkarın',
+    'remove the onions from the salamanca',
+    'pepsi yerine kola',
+    'kolayı çıkar ayran ekle',
+    'remove the pepsi and add a water',
+    'pepsiyi çıkarabilir miyim?',
+    'pizzada soğan olmasın',
+    'salamanca soğansız olsun',
+    'cancel',
+  ]) {
+    assert.equal(parseCartRemoval(t, CART), null, t);
+  }
+});
+
+test('cart removal: two lines with the same name → ask which one', () => {
+  const two = [
+    { id: 'x', name: "2'li Gurme Pizza", qty: 1 },
+    { id: 'y', name: "2'li Gurme Pizza", qty: 1 },
+  ];
+  assert.deepEqual(parseCartRemoval("2'li gurme pizzayı çıkar", two), { kind: 'ask', names: ["2'li Gurme Pizza"] });
+});
+
+test('flow: «cancel the yedigun, only tropicana please» removes Yedigün, writes no note, shows the summary', async () => {
+  const f = setupPack(EFSANE_PACK);
+  f.conv.flowSubState = null;
+  const mk = (id: string, name: string, price: number) => ({ id, orderId: 'o1', menuItemId: `mi-${id}`, menuItemName: name, qty: 1, unitPrice: price, optionsJson: [], notes: null, createdAt: new Date() });
+  f.order.items = [mk('l1', 'Salamanca', 400), mk('l2', 'Tropicana (M. Suyu)', 130), mk('l3', 'Yedigün', 130)];
+  let nlu = 0;
+  stub(nluOrchestratorService, 'processMessage', async () => {
+    nlu++;
+    return {};
+  });
+  await send('cancel the yedigun, only tropicana please');
+  assert.equal(nlu, 0);
+  assert.ok(fake.__calls.some((c) => c.model === 'orderItem' && c.method === 'delete' && c.args?.where?.id === 'l3'));
+  assert.ok(!fake.__calls.some((c) => c.model === 'orderItem' && c.method === 'update' && /notes/.test(JSON.stringify(c.args?.data))));
+  assert.ok(fake.__calls.some((c) => c.model === 'order' && c.method === 'update' && c.args?.data?.totalPrice === 530));
+  assert.match(outOf(f), /\*Yedigün\* sepetten çıkarıldı/);
+  assert.equal(f.conv.phase, 'ORDER_REVIEW');
+});

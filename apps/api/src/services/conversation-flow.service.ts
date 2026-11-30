@@ -100,6 +100,7 @@ import { findPackSwitch, parsePackName } from './nlu/pack-switch';
 import { computeEffectivePrice } from './nlu/orchestrator.service';
 import { parseOptionPicks, parseOptionEdit, isSameAgainAnswer, isQuestionNotPick, isYouChooseAnswer, sameAgainOrdinal } from './nlu/option-answer';
 import { hasDescriptorCue, pickDescribedOption } from './nlu/menu-lexicon';
+import { parseCartRemoval } from './nlu/cart-removal';
 import { haikuGatewayService } from './ai/haiku-gateway.service';
 import { toldCourierFee } from './pos-order-payload';
 import {
@@ -1531,6 +1532,13 @@ export class ConversationFlowService {
       return 'IDLE';
     }
 
+    // A cart line removed by name, TR and EN alike («cancel the yedigun, only
+    // tropicana», «yedigünü çıkarın») — never turned into a kitchen note (30.11).
+    {
+      const removed = await this.tryCartRemoval(ctx, 'ORDER_COLLECTING');
+      if (removed) return removed;
+    }
+
     // A menu request never reaches this point (global check in
     // handleIncomingMessage). The old loose check here turned product text like
     // "2'li pizza menu" into a menu dump instead of adding it to the cart.
@@ -1703,6 +1711,12 @@ export class ConversationFlowService {
       await this.cancelActiveOrder(ctx);
       await this.sendText(ctx, TEMPLATES.orderCancelled);
       return 'IDLE';
+    }
+
+    // A cart line removed by name, TR and EN alike (30.11); unclear cases go on to the NLU
+    {
+      const removed = await this.tryCartRemoval(ctx, 'ORDER_REVIEW');
+      if (removed) return removed;
     }
 
     // A choice changed inside a configured pack ("meat five yerine hifaii olsun")
@@ -5835,6 +5849,51 @@ export class ConversationFlowService {
     } catch {
       return { matched: false, name: null };
     }
+  }
+
+  /**
+   * «cancel the yedigun», «yedigünü çıkarın», «take out the water»: the named
+   * cart line leaves the cart (or the asked count of it); two lines with that
+   * name → ask which one. Unclear wording (swap, add, ingredient, question) →
+   * null and the NLU reads it as before. Never a kitchen note.
+   */
+  private async tryCartRemoval(ctx: FlowContext, phase: ConversationPhase): Promise<ConversationPhase | null> {
+    const raw = ctx.message.text || '';
+    if (ctx.message.kind !== 'TEXT' || !raw.trim() || ctx.payload.interactive?.buttonReply || ctx.payload.interactive?.listReply) return null;
+    const order = await this.getActiveOrder(ctx);
+    const items = ((order?.items ?? []) as any[]);
+    if (!order || items.length === 0) return null;
+    // keyed by position: a line is one row whatever its id
+    const r = parseCartRemoval(raw, items.map((i, k) => ({ id: String(k), name: String(i.menuItemName || ''), qty: Number(i.qty || 1) })));
+    if (!r) return null;
+    if (r.kind === 'ask') {
+      await this.sendText(ctx, 'Sepetinizde bu üründen birden fazla var. Hangisini çıkaralım? Seçimiyle birlikte yazar mısınız?');
+      return phase;
+    }
+    for (const it of r.items) {
+      const line = items[Number(it.id)];
+      if (!line) continue;
+      if (it.all) await prisma.orderItem.delete({ where: { id: line.id } });
+      else await prisma.orderItem.update({ where: { id: line.id }, data: { qty: Number(line.qty) - it.qty } });
+    }
+    const rest = items
+      .map((i, k) => {
+        const hit = r.items.find((x) => x.id === String(k));
+        return hit ? (hit.all ? null : { ...i, qty: Number(i.qty) - hit.qty }) : i;
+      })
+      .filter(Boolean) as any[];
+    for (const it of r.items) await this.sendText(ctx, `Tamam, *${it.name}* sepetten çıkarıldı.`);
+    if (rest.length === 0) {
+      await this.cancelActiveOrder(ctx);
+      await this.sendText(ctx, TEMPLATES.orderCancelled);
+      return 'IDLE';
+    }
+    const total = rest.reduce((t, l) => t + Number(l.unitPrice) * Number(l.qty), 0);
+    await prisma.order.update({ where: { id: order.id }, data: { totalPrice: total } });
+    const fresh = (await orderService.getOrder(ctx.tenantId, order.id)) ?? ({ ...order, items: rest, totalPrice: total } as any);
+    await inboxService.updateConversationPhase(ctx.tenantId, ctx.conversationId, 'ORDER_REVIEW', order.id);
+    await this.sendOrderConfirmButtons(ctx, this.buildOrderSummary(fresh));
+    return 'ORDER_REVIEW';
   }
 
   /**

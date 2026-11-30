@@ -439,15 +439,17 @@ test('ORDER_REVIEW: a voice note is transcribed — "menü" gets the menu and th
 });
 
 test('ORDER_REVIEW: "kolayı çıkar" takes the removal route; an NLU that empties a 2-item cart is undone', async () => {
+  // 30.11: a named line is removed without the NLU (TR and EN the same way)
   let f = setup({ phase: 'ORDER_REVIEW', items: [TAVUK, KOLA], nlu: 'noop' });
   await send('kolayı çıkar');
-  assert.equal(f.nluCalls.length, 1);
-  assert.ok(said(f, /Kola cikarildi/), `the NLU answer is shown: ${bodies(f)}`);
+  assert.equal(f.nluCalls.length, 0);
+  assert.ok(said(f, /\*Kola\* sepetten çıkarıldı/), bodies(f));
   assert.ok(asked(f, 'confirm_order'), bodies(f));
   resetAll();
 
+  // a swap still goes to the NLU; an NLU that empties the cart is undone
   f = setup({ phase: 'ORDER_REVIEW', items: [TAVUK, KOLA], nlu: 'removeAll' });
-  await send('kolayı sil');
+  await send('kolayı sil yerine ayran');
   assert.ok(!said(f, /Bir hata olustu/i), bodies(f));
   assert.equal(f.orderCreates.length, 1, 'draft restored');
   assert.deepEqual(
