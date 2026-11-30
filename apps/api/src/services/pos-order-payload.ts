@@ -97,9 +97,27 @@ export function posPaymentMethod(paymentMethod: string | null | undefined, paidO
   return undefined;
 }
 
-/** The order-note line of a paid online order: the kitchen / courier must not collect again. */
-export function onlinePaidNote(amount: number): string {
-  return `ONLINE ÖDENDİ (${amount.toFixed(2)} TL) — ürün bedelini TAHSİL ETMEYİN`;
+/**
+ * The order-note line of a paid online order: the kitchen / courier must not
+ * collect again. iyzico charges the products only (review 29.11): on a
+ * delivery with a courier fee the note says the fee is NOT included — the
+ * fee still goes to the POS as deliveryFee (OtOrder rule) and is collected
+ * at the door.
+ */
+export function onlinePaidNote(amount: number, courierFeeNotIncluded = false): string {
+  return `ONLINE ÖDENDİ (${amount.toFixed(2)} TL${courierFeeNotIncluded ? ', kurye ücreti dahil değil' : ''}) — ürün bedelini TAHSİL ETMEYİN`;
+}
+
+/**
+ * Does a courier fee apply on top of what was paid online? A delivery whose
+ * told fee is > 0, or unknown (null: OtOrder applies its own default fee).
+ * Pickup or a told fee of 0: no.
+ */
+function courierFeeApplies(order: PosPayloadOrder): boolean {
+  if (order.deliveryType === 'PICKUP') return false;
+  if (order.deliveryFee == null) return true;
+  const fee = Number(order.deliveryFee);
+  return !Number.isFinite(fee) || fee > 0;
 }
 
 interface Choice {
@@ -180,7 +198,7 @@ export function buildPosOrderPayload(
   const notes = [
     order.notes || '',
     missing ? `POS'ta karşılığı olmayan ürün: ${missing}` : '',
-    onlinePaid ? onlinePaidNote(onlinePaid.amount) : '',
+    onlinePaid ? onlinePaidNote(onlinePaid.amount, courierFeeApplies(order)) : '',
   ]
     .filter(Boolean)
     .join('\n');
