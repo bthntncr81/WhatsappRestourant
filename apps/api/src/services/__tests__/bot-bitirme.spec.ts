@@ -488,3 +488,105 @@ test('review2 #3: a separate «Dört Peynirli Pizza» line keeps the pack at ste
   await send("1 dört peynirli pizza ve 1 tane 2'li gurme pizza");
   assert.deepEqual(f.line.optionsJson, []);
 });
+
+// ---------------------------------------------------------------- ikinci ücretsiz tur 30.11 — 1) paket adımı kilidi
+
+import { menuCandidateService } from '../nlu/menu-candidate.service';
+
+const outOf = (f: { sent: Sent[] }) => f.sent.map((m) => m.body).join('\n');
+
+test('pack step: two unread answers in a row → numbered options + «0. Paketi sepetten çıkar»; «2» picks the 2nd', async () => {
+  const f = setupPack(EFSANE_PACK);
+  await send('asdf qwer');
+  assert.ok(!/0\. Paketi sepetten/.test(outOf(f)), 'not on the first miss');
+  await send('zzz yyy');
+  assert.match(outOf(f), /1\. High Five Özel\n2\. Anadolu/);
+  assert.match(outOf(f), /0\. Paketi sepetten çıkar/);
+  await send('2');
+  assert.deepEqual(f.line.optionsJson.map((o: any) => o.optionName), ['Anadolu']);
+});
+
+test('pack step: next-step words twice («confirm», «cash») → numbered offer, never a lock on one line', async () => {
+  const f = setupPack(EFSANE_PACK);
+  await send('confirm');
+  await send('cash');
+  assert.match(outOf(f), /Önce paketteki seçimi tamamlayalım\. Numarasını/);
+  assert.deepEqual(f.line.optionsJson, []);
+});
+
+test('pack step: a bare number with no numbered offer is not a pick', async () => {
+  const f = setupPack(EFSANE_PACK);
+  await send('2');
+  assert.deepEqual(f.line.optionsJson, []);
+});
+
+test('pack step: a pick resets the miss count (miss, pick, miss → no numbered offer)', async () => {
+  const f = setupPack(EFSANE_PACK);
+  await send('asdf qwer');
+  await send('meat five');
+  await send('zzz yyy');
+  assert.ok(!/0\. Paketi sepetten/.test(outOf(f)), outOf(f));
+});
+
+test('pack step: «0» after the numbered offer removes the pack; empty cart → order cancelled', async () => {
+  const f = setupPack(EFSANE_PACK);
+  await send('asdf qwer');
+  await send('zzz yyy');
+  await send('0');
+  assert.ok(fake.__calls.some((c) => c.model === 'orderItem' && c.method === 'delete' && c.args?.where?.id === 'li1'));
+  assert.ok(fake.__calls.some((c) => c.model === 'order' && c.method === 'updateMany' && c.args?.data?.status === 'CANCELLED'));
+  assert.match(outOf(f), /Paketi sepetten çıkardım/);
+  assert.equal(f.conv.flowSubState, null);
+});
+
+test('pack step: «paketi çıkar» with another line in the cart keeps that line and shows the summary', async () => {
+  const f = setupPack(EFSANE_PACK);
+  const other = { id: 'li9', orderId: 'o1', menuItemId: 'mi-a', menuItemName: 'Ayran', qty: 2, unitPrice: 45, optionsJson: [], notes: null, createdAt: new Date() };
+  fake.__handlers.orderItem.findMany = async () => [f.line, other];
+  const fu = fake.__handlers.menuItem.findUnique;
+  fake.__handlers.menuItem.findUnique = async (a: any) => (a?.where?.id === 'mi-a' ? { id: 'mi-a', name: 'Ayran', optionGroups: [] } : fu(a));
+  await send('asdf qwer');
+  await send('zzz yyy');
+  await send('paketi çıkar');
+  assert.ok(!fake.__calls.some((c) => c.model === 'order' && c.method === 'updateMany' && c.args?.data?.status === 'CANCELLED'));
+  assert.ok(fake.__calls.some((c) => c.model === 'order' && c.method === 'update' && c.args?.data?.totalPrice === 90));
+  assert.equal(f.conv.phase, 'ORDER_REVIEW');
+});
+
+test('pack step: another menu product mid-step goes the normal way, the step comes back', async () => {
+  const f = setupPack(EFSANE_PACK);
+  stub(menuCandidateService, 'findCandidates', async () => [{ menuItemId: 'mi-c', name: 'Calzomix', score: 0.95, synonymsMatched: [] }]);
+  let nlu = 0;
+  stub(nluOrchestratorService, 'processMessage', async () => {
+    nlu++;
+    return { draftOrderId: 'o1', confirmationMessage: null };
+  });
+  await send('and 2 calzomix please');
+  assert.equal(nlu, 1, outOf(f) + ' | ' + JSON.stringify(fake.__calls.map((c) => c.model + '.' + c.method)));
+  assert.equal(f.conv.flowSubState, 'OPTION_SELECTION');
+  assert.ok(f.sent.some((m) => m.method === 'sendListMessage'), outOf(f));
+});
+
+test('pack step: an open option is never treated as «another product»', async () => {
+  const f = setupPack(EFSANE_PACK);
+  stub(menuCandidateService, 'findCandidates', async () => [{ menuItemId: 'mi-x', name: 'Anadolu', score: 0.95, synonymsMatched: [] }]);
+  let nlu = 0;
+  stub(nluOrchestratorService, 'processMessage', async () => {
+    nlu++;
+    return {};
+  });
+  await send('anadolu');
+  assert.equal(nlu, 0);
+  assert.deepEqual(f.line.optionsJson.map((o: any) => o.optionName), ['Anadolu']);
+});
+
+test('confirm guard: «onaylıyorum» at the summary with a pack missing picks → the step comes back, no confirm', async () => {
+  const f = setupPack(EFSANE_PACK);
+  f.conv.flowSubState = null;
+  f.conv.phase = 'ORDER_REVIEW';
+  stub(orderService, 'getOrder', async () => f.order);
+  await send('evet onaylıyorum');
+  assert.equal(f.conv.flowSubState, 'OPTION_SELECTION');
+  assert.match(outOf(f), /Önce paketteki seçimi tamamlayalım/);
+  assert.ok(!/Nasıl almak|How would you like/i.test(outOf(f)), outOf(f));
+});

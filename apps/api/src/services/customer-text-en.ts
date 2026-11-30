@@ -143,6 +143,12 @@ const PHRASES: Array<[string, string]> = [
   ['Sipariş vermeye devam edebilirsiniz.', 'You can still place your order.'],
   ['Seçimi size bırakıyoruz ki tam istediğiniz gelsin. Listeden hangisini istersiniz?', 'We leave the choice to you so you get exactly what you want. Which one from the list would you like?'],
   ['Önce paketteki seçimi tamamlayalım, hemen ardından devam ediyoruz.', 'Let us finish the choices for this pack first, then we will carry on.'],
+  // pack step after two unread answers (30.11)
+  ['Önce paketteki seçimi tamamlayalım. Numarasını ya da adını yazmanız yeterli:', 'Let us finish the choices for this pack first. Just type the number or the name:'],
+  ['Bu adımı anlayamadım. Numarasını ya da adını yazmanız yeterli:', 'I could not match that to this step. Just type the number or the name:'],
+  ['0. Paketi sepetten çıkar', '0. Remove this pack from the cart'],
+  ['Paketi sepetten çıkardım. Sepetiniz şu an boş; istediğiniz ürünü yazabilirsiniz.', 'I removed the pack from the cart. Your cart is empty now; just type what you would like.'],
+  ['Paketi sepetten çıkardım.', 'I removed the pack from the cart.'],
   ['Seçiminizi anlayamadım. Lütfen listeden bir seçenek seçin veya iptal etmek için "iptal" yazın.', 'I did not understand your choice. Please pick an option from the list, or type "cancel" to cancel.'],
   ['_Seçenekler listesinden seçebilir ya da adını yazabilirsiniz._', '_Pick one from the Options list or type its name._'],
   ['Tamam, ekleme kaydedildi! Başka bir isteğiniz olursa yazabilirsiniz.', 'OK, the addition is saved! Let me know if you need anything else.'],

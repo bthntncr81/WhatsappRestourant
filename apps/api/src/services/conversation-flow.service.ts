@@ -1048,7 +1048,7 @@ export class ConversationFlowService {
     // Handle OPTION_SELECTION sub-state: user is selecting options for a bundle item
     if (conversation.flowSubState === 'OPTION_SELECTION') {
       const listReplyTitle = ctx.payload.interactive?.listReply?.title;
-      const selectedOption = listReplyTitle || text;
+      let selectedOption = listReplyTitle || text;
       // Cancel intent can arrive as free text ("iptal") OR as a list/button
       // reply whose title is "İptal" — in which case `text` is empty and we must
       // inspect the selected option title too. Without this the bot keeps
@@ -1067,6 +1067,15 @@ export class ConversationFlowService {
         });
         await this.sendText(ctx, TEMPLATES.orderCancelled);
         return 'IDLE';
+      }
+
+      // After two unread answers the step was offered as a numbered list with
+      // «0. Paketi sepetten çıkar» (30.11): a bare number is that pick, «0» /
+      // «paketi çıkar» / «remove the pack» drops the open pack line.
+      if (!listReplyTitle && message.kind === 'TEXT' && conversation.activeOrderId) {
+        const numbered = await this.numberedStepAnswer(ctx, conversation.activeOrderId, message.text || '');
+        if (numbered === 'remove') return this.removeOpenPackLine(ctx, conversation.activeOrderId);
+        if (numbered) selectedOption = numbered;
       }
 
       // Add selected option directly to draft order item's optionsJson
@@ -1374,10 +1383,14 @@ export class ConversationFlowService {
           this.isConfirmIntent(deaccentTr(text)) || isOrderDonePhrase(text) || !!statedDeliveryType(rawOpt) ||
           this.matchesKeyword(text, CASH_KEYWORDS) || this.matchesKeyword(text, CARD_KEYWORDS) ||
           classifyAddressText(rawOpt).kind === 'full';
-        if (nextStepWord) {
-          await this.sendText(ctx, 'Önce paketteki seçimi tamamlayalım, hemen ardından devam ediyoruz.');
-          await this.resendOptionSelectionList(ctx);
-          return 'ORDER_COLLECTING';
+        if (nextStepWord) return this.optionStepMiss(ctx, 'next');
+        // Another product of the menu while the step is open («and 2 ayran»,
+        // «i want a calzomix and a curry pasta»): the step is set aside, the
+        // product goes the normal way, the step comes back (30.11 — it used to
+        // lock: every later message got the same «finish the pack» line).
+        if (orderId && !rawOpt.includes('?')) {
+          const other = await this.otherProductNamed(ctx, orderId, rawOpt);
+          if (other) return this.addOutsideOptionStep(ctx, orderId);
         }
         // A question or a note ("arabiatta acı mı", "çocuklar için ketçap koyar mısınız"):
         // answer it, then the same step again.
@@ -1386,9 +1399,8 @@ export class ConversationFlowService {
           return 'ORDER_COLLECTING';
         }
       }
-      await this.sendText(ctx, 'Seçiminizi anlayamadım. Lütfen listeden bir seçenek seçin veya iptal etmek için "iptal" yazın.');
-      await this.resendOptionSelectionList(ctx);
-      return 'ORDER_COLLECTING';
+      // A pin while a pick is open is the next step, not an answer
+      return this.optionStepMiss(ctx, message.kind === 'LOCATION' ? 'next' : 'unknown');
     }
 
     // Handle SEAMLESS_ADDITION sub-state: clarification answer for active order addition
@@ -1901,6 +1913,21 @@ export class ConversationFlowService {
     if (!order || order.items.length === 0) {
       await this.sendText(ctx, TEMPLATES.orderEmpty);
       return 'IDLE';
+    }
+
+    // Never confirmed with a pack whose required picks are missing (30.11):
+    // the step comes back first.
+    {
+      const open = await this.findLineNeedingOptions(order.id);
+      if (open?.missing) {
+        await prisma.conversation.update({ where: { id: conversationId }, data: { flowSubState: 'OPTION_SELECTION', activeOrderId: order.id } });
+        ctx.conversation.flowSubState = 'OPTION_SELECTION';
+        ctx.conversation.activeOrderId = order.id;
+        await inboxService.updateConversationPhase(tenantId, conversationId, 'ORDER_COLLECTING', order.id);
+        await this.sendText(ctx, 'Önce paketteki seçimi tamamlayalım, hemen ardından devam ediyoruz.');
+        await this.resendOptionSelectionList(ctx);
+        return 'ORDER_COLLECTING';
+      }
     }
 
     // Check if this is an addition order - skip location/address
@@ -5808,6 +5835,125 @@ export class ConversationFlowService {
     } catch {
       return { matched: false, name: null };
     }
+  }
+
+  /**
+   * An answer the open pack step could not read (30.11, holdout2: 12 of 36
+   * failures ended locked in a pack step). First miss: the reason and the
+   * step list again. Second miss in a row on the SAME step: the options
+   * numbered, with «0. Paketi sepetten çıkar» — a number or a name answers.
+   */
+  private async optionStepMiss(ctx: FlowContext, kind: 'next' | 'unknown'): Promise<ConversationPhase> {
+    const orderId = ctx.conversation.activeOrderId;
+    const open = orderId ? await this.findLineNeedingOptions(orderId) : null;
+    const key = open?.missing ? `${open.orderItem.id}:${open.missing.groupName}:${open.missing.selected}` : '';
+    const meta = await this.readFlowMeta(ctx.conversationId);
+    const n = key && meta.optMiss?.key === key ? Number(meta.optMiss.n || 0) + 1 : 1;
+    if (key && n >= 2 && open?.missing) {
+      const options = open.missing.options.map((o) => o.name);
+      await this.writeFlowMeta(ctx.conversationId, { optMiss: { key, n }, optNum: { key, options } });
+      const head = `${open.menuItem.name} — ${open.missing.selected + 1}. ${open.missing.groupName.replace(/ \(\d+x\)/, '')}`;
+      const lines = options.map((o, i) => `${i + 1}. ${o}`).join('\n');
+      await this.sendText(
+        ctx,
+        kind === 'next'
+          ? 'Önce paketteki seçimi tamamlayalım. Numarasını ya da adını yazmanız yeterli:'
+          : 'Bu adımı anlayamadım. Numarasını ya da adını yazmanız yeterli:',
+      );
+      await this.sendText(ctx, `${head}\n${lines}\n0. Paketi sepetten çıkar`);
+      return 'ORDER_COLLECTING';
+    }
+    if (key) await this.writeFlowMeta(ctx.conversationId, { optMiss: { key, n } });
+    await this.sendText(
+      ctx,
+      kind === 'next'
+        ? 'Önce paketteki seçimi tamamlayalım, hemen ardından devam ediyoruz.'
+        : 'Seçiminizi anlayamadım. Lütfen listeden bir seçenek seçin veya iptal etmek için "iptal" yazın.',
+    );
+    await this.resendOptionSelectionList(ctx);
+    return 'ORDER_COLLECTING';
+  }
+
+  /**
+   * After the numbered offer: a bare number → that option's name; «0»,
+   * «paketi çıkar», «remove the pack» → 'remove'; anything else → null. Only
+   * while the offer belongs to the step still open.
+   */
+  private async numberedStepAnswer(ctx: FlowContext, orderId: string, raw: string): Promise<string | 'remove' | null> {
+    const meta = await this.readFlowMeta(ctx.conversationId);
+    if (!meta.optNum?.key || !Array.isArray(meta.optNum.options)) return null;
+    const open = await this.findLineNeedingOptions(orderId);
+    const key = open?.missing ? `${open.orderItem.id}:${open.missing.groupName}:${open.missing.selected}` : '';
+    if (key !== meta.optNum.key) return null;
+    const f = ` ${foldedWords(raw).join(' ')} `;
+    if (/^ (0|sifir) $/.test(f) || /^ (paket\w* )?(sepetten )?(cikar|sil|kaldir)\w* $/.test(f) ||
+        /^ (please )?(remove|delete|drop) (the |this )?(pack|deal|combo|menu|it)( please)? $/.test(f)) return 'remove';
+    const m = /^\s*(\d{1,2})\s*[.)]?\s*$/.exec(raw);
+    if (!m) return null;
+    const k = Number(m[1]);
+    return k >= 1 && k <= meta.optNum.options.length ? String(meta.optNum.options[k - 1]) : null;
+  }
+
+  /** «0» / «paketi çıkar» after the numbered offer: the open pack line leaves the cart. */
+  private async removeOpenPackLine(ctx: FlowContext, orderId: string): Promise<ConversationPhase> {
+    const open = await this.findLineNeedingOptions(orderId);
+    await prisma.conversation.update({ where: { id: ctx.conversationId }, data: { flowSubState: null, flowMetadata: null } });
+    ctx.conversation.flowSubState = null;
+    if (!open) {
+      await this.resendOptionSelectionList(ctx);
+      return 'ORDER_COLLECTING';
+    }
+    await prisma.orderItem.delete({ where: { id: open.orderItem.id } });
+    const rest = await prisma.orderItem.findMany({ where: { orderId } });
+    const lines = Array.isArray(rest) ? rest.filter((l: any) => l.id !== open.orderItem.id) : [];
+    if (lines.length === 0) {
+      await this.cancelActiveOrder(ctx);
+      await this.sendText(ctx, 'Paketi sepetten çıkardım. Sepetiniz şu an boş; istediğiniz ürünü yazabilirsiniz.');
+      return 'IDLE';
+    }
+    await prisma.order.update({
+      where: { id: orderId },
+      data: { totalPrice: lines.reduce((t: number, l: any) => t + Number(l.unitPrice) * Number(l.qty || 1), 0) },
+    });
+    await this.sendText(ctx, 'Paketi sepetten çıkardım.');
+    const order = await orderService.getOrder(ctx.tenantId, orderId);
+    if (order) {
+      await inboxService.updateConversationPhase(ctx.tenantId, ctx.conversationId, 'ORDER_REVIEW', orderId);
+      await this.sendOrderConfirmButtons(ctx, this.buildOrderSummary(order));
+      return 'ORDER_REVIEW';
+    }
+    return 'ORDER_COLLECTING';
+  }
+
+  /**
+   * The text names a menu product that is NOT one of the open step's options
+   * (a strong match only). The open options themselves are read by the step.
+   */
+  private async otherProductNamed(ctx: FlowContext, orderId: string, raw: string): Promise<boolean> {
+    const open = await this.findLineNeedingOptions(orderId);
+    if (!open?.missing) return false;
+    const m = await this.findMenuMatch(ctx, raw);
+    if (!m.matched || !m.name) return false;
+    const optionNames = open.menuItem.optionGroups.flatMap((og: any) => og.group.options.map((o: any) => foldTr(o.name)));
+    if (optionNames.includes(foldTr(m.name))) return false;
+    // the pack itself named again is the step, not another product
+    return foldTr(m.name) !== foldTr(open.menuItem.name);
+  }
+
+  /** The step aside: the message goes the ORDER_COLLECTING way, then the open step is asked again. */
+  private async addOutsideOptionStep(ctx: FlowContext, orderId: string): Promise<ConversationPhase> {
+    await prisma.conversation.update({ where: { id: ctx.conversationId }, data: { flowSubState: null } });
+    ctx.conversation.flowSubState = null;
+    const phase = await this.handleOrderCollecting(ctx);
+    const still = await this.findLineNeedingOptions(orderId);
+    if (still?.missing && ctx.conversation.flowSubState !== 'OPTION_SELECTION') {
+      await prisma.conversation.update({ where: { id: ctx.conversationId }, data: { flowSubState: 'OPTION_SELECTION', activeOrderId: orderId } });
+      ctx.conversation.flowSubState = 'OPTION_SELECTION';
+      ctx.conversation.activeOrderId = orderId;
+      await this.resendOptionSelectionList(ctx);
+      return 'ORDER_COLLECTING';
+    }
+    return phase;
   }
 
   /**
