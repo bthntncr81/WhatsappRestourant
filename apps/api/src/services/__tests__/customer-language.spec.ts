@@ -203,3 +203,57 @@ test('send layer: Turkish conversation is byte-identical (no sentText)', async (
   assert.equal(created[1].payload.sentText, undefined);
   await customerLanguageService.reset(id);
 });
+
+// ---------------------------------------------------------------- 30.11 ikinci ücretsiz tur: tek dil, her giden metin
+
+import { UNTRANSLATED_FALLBACK_EN } from '../whatsapp.service';
+
+test('30.11 detectLanguage: English food words decide only next to another English word', () => {
+  assert.equal(detectLanguage('1 spicy pizza and 1 meat five'), 'en');
+  assert.equal(detectLanguage('1 calzomix, 1 curry pasta and 1 choco five whole'), 'en');
+  assert.equal(detectLanguage('i want the curry'), 'en');
+  for (const t of ['Spicy Chicken Burger', 'Mac and Cheese', 'no onion please', '2 meat five 1 water', 'extra cheese']) {
+    assert.notEqual(detectLanguage(t), 'en', t);
+  }
+  assert.equal(detectLanguage('2 cheese burger ve 1 ayran istiyorum'), 'tr');
+});
+
+test('30.11 send layer: a Turkish model text never reaches an English conversation; English and fixed texts pass', async () => {
+  const id = 'conv-lang-net';
+  await customerLanguageService.reset(id);
+  await customerLanguageService.observe(id, 'hi, i would like to order a pizza please');
+  const s = sendStubs();
+  await whatsappService.sendText('t1', id, 'Extra cheddar eklemek istediginizi anladim, ancak menude extra cheddar secenegi bulunmuyor. Isterseniz siparis notuna ekleyeyim mi?');
+  await whatsappService.sendText('t1', id, 'Your current cart total is 900.00 TL for 2x Margherita.');
+  await whatsappService.sendText('t1', id, TEMPLATES.orderCancelled);
+  const out = s.provider.map((p) => p.text);
+  assert.equal(out[0], UNTRANSLATED_FALLBACK_EN);
+  assert.equal(out[1], 'Your current cart total is 900.00 TL for 2x Margherita.');
+  assert.notEqual(out[2], UNTRANSLATED_FALLBACK_EN);
+  assert.ok(!/iptal edildi/.test(out[2]), out[2]);
+  // the DB row keeps what the flow built (history checks read Turkish)
+  assert.match(s.created[0].text, /Extra cheddar eklemek/);
+});
+
+test('30.11 send layer: Turkish conversation and agent messages are untouched', async () => {
+  const id = 'conv-lang-net-tr';
+  await customerLanguageService.reset(id);
+  const s = sendStubs();
+  const tr = 'Ekstra cheddar menüde yok, isterseniz nota ekleyeyim mi?';
+  await whatsappService.sendText('t1', id, tr);
+  assert.equal(s.provider[0].text, tr);
+  await customerLanguageService.observe(id, 'hi, i would like to order a pizza please');
+  await whatsappService.sendText('t1', id, tr, 'user-1');
+  assert.equal(s.provider[1].text, tr);
+});
+
+test('30.11 send layer: a translated summary with a long Turkish kitchen note is kept, never replaced', async () => {
+  const id = 'conv-lang-net-note';
+  await customerLanguageService.reset(id);
+  await customerLanguageService.observe(id, 'hi, i would like to order a pizza please');
+  const s = sendStubs();
+  const summary = 'Siparişiniz:\n\n  1x Margherita - 450.00 TL\n    Not: Özel istek: çok az pişmiş olsun, soğan olmasın, bol peynir olsun lütfen\n\nAra Toplam: 450.00 TL';
+  await whatsappService.sendText('t1', id, summary);
+  assert.notEqual(s.provider[0].text, UNTRANSLATED_FALLBACK_EN);
+  assert.match(s.provider[0].text, /Your order:/);
+});

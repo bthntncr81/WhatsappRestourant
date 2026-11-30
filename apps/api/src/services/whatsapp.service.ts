@@ -3,13 +3,17 @@ import { geoService } from './geo.service';
 import { whatsappProviderService } from './whatsapp-provider.service';
 import { whatsappConfigService } from './whatsapp-config.service';
 import { createLogger } from '../logger';
-import { customerLanguageService } from './customer-language.service';
+import { customerLanguageService, detectLanguage } from './customer-language.service';
 import { toEnglish, titleToEnglish, buttonsToEnglish, sectionsToEnglish } from './customer-text-en';
 import {
   WhatsAppWebhookPayload,
   MessageDto,
   MessageKind,
 } from '@whatres/shared';
+
+/** Sent instead of a Turkish free text to an English-writing customer. */
+export const UNTRANSLATED_FALLBACK_EN =
+  'Sorry, I could not answer that in English just now. Could you write it again in other words? To order, just type the product names.';
 
 const logger = createLogger();
 
@@ -129,6 +133,22 @@ export class WhatsAppService {
   // ==================== SEND MESSAGES ====================
 
   /**
+   * Last net for an English conversation (30.11): a text that still reads
+   * Turkish after the fixed-text translation is a model answer written in
+   * Turkish (the prompts say «write English», the model sometimes does not).
+   * The customer never gets it; a short English line goes instead and the
+   * case is logged. Turkish conversations and agent messages are untouched.
+   */
+  private englishOnly(text: string, conversationId: string, original?: string): string {
+    // a fixed text that was translated keeps its customer parts (a Turkish
+    // kitchen note inside the summary): only an untranslated text is checked
+    if (original !== undefined && original !== text) return text;
+    if (detectLanguage(text) !== 'tr') return text;
+    logger.warn({ conversationId, chars: text.length }, 'Turkish text held back from an English conversation');
+    return UNTRANSLATED_FALLBACK_EN;
+  }
+
+  /**
    * True when the bot's fixed texts go out in English for this conversation
    * (owner decision 28.11.2026). Agent messages (senderUserId) are never
    * touched. The DB row keeps the Turkish text the flow built (its history
@@ -170,7 +190,7 @@ export class WhatsAppService {
   ): Promise<{ messageId: string; externalId?: string }> {
     const conversation = await inboxService.getConversation(tenantId, conversationId);
     const en = await this.isEnglish(conversationId, senderUserId);
-    const sent = en ? toEnglish(text) : text;
+    const sent = en ? this.englishOnly(toEnglish(text), conversationId, text) : text;
 
     // Store message in DB
     const message = await inboxService.createMessage(
@@ -212,7 +232,7 @@ export class WhatsAppService {
   ): Promise<{ messageId: string; externalId?: string }> {
     const conversation = await inboxService.getConversation(tenantId, conversationId);
     const en = await this.isEnglish(conversationId);
-    const body = en ? toEnglish(bodyIn) : bodyIn;
+    const body = en ? this.englishOnly(toEnglish(bodyIn), conversationId, bodyIn) : bodyIn;
     const buttons = en ? buttonsToEnglish(buttonsIn) : buttonsIn;
     const header = en && headerIn ? titleToEnglish(toEnglish(headerIn)) : headerIn;
 
@@ -256,7 +276,7 @@ export class WhatsAppService {
   ): Promise<{ messageId: string; externalId?: string }> {
     const conversation = await inboxService.getConversation(tenantId, conversationId);
     const en = await this.isEnglish(conversationId);
-    const bodyText = en ? toEnglish(bodyTextIn) : bodyTextIn;
+    const bodyText = en ? this.englishOnly(toEnglish(bodyTextIn), conversationId, bodyTextIn) : bodyTextIn;
 
     const message = await inboxService.createMessage(
       tenantId,
@@ -297,7 +317,7 @@ export class WhatsAppService {
   ): Promise<{ messageId: string; externalId?: string }> {
     const conversation = await inboxService.getConversation(tenantId, conversationId);
     const en = await this.isEnglish(conversationId);
-    const body = en ? toEnglish(bodyIn) : bodyIn;
+    const body = en ? this.englishOnly(toEnglish(bodyIn), conversationId, bodyIn) : bodyIn;
     const buttonText = en ? titleToEnglish(buttonTextIn) : buttonTextIn;
     const sections = en ? sectionsToEnglish(sectionsIn) : sectionsIn;
     const header = en && headerIn ? titleToEnglish(toEnglish(headerIn)) : headerIn;

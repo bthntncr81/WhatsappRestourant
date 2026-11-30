@@ -13,6 +13,7 @@
  * API process and the worker see the same value.
  */
 import redis from '../db/redis';
+import { EN_FOOD_WORDS } from './nlu/menu-lexicon';
 
 export type CustomerLang = 'tr' | 'en';
 
@@ -85,6 +86,19 @@ export function languageScores(text: string | null | undefined): { en: number; t
       en += 1;
       if (!EN_WEAK.has(w)) strong += 1;
     } else if (w.length > 4 && TR_SUFFIX.test(w)) tr += 1;
+  }
+  // English food words («spicy», «curry», «meat», «water») say English only
+  // next to another English word: «1 spicy pizza and 1 meat five» is English
+  // (holdout2 30.11: its first reply went out Turkish); a bare «Spicy Chicken
+  // Burger» (a menu name a Turkish customer types too) decides nothing.
+  if (en >= 1) {
+    let food = 0;
+    for (const w of new Set(words(text || ''))) if (EN_FOOD_WORDS[w] && !TR_WORDS.has(w) && !EN_WORDS.has(w)) food += 1;
+    // with only a weak word around («Mac and Cheese», «no onion please») two food words are needed
+    if (food > 0 && (strong >= 1 || food >= 2)) {
+      en += food;
+      strong += 1;
+    }
   }
   return { en, tr, strong };
 }
