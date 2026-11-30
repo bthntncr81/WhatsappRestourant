@@ -2103,3 +2103,17 @@ test('A11: the "ilettim" / closed / busy texts are skipped when the flow looks f
     resetAll();
   }
 });
+
+// ---------------------------------------------------------------- courier fee on the order (review 29.11)
+
+test('written address with NO fee rule: an older fee (from a pin) is cleared on the order; with a rule the told fee is kept', async () => {
+  for (const [fee, expected] of [[null, null], [15, 15]] as const) {
+    const s = setupFlow({ phase: 'ADDRESS_SELECTION', order: draftOrder({ deliveryFee: 30 }) });
+    stub(geoService, 'getTypedAddressTerms', async () => ({ store: { id: 's1', name: 'High Five', phone: null }, deliveryFee: fee, minBasket: null, maxRadiusKm: null }));
+    const ctx = { tenantId: 't1', conversationId: 'c1', conversation: s.conv, message: { id: 'mx', kind: 'TEXT', text: 'Atatürk Mah. Gül sokak no 5 daire 3', direction: 'IN' } };
+    await (conversationFlowService as any).acceptTypedAddress(ctx, 'Atatürk Mah. Gül sokak no 5 daire 3');
+    assert.equal(s.order.deliveryAddress, 'Atatürk Mah. Gül sokak no 5 daire 3', bodies(s.sent));
+    assert.equal((s.order as any).deliveryFee, expected, `rule fee ${fee}`);
+    resetAll();
+  }
+});
