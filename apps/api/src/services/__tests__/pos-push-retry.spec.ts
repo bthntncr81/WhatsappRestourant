@@ -539,3 +539,35 @@ test('a tenant without POS: setPendingConfirmation writes no lease, the push wri
   assert.equal(posPushStateOf(o), 'none');
   assert.equal(dto.posPushState, 'none');
 });
+
+// ---------------------------------------------------------------- review 29.11: each order its own clock
+
+test('a tick with slow pushes: every order is dated with its OWN time (default clock), not the tick start', async () => {
+  const past = new Date(Date.now() - 1000);
+  const w = world({ posPushAttempts: 1, posPushNextAt: past });
+  w.orders.push({ ...w.orders[0], id: 'o2', orderNumber: 43 });
+  globalThis.fetch = (async () => {
+    w.pushes += 1;
+    await new Promise((r) => setTimeout(r, 60));
+    return { ok: false, status: 503, json: async () => ({}), text: async () => '' };
+  }) as any;
+  const before = Date.now();
+  const out = await posIntegrationService.retryPosPushes();
+  assert.equal(out.rescheduled, 2);
+  const [a, b] = w.orders;
+  assert.ok(+a.posPushNextAt >= before + 5 * MIN, 'the first one dated from its own start');
+  assert.ok(+b.posPushNextAt - +a.posPushNextAt >= 50, `the second one dated after the first push: ${+b.posPushNextAt - +a.posPushNextAt} ms`);
+});
+
+test('a clock function is called per order (the claim lease and the next retry use it)', async () => {
+  const t0 = new Date(Date.now() - 1000);
+  const w = world({ posPushAttempts: 1, posPushNextAt: t0 });
+  w.orders.push({ ...w.orders[0], id: 'o2', orderNumber: 43 });
+  pos(w, [{ status: 502 }, { status: 502 }]);
+  const times = [0, 1, 2].map((i) => new Date(t0.getTime() + 1000 + i * MIN));
+  let calls = 0;
+  await posIntegrationService.retryPosPushes(() => times[Math.min(calls++, 2)]);
+  assert.equal(calls, 3, 'tick start + one per order');
+  assert.equal(+w.orders[0].posPushNextAt, +times[1] + 5 * MIN);
+  assert.equal(+w.orders[1].posPushNextAt, +times[2] + 5 * MIN);
+});

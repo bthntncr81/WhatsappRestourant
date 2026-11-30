@@ -4,6 +4,7 @@ import { inactivityTimeoutService } from '../../api/src/services/inactivity-time
 import { humanHandoffService } from '../../api/src/services/human-handoff.service';
 import { billingService } from '../../api/src/services/billing.service';
 import { posIntegrationService } from '../../api/src/services/pos-integration.service';
+import { singleFlight } from '../../api/src/services/single-flight';
 import prisma from '../../api/src/db/prisma';
 
 const config = getConfig();
@@ -61,15 +62,6 @@ async function processInactivityTimeouts() {
       return 0;
     });
     if (busy > 0) console.log(`Human busy notice: ${busy} sent`);
-    // A confirmed order that did not reach the POS → retried 1, 5, 15 min later
-    // (state on the order; a restart loses nothing)
-    const pos = await posIntegrationService.retryPosPushes().catch((err) => {
-      console.error('POS push retry error:', err);
-      return null;
-    });
-    if (pos && (pos.sent > 0 || pos.rescheduled > 0 || pos.failed > 0)) {
-      console.log(`POS push retry: ${pos.sent} sent, ${pos.rescheduled} rescheduled, ${pos.failed} gave up`);
-    }
     const warnings = await inactivityTimeoutService.sendInactivityWarnings();
     const cancellations = await inactivityTimeoutService.cancelInactiveOrders();
     if (warnings.warned > 0 || cancellations.cancelled > 0) {
@@ -81,6 +73,24 @@ async function processInactivityTimeouts() {
     console.error('Inactivity timeout processing error:', err);
   }
 }
+
+// POS push retry: runs every 30 seconds, in its OWN loop with its own
+// "running" flag (review 29.11): a tick waiting on slow POS answers (15 s
+// timeout per order) is never overlapped by the next one.
+// A confirmed order that did not reach the POS → retried 1, 5, 15 min later
+// (state on the order; a restart loses nothing).
+const POS_RETRY_INTERVAL_MS = 30_000;
+
+const processPosRetries = singleFlight(async () => {
+  try {
+    const pos = await posIntegrationService.retryPosPushes();
+    if (pos.sent > 0 || pos.rescheduled > 0 || pos.failed > 0) {
+      console.log(`POS push retry: ${pos.sent} sent, ${pos.rescheduled} rescheduled, ${pos.failed} gave up`);
+    }
+  } catch (err) {
+    console.error('POS push retry error:', err);
+  }
+});
 
 // Subscription lifecycle: runs every 5 minutes
 const SUBSCRIPTION_CHECK_INTERVAL_MS = 5 * 60_000;
@@ -143,6 +153,7 @@ async function main() {
   setInterval(processCampaignSends, SEND_INTERVAL_MS);
   setInterval(syncProfiles, SYNC_INTERVAL_MS);
   setInterval(processInactivityTimeouts, INACTIVITY_CHECK_INTERVAL_MS);
+  setInterval(processPosRetries, POS_RETRY_INTERVAL_MS);
   setInterval(processSubscriptionLifecycle, SUBSCRIPTION_CHECK_INTERVAL_MS);
   setInterval(syncPosMenus, POS_MENU_SYNC_INTERVAL_MS);
 
