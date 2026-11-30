@@ -452,3 +452,39 @@ test('review 7: a pick name that is also its own cart line from this message sta
   await send("1 dört peynirli ve 1 tane 2'li gurme pizza");
   assert.deepEqual(f.line.optionsJson, []);
 });
+
+// ---------------------------------------------------------------- second review 30.11
+
+test('review2 #2: Turkish two-word picks keep their order («ayran büyük kola»)', () => {
+  const d = names(['Ayran', 'Büyük Ayran', 'Kola', 'Büyük Kola']);
+  assert.deepEqual(parseOptionPicks('ayran büyük kola', d), ['Ayran', 'Büyük Kola']);
+  assert.deepEqual(parseOptionPicks('ayran buyuk kola lutfen', d), ['Ayran', 'Büyük Kola']);
+  assert.deepEqual(parseOptionPicks('mushroom margherita', MIXED), ['Margherita Mantarlı']);
+});
+
+for (const phrase of ['sorry, cancel that', 'cancel that, sorry', 'let me cancel that', 'cancel it again', 'iptal sonra', 'no sorry cancel']) {
+  test(`review2 #1: «${phrase}» is not a whole-order cancel`, async () => {
+    setupPack(EFSANE_PACK);
+    await send('meat five');
+    await send(phrase);
+    assert.ok(!fake.__calls.some((c) => c.model === 'order' && c.method === 'updateMany' && c.args?.data?.status === 'CANCELLED'), phrase);
+  });
+}
+
+test('review2 #6: «kola 2 si yeter» never resizes the pack; «2 si yeter» alone does', () => {
+  const cur = { n: 4, base: 'eko pizza', drink: true, dessert: false };
+  assert.equal(requestedShape('kola 2 si yeter', cur), null);
+  assert.equal(requestedShape('ayran 2 tane yeter', cur), null);
+  assert.equal(requestedShape('2 si yeter', cur)?.n, 2);
+  assert.equal(requestedShape('oh wait thats too much, 2 is enough', cur)?.n, 2);
+});
+
+test('review2 #3: a separate «Dört Peynirli Pizza» line keeps the pack at step 1', async () => {
+  const f = openingSetup();
+  const single = { id: 'li0', orderId: 'o1', menuItemId: 'mi-dp', menuItemName: 'Dört Peynirli Pizza', qty: 1, unitPrice: 500, optionsJson: [], notes: null, createdAt: new Date() };
+  fake.__handlers.orderItem.findMany = async () => [single, f.line];
+  const findMany = fake.__handlers.menuItem.findMany;
+  fake.__handlers.menuItem = { findMany, findUnique: async (a: any) => (a?.where?.id === 'mi-dp' ? { id: 'mi-dp', name: 'Dört Peynirli Pizza', optionGroups: [] } : GURME_PACK) };
+  await send("1 dört peynirli pizza ve 1 tane 2'li gurme pizza");
+  assert.deepEqual(f.line.optionsJson, []);
+});

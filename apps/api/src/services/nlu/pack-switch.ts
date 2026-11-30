@@ -80,7 +80,8 @@ export function requestedShape(raw: string, current: PackShape): PackShape | nul
   // an enough / just / make-it word, so "2 ayran" never resizes the pack.
   let bareCount = false;
   if (sizes.length === 0) {
-    for (const m of t.matchAll(/ (\d|two|three|four|five|iki|uc|dort|bes)(?: si| tane| tanesi)? (?:is enough|are enough|will do|is fine|yeter|yeterli|yeterli olur|kafi)\b/g)) {
+    // whole message only, fillers around it («kola 2 si yeter» is a drink count — second review 30.11)
+    for (const m of t.matchAll(/^ (?:(?:oh|wait|ok|okay|tamam|no|hayir|actually|aslinda|thats|that s|its|too|much|cok|fazla|oldu|ya|bence|hmm) )*(\d|two|three|four|five|iki|uc|dort|bes)(?: si| tane| tanesi)? (?:is enough|are enough|will do|is fine|yeter|yeterli|yeterli olur|kafi)(?: then| please| pls| lutfen)? $/g)) {
       bareCount = true;
       sizes.push(/^\d$/.test(m[1]) ? Number(m[1]) : NUM_WORDS[m[1]]);
     }

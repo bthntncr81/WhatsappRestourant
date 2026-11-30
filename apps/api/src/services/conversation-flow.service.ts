@@ -5217,15 +5217,16 @@ export class ConversationFlowService {
     if (((open.orderItem.optionsJson as any[]) || []).length > 0) return false;
     const opts = open.missing.options.map((o) => ({ name: o.name, group: open.missing!.groupName }));
     if (hasNegation(raw) || isQuestionNotPick(raw, { options: opts })) return false;
-    const picks = parseOptionPicks(raw, opts);
+    // the step reads it with parseOptionEdit: only what it would ADD counts
+    // («2'li gurme pizza instead, dört peynirli» — second review 30.11)
+    const picks = parseOptionEdit(raw, opts).add;
     if (picks.length === 0) return false;
     // «1 dört peynirli ve 1 tane 2'li gurme pizza»: the pick name is also a line
     // of its own from this message — a separate pizza, not the pack's first one.
     const lines = await prisma.orderItem.findMany({ where: { orderId } });
-    const own = new Set(
-      (Array.isArray(lines) ? lines : []).filter((l: any) => l.id !== open.orderItem.id).map((l: any) => foldTr(String(l.menuItemName || ''))),
-    );
-    return !picks.some((p) => own.has(foldTr(p)));
+    // matched like a pick, not by equal text: «Dört Peynirli Pizza» line vs the «Dört Peynirli» option
+    const own = (Array.isArray(lines) ? lines : []).filter((l: any) => l.id !== open.orderItem.id).map((l: any) => String(l.menuItemName || ''));
+    return !picks.some((p) => own.some((n) => parseOptionPicks(n, [{ name: p }]).length > 0));
   }
 
   /** Re-send the option list for the bundle line that still misses a required option. */
@@ -6993,12 +6994,8 @@ export class ConversationFlowService {
       /(^| )(empty|clear) (the |my )?(cart|basket|order)( |$)/.test(t);
     // Or a bare cancel with only interjections around it ("yok iptal et", "of ya iptal", "wait cancel it pls").
     const FILL = new Set(['yok', 'abi', 'abla', 'tamam', 'ya', 'lan', 'of', 'off', 'hayir', 'evet', 'hocam', 'kardesim', 'ok',
-      'please', 'pls', 'plz', 'wait', 'no', 'just', 'actually', 'aslinda', 'neyse', 'o', 'zaman', 'it', 'that', 'lutfen', 'artik',
-      // Deferring or restarting around the bare cancel (holdout2 30.11: "iptal et
-      // bırak", "iptal ediyorum ya sonra yazarım", "cancel it, sorry. let me start
-      // over" kept the pack / the old cart). No item may be named (checked below).
-      'birak', 'birakin', 'birakalim', 'sonra', 'yazarim', 'yazariz', 'bakarim', 'simdilik', 'bastan', 'yeniden',
-      'basla', 'baslayalim', 'baslayayim', 'sorry', 'let', 'lets', 'me', 'start', 'over', 'again', 'from', 'scratch']);
+      'please', 'pls', 'plz', 'wait', 'no', 'just', 'actually', 'aslinda', 'neyse', 'o', 'zaman', 'it', 'that', 'lutfen', 'artik']);
+
     // A reason ("yanlış", "wrong", "fazla oldu", "this") alone may mean the LAST
     // PICK ("yanlış seçtim iptal", "oops wrong, cancel that", "no, cancel this"
     // at an offer — review 30.11): it counts only next to an order word
@@ -7006,10 +7003,21 @@ export class ConversationFlowService {
     const REASON = new Set(['yanlis', 'sey', 'verdim', 'wrong', 'thing', 'ordered', 'i', 'the', 'this', 'fazla', 'oldu', 'mistake', 'my', 'a']);
     const ORDER_WORD = /(^| )(ordered|order|siparis\w*|start over|bastan|from scratch)( |$)/;
     const CANCEL = /^(iptal|et|edin|ediyorum|edelim|vazgec\w*|cancel)$/;
-    const ws = t.split(' ');
+    // Deferring or restarting, as WHOLE phrases only (holdout2 30.11: "iptal et
+    // bırak", "iptal ediyorum ya sonra yazarım", "cancel it, sorry. let me start
+    // over" kept the pack / the old cart). A lone "sorry", "sonra", "again" is
+    // not one ("sorry, cancel that" may be the offer or the last pick — second
+    // review 30.11). With such a phrase an apology may stand around it.
+    const RESTART =
+      /(^| )((let me |lets |let s )?start (it )?(all )?over( again)?|from scratch|bastan( basla\w*)?|yeniden basla\w*|sonra (yazar\w*|bakar\w*)|simdilik)( |$)/g;
+    const restart = RESTART.test(t);
+    let rest = t.replace(RESTART, ' ').replace(/(^| )((iptal|vazgec\w*)( et| edin| ediyorum)?) birak\w*( |$)/g, '$1$2$5');
+    rest = rest.replace(/\s+/g, ' ').trim();
+    const APOLOGY = new Set(['sorry', 'pardon', 'ozur', 'dilerim', 'kusura', 'bakmayin']);
+    const ws = rest ? rest.split(' ') : [];
     const bare =
       ws.some((w) => /^(iptal|vazgec|cancel)/.test(w)) &&
-      ws.every((w) => CANCEL.test(w) || FILL.has(w) || (REASON.has(w) && ORDER_WORD.test(t)));
+      ws.every((w) => CANCEL.test(w) || FILL.has(w) || (restart && APOLOGY.has(w)) || (REASON.has(w) && ORDER_WORD.test(t)));
     if (!wholePhrase && !bare) return false;
     // An explicit whole-order phrase decides on its own ("iptal hepsi boşaltın
     // sepeti": the menu matcher took a word for a product — TR-192), unless it

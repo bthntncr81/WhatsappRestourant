@@ -119,7 +119,8 @@ function mentionsOf(text: string, options: OpenOption[]): { ts: Tok[]; found: Me
   const found = findMentions(ts, options, 'names');
   if (NEGATION_CUE.test(foldTr(text))) return { ts, found };
   const tsAll = toks(text, 'all');
-  const foundAll = findMentions(tsAll, options, 'all');
+  const english = tsAll.length === ts.length ? tsAll.map((t, k) => t.w !== ts[k].w) : [];
+  const foundAll = findMentions(tsAll, options, 'all', english);
   if (found.length === 0) return { ts: tsAll, found: foundAll };
   // A taste word only lengthened a name already found («mushroom margherita»:
   // Margherita → Margherita Mantarlı): same count, every name inside a longer one.
@@ -175,7 +176,13 @@ function numberValue(w: string): number | null {
 }
 
 /** Every open option named in `ts`, in text order, with its multiplier. */
-function findMentions(ts: Tok[], options: OpenOption[], level: Level = 'names'): Mention[] {
+/**
+ * `english`: per token, true when it came from an English taste / ingredient
+ * word. Words in another order («mushroom margherita») are read only around
+ * such a token — never in a Turkish text («ayran büyük kola» is Ayran + Büyük
+ * Kola; second review 30.11).
+ */
+function findMentions(ts: Tok[], options: OpenOption[], level: Level = 'names', english: boolean[] = []): Mention[] {
   if (ts.length === 0 || options.length === 0) return [];
   const words = ts.map((t) => t.w);
   const full = options
@@ -228,9 +235,10 @@ function findMentions(ts: Tok[], options: OpenOption[], level: Level = 'names'):
       // Words in another order: «mushroom margherita» = Margherita Mantarlı
       // (English puts the describing word first) — full names of 2+ words,
       // a window of exactly that many free words, before shorter names.
-      for (const anyOrder of p === 0 && o.ws.length >= 2 ? [false, true] : [false]) {
+      for (const anyOrder of p === 0 && o.ws.length >= 2 && english.some(Boolean) ? [false, true] : [false]) {
         for (let i = 0; i + o.ws.length <= ts.length; i++) {
           if (used.slice(i, i + o.ws.length).some(Boolean)) continue;
+          if (anyOrder && !english.slice(i, i + o.ws.length).some(Boolean)) continue;
           if (anyOrder ? !unordered(o, i) : !o.ws.every((w, k) => wordMatches(words[i + k], w))) continue;
           // A one-word option of ≤3 letters ("su") only as a whole word, never by typo
           if (o.ws.length === 1 && o.ws[0].length <= 3 && words[i] !== o.ws[0]) continue;
@@ -387,7 +395,7 @@ function editScope(text: string, options: OpenOption[]): { text: string; correct
     if (s.info) lastInfo = i;
   });
   if (lastInfo >= 0 && lastInfo < sents.length - 1) sents = sents.slice(lastInfo + 1);
-  const named = sents.map((s) => findMentions(toks(s.text), options).length > 0);
+  const named = sents.map((s) => mentionsOf(s.text, options).found.length > 0);
   for (let i = sents.length - 1; i >= 1; i--) {
     if (!COMMIT_START.test(firstWords(sents[i].text))) continue;
     if (!named.slice(i).some(Boolean)) continue;
