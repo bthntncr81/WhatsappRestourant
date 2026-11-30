@@ -102,7 +102,11 @@ try {
       '@whatres/shared': path.join(root, 'libs/shared/src/index.ts'),
     },
   });
-  const resolved = args.map((a) => (a.startsWith('--') || !/[/.]/.test(a) ? a : a.split(',').map((p) => path.resolve(p)).join(',')));
+  // A number ("--tavan-usd 0.75") is a value, never a path (30.11: a decimal cap
+// became an absolute path → NaN → the run had NO cap).
+const resolved = args.map((a) =>
+  a.startsWith('--') || !/[/.]/.test(a) || /^\d+(\.\d+)?$/.test(a) ? a : a.split(',').map((p) => path.resolve(p)).join(','),
+);
   const r = spawnSync(process.execPath, [outfile, ...resolved], { env, cwd: tmp, stdio: 'inherit' });
   process.exitCode = r.status ?? 1;
 } finally {
