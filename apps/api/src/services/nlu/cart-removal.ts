@@ -41,11 +41,14 @@ const VERBS: string[][] = [
   ['do', 'not', 'want'], ['don', 't', 'want'], ['dont', 'want'],
   ['take', 'out'], ['remove'], ['cancel'], ['delete'],
 ];
-const FILLERS = new Set(['the', 'my', 'please', 'pls', 'plz', 'lutfen', 'tamam', 'ya', 'abi', 'ok', 'okay', 'just']);
+const FILLERS = new Set(['the', 'my', 'please', 'pls', 'plz', 'lutfen', 'tamam', 'ya', 'abi', 'ok', 'okay', 'just', 'thanks', 'tesekkurler', 'tesekkur', 'ederim', 'sagol', 'sagolun']);
 const AND = new Set(['ve', 'and', 'ile']);
 const COUNT_WORDS: Record<string, number> = { bir: 1, one: 1, a: 1, an: 1, iki: 2, two: 2, uc: 3, three: 3, dort: 4, four: 4 };
 /** Never a removal: a negation, an exception. */
 const BLOCK = /\b(haric|except|disinda|not|no|never|etme\w*|silme\w*|cikarma\w*|kaldirma\w*|istemem)\b/;
+const SWAP_OR_ADD = /\b(yerine|instead|olsun|ekle\w*|add|also|plus|daha|swap|switch|change|replace|degistir\w*|cevir\w*|bir de|bi de|birde)\b/;
+/** A clause with no removal verb may only keep or thank («only tropicana please»); anything else → the NLU. */
+const KEEP_ONLY = new Set(['only', 'sadece', 'yalniz', 'yalnizca', 'kalsin', 'keep', 'thanks', 'thank', 'you', 'tesekkurler', 'sagol', 'that', 's', 'all', 'it', 'bu', 'kadar']);
 const REMOVAL_WORD = /^(iptal|cikar\w*|kaldir\w*|sil|silin|silelim|cancel|remove|delete|istemiyor\w*|olmasin)$/;
 
 function tokens(s: string): string[] {
@@ -71,6 +74,9 @@ export function parseCartRemoval(raw: string, lines: CartLine[]): CartRemoval | 
   const folded = ` ${foldTr(raw).replace(/[’'`]/g, ' ').replace(/\s+/g, ' ')} `;
   // «don't want» is a removal; any other negation / exception is not
   if (BLOCK.test(folded.replace(/\b(dont|don t|do not) want\b/g, 'want'))) return null;
+  // a swap or an add anywhere («pepsi iptal, onun yerine fanta», «ayran olmasın,
+  // kola olsun», «remove the coke, add a sprite»): the NLU reads it whole (review 30.11)
+  if (SWAP_OR_ADD.test(folded)) return null;
   const named = lines.map((l) => ({ line: l, ws: nameTokens(l.name) })).filter((x) => x.ws.length > 0);
 
   const out: Array<{ id: string; name: string; qty: number; all: boolean }> = [];
@@ -78,6 +84,7 @@ export function parseCartRemoval(raw: string, lines: CartLine[]): CartRemoval | 
   let reason: 'which' | 'howMany' = 'which';
   const clauses = foldTr(raw)
     .replace(/[’'`]/g, ' ')
+    .replace(/\bthank you\b/g, ' ')
     .split(/[,.;!?\n]|\b(?:but|ama|fakat|only|sadece|yalnizca|yalniz)\b/)
     .map((c) => tokens(c))
     .filter((c) => c.length > 0);
@@ -100,6 +107,9 @@ export function parseCartRemoval(raw: string, lines: CartLine[]): CartRemoval | 
     if (!verb) {
       // no removal verb at an edge: a removal word inside means we could not read it
       if (c0.some((w) => REMOVAL_WORD.test(w))) return null;
+      // a keep / thanks clause, or only names of cart lines («only tropicana please»); anything else → NLU
+      const allNames = new Set(named.flatMap((n) => n.ws));
+      if (!c.every((w) => KEEP_ONLY.has(w) || allNames.has(w) || FILLERS.has(w))) return null;
       continue;
     }
     // the rest: ([count] name [N tane | birini | bir tanesini]) joined by ve / and

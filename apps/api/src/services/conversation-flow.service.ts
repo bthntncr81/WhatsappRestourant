@@ -5879,9 +5879,28 @@ export class ConversationFlowService {
     const items = ((order?.items ?? []) as any[]);
     if (!order || items.length === 0) return null;
     // keyed by position: a line is one row whatever its id
-    const r = parseCartRemoval(raw, items.map((i, k) => ({ id: String(k), name: String(i.menuItemName || ''), qty: Number(i.qty || 1) })));
+    let r = parseCartRemoval(raw, items.map((i, k) => ({ id: String(k), name: String(i.menuItemName || ''), qty: Number(i.qty || 1) })));
+    // the answer to our «Kaç tanesini çıkaralım?» (review 30.11): a bare count or «hepsi / all»
+    const meta = await this.readFlowMeta(ctx.conversationId);
+    const pend = meta.pendingRemoval as { name?: string; at?: number } | undefined;
+    if (pend) {
+      await this.writeFlowMeta(ctx.conversationId, { pendingRemoval: undefined });
+      const fresh = typeof pend.at === 'number' && Date.now() - pend.at < 30 * 60_000;
+      const k = items.findIndex((i) => String(i.menuItemName || '') === pend.name);
+      const t = ` ${foldedWords(raw).join(' ')} `;
+      const m = /^ (?:(\d{1,2})|(bir|one)|(iki|two)|(uc|three)|(hepsi|hepsini|tumu|tumunu|all|all of them)) ?(tane|tanesini|adet|of them)? $/.exec(t);
+      if (!r && fresh && k >= 0 && m) {
+        const line = items[k];
+        const n = m[1] ? Number(m[1]) : m[2] ? 1 : m[3] ? 2 : m[4] ? 3 : Number(line.qty);
+        if (n > 0) {
+          const qty = Math.min(n, Number(line.qty));
+          r = { kind: 'remove', items: [{ id: String(k), name: String(line.menuItemName), qty, all: qty >= Number(line.qty) }] };
+        }
+      }
+    }
     if (!r) return null;
     if (r.kind === 'ask') {
+      if (r.reason === 'howMany') await this.writeFlowMeta(ctx.conversationId, { pendingRemoval: { name: r.names[0], at: Date.now() } });
       await this.sendText(
         ctx,
         r.reason === 'howMany'

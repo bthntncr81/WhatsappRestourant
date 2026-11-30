@@ -748,3 +748,36 @@ test('review3 #5: a bare name near an open option («kola» for «Kutu Kola») n
   await send('and a kola');
   assert.equal(nlu, 0);
 });
+
+// ---------------------------------------------------------------- review 30.11 (3. tur yeniden denetim)
+
+test('review4: a removal with a swap / add in another clause goes whole to the NLU', () => {
+  const cart = [
+    { id: 'p', name: 'Pepsi', qty: 1 }, { id: 'a', name: 'Ayran', qty: 1 }, { id: 'k', name: 'Kola', qty: 2 },
+    { id: 'h', name: 'Hamburger', qty: 1 }, { id: 'y', name: 'Yedigün', qty: 1 }, { id: 'c', name: 'Coke', qty: 1 },
+  ];
+  for (const t of [
+    'pepsi iptal, onun yerine fanta', 'remove the coke, add a sprite', 'ayran olmasın, kola olsun', 'hamburger olmasın, ayran olsun',
+    'pepsiyi iptal et. 2 ayran ekle', 'cancel the yedigun, tropicana instead', 'yedigünü çıkarın, yerine tropicana',
+    'remove the pepsi. and a water please', 'iki kola olmasın, bir kola olsun', 'cancel the pepsi, i want a fanta',
+  ]) {
+    assert.equal(parseCartRemoval(t, cart), null, t);
+  }
+  // a keep / thanks clause still lets the removal through
+  assert.deepEqual((parseCartRemoval('cancel the yedigun, only ayran please', cart) as any)?.items?.map((i: any) => i.name), ['Yedigün']);
+  assert.deepEqual((parseCartRemoval('yedigünü çıkarın teşekkürler', cart) as any)?.items?.map((i: any) => i.name), ['Yedigün']);
+});
+
+test('review4: the answer to «Kaç tanesini çıkaralım?» («2», «hepsi») removes that many', async () => {
+  const f = setupPack(EFSANE_PACK);
+  f.conv.flowSubState = null;
+  f.conv.phase = 'ORDER_REVIEW';
+  const kola = { id: 'lk', orderId: 'o1', menuItemId: 'mi-k', menuItemName: 'Kola', qty: 3, unitPrice: 50, optionsJson: [], notes: null, createdAt: new Date() };
+  const burger = { id: 'lb', orderId: 'o1', menuItemId: 'mi-b', menuItemName: 'Hamburger', qty: 1, unitPrice: 300, optionsJson: [], notes: null, createdAt: new Date() };
+  f.order.items = [burger, kola];
+  stub(nluOrchestratorService, 'processMessage', async () => ({}));
+  await send('kolayı çıkarın');
+  assert.match(outOf(f), /Kaç tanesini çıkaralım/);
+  await send('2');
+  assert.ok(fake.__calls.some((c) => c.model === 'orderItem' && c.method === 'update' && c.args?.where?.id === 'lk' && c.args?.data?.qty === 1), JSON.stringify(fake.__calls.filter((c) => c.model === 'orderItem')));
+});
