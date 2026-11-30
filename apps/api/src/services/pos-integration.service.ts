@@ -1,5 +1,6 @@
 import prisma from '../db/prisma';
 import { createLogger } from '../logger';
+import { AppError } from '../middleware/error-handler';
 import { menuService } from './menu.service';
 import { buildPosOrderPayload, optionIdKey } from './pos-order-payload';
 import { whatsappConfigService } from './whatsapp-config.service';
@@ -135,10 +136,12 @@ export function posPushStateOf(order: {
   posPushAttempts?: number | null;
   posPushNextAt?: Date | string | null;
   posPushFailedAt?: Date | string | null;
+  posPushAcknowledgedAt?: Date | string | null;
 }): PosPushState {
   if (order.externalOrderId) return 'ok';
   if (order.status && (POS_SKIP_STATUSES as readonly string[]).includes(order.status)) return 'none';
-  if (order.posPushFailedAt) return 'failed';
+  // staff pressed "Elle girdim": entered by hand, no more "enter it by hand" badge
+  if (order.posPushFailedAt) return order.posPushAcknowledgedAt ? 'none' : 'failed';
   // attempts 0 + posPushNextAt = the first push's lease (being sent): no badge yet
   if (order.posPushNextAt) return order.posPushAttempts === 0 ? 'none' : 'retrying';
   return 'none';
@@ -221,6 +224,7 @@ export class PosIntegrationService {
         tenantId,
         externalOrderId: null,
         posPushFailedAt: { not: null, gte: new Date(now.getTime() - POS_ALERT_WINDOW_MS) },
+        posPushAcknowledgedAt: null,
         status: { notIn: [...POS_SKIP_STATUSES] },
       },
       // the NEWEST 20 (review 29.11: 'asc' kept yesterday's and hid a new one)
@@ -234,6 +238,31 @@ export class PosIntegrationService {
       failedAt: (r.posPushFailedAt as Date).toISOString(),
       reason: r.posPushLastError,
     }));
+  }
+
+  /**
+   * Staff pressed "Elle girdim" on the panel POS band (29.11): the order was
+   * entered by hand, the alert stops. Tenant-scoped; only an order whose push
+   * gave up and is not in the POS. Pressing it twice is harmless.
+   */
+  async acknowledgePosFailure(tenantId: string, orderId: string, now = new Date()): Promise<{ acknowledgedAt: string }> {
+    const o = await prisma.order.findFirst({
+      where: { id: orderId, tenantId },
+      select: { orderNumber: true, conversationId: true, externalOrderId: true, posPushFailedAt: true, posPushAcknowledgedAt: true },
+    });
+    if (!o) throw new AppError(404, 'ORDER_NOT_FOUND', 'Order not found');
+    if (o.posPushAcknowledgedAt) return { acknowledgedAt: new Date(o.posPushAcknowledgedAt).toISOString() };
+    if (!o.posPushFailedAt || o.externalOrderId) {
+      throw new AppError(400, 'POS_NOT_FAILED', 'This order has no POS failure to acknowledge');
+    }
+    const r = await prisma.order.updateMany({
+      where: { id: orderId, tenantId, externalOrderId: null, posPushFailedAt: { not: null }, posPushAcknowledgedAt: null },
+      data: { posPushAcknowledgedAt: now },
+    });
+    if (r.count === 1) {
+      await this.posNote(tenantId, o.conversationId, `Sipariş #${o.orderNumber || 0} panelde «POS'a elle girildi» olarak işaretlendi.`);
+    }
+    return { acknowledgedAt: now.toISOString() };
   }
 
   /**
