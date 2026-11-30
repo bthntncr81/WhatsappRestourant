@@ -586,10 +586,15 @@ export class PosIntegrationService {
       }
     }
 
-    // A successful ONLINE card payment (door payments are recorded as CASH there)
-    const paidOnline =
-      (await prisma.orderPayment.count({ where: { orderId, tenantId, method: 'CREDIT_CARD', status: 'SUCCESS' } })) > 0;
-    const { payload, skipped } = buildPosOrderPayload(order, externalItemIds, externalOptionIds, paidOnline);
+    // Successful ONLINE card payments (door payments are recorded as CASH there):
+    // no paymentMethod then, the note says "paid online, do not collect".
+    const onlinePayments = await prisma.orderPayment.findMany({
+      where: { orderId, tenantId, method: 'CREDIT_CARD', status: 'SUCCESS' },
+      select: { amount: true },
+    });
+    const onlinePaid =
+      onlinePayments.length > 0 ? { amount: onlinePayments.reduce((t, p) => t + Number(p.amount ?? 0), 0) } : null;
+    const { payload, skipped } = buildPosOrderPayload(order, externalItemIds, externalOptionIds, onlinePaid);
     const items = payload.items;
     for (const item of skipped) {
       logger.warn(

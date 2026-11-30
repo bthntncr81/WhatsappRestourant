@@ -67,23 +67,39 @@ export interface PosOrderPayload {
   discount?: number;
   /** The courier fee the customer was told (delivery only); OtOrder otherwise applies its own default. */
   deliveryFee?: number;
-  /** OtOrder PaymentMethod: CASH / CREDIT_CARD (at the door or counter) / ONLINE (already paid online). */
-  paymentMethod?: 'CASH' | 'CREDIT_CARD' | 'ONLINE';
+  /**
+   * OtOrder PaymentMethod: CASH / CREDIT_CARD (at the door or counter). NEVER
+   * 'ONLINE': OtOrder stores ONLINE as an UNPAID online order (PENDING) — no
+   * receipt, the courier sees "collect by card", deleted after 30 min. A paid
+   * online order sends no paymentMethod and says so in the note instead.
+   */
+  paymentMethod?: 'CASH' | 'CREDIT_CARD';
   quotedTotal: number;
+}
+
+/** A successful online card payment of the order: what iyzico charged (sum of the successful payments). */
+export interface OnlinePaid {
+  amount: number;
 }
 
 /**
  * The payment method for the POS (owner default 29.11: the courier must know
  * how to collect). The bot stores CREDIT_CARD for BOTH the card at the door
  * and a card paid online, so `paidOnline` (a successful online card payment
- * exists) decides: a paid order must never look like "collect by card".
+ * exists) decides. Paid online → NOTHING (review 29.11: OtOrder reads
+ * 'ONLINE' as unpaid + PENDING); the order note carries onlinePaidNote().
  * Unknown → not sent (today's behaviour).
  */
 export function posPaymentMethod(paymentMethod: string | null | undefined, paidOnline: boolean): PosOrderPayload['paymentMethod'] {
-  if (paidOnline) return 'ONLINE';
+  if (paidOnline) return undefined;
   if (paymentMethod === 'CASH') return 'CASH';
   if (paymentMethod === 'CREDIT_CARD') return 'CREDIT_CARD';
   return undefined;
+}
+
+/** The order-note line of a paid online order: the kitchen / courier must not collect again. */
+export function onlinePaidNote(amount: number): string {
+  return `ONLINE ÖDENDİ (${amount.toFixed(2)} TL) — ürün bedelini TAHSİL ETMEYİN`;
 }
 
 interface Choice {
@@ -121,8 +137,9 @@ export function buildPosOrderPayload(
   order: PosPayloadOrder,
   externalItemIds: Map<string, string>,
   externalOptionIds: Map<string, string> = new Map(),
-  paidOnline = false,
+  onlinePaid: OnlinePaid | null = null,
 ): { payload: PosOrderPayload; skipped: PosPayloadOrderItem[] } {
+  const paidOnline = onlinePaid != null;
   const items: PosPayloadItem[] = [];
   const skipped: PosPayloadOrderItem[] = [];
 
@@ -159,8 +176,14 @@ export function buildPosOrderPayload(
       return `${l.qty}x ${l.menuItemName}${names.length ? ` (${names.join(', ')})` : ''}${l.notes ? ` [${l.notes}]` : ''}`;
     })
     .join('; ');
-  // The [VOICE] signature must stay at the start of the note, so this is appended.
-  const notes = [order.notes || '', missing ? `POS'ta karşılığı olmayan ürün: ${missing}` : ''].filter(Boolean).join('\n');
+  // The [VOICE] signature must stay at the start of the note, so these are appended.
+  const notes = [
+    order.notes || '',
+    missing ? `POS'ta karşılığı olmayan ürün: ${missing}` : '',
+    onlinePaid ? onlinePaidNote(onlinePaid.amount) : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
 
   return {
     payload: {
