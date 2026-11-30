@@ -17,6 +17,7 @@ import { posIntegrationService, posPushStateOf, POS_NOTE_MARKER } from '../pos-i
 import { whatsappService } from '../whatsapp.service';
 import { whatsappProviderService } from '../whatsapp-provider.service';
 import { whatsappConfigService } from '../whatsapp-config.service';
+import { orderService } from '../order.service';
 
 const fake = prismaClient as unknown as FakePrisma;
 const realFetch = globalThis.fetch;
@@ -432,4 +433,105 @@ test('a retry that gets a permanent 4xx: failed at once (no 2nd / 3rd retry), on
   assert.match(w.staff[0].text, /ELLE GİRİN #42/);
   await posIntegrationService.retryPosPushes(at(now, 30));
   assert.equal(w.pushes, 1);
+});
+
+// ---------------------------------------------------------------- review 29.11: the first push is durable
+
+/** The real setPendingConfirmation on the in-memory order; the push itself is replaced by `push`. */
+async function submit(w: World, push: (snapshot: Row) => Promise<void> | void) {
+  Object.assign(w.orders[0], {
+    status: 'DRAFT', orderNumber: null, createdAt: new Date(), updatedAt: new Date(), storeId: 's1',
+    conversation: { nearestStoreId: 's1', customerPhone: CUSTOMER_PHONE, customerName: 'Ayşe' },
+  });
+  patch(orderService as any, 'getNextOrderNumber', async () => 42);
+  patch(orderService as any, 'sendOrderNotification', async () => undefined);
+  patch(posIntegrationService, 'pushOrderWithRetry', async () => push({ ...w.orders[0] }));
+  return orderService.setPendingConfirmation('t1', 'o1', { paymentMethod: 'CASH' });
+}
+const orderWrites = () => fake.__calls.filter((c) => c.model === 'order' && /^update/.test(c.method));
+
+test('POS set up: the lease (posPushNextAt = now + 2 min) is written WITH the status, BEFORE the push starts; no badge meanwhile', async () => {
+  const w = world();
+  let seen = null as Row | null;
+  const t0 = Date.now();
+  const dto = await submit(w, (snap) => {
+    seen = snap;
+  });
+  assert.ok(seen, 'push started');
+  assert.equal(seen!.status, 'PENDING_CONFIRMATION');
+  assert.equal(seen!.posPushAttempts, 0);
+  assert.ok(seen!.posPushNextAt instanceof Date, 'lease written before the push');
+  assert.ok(+seen!.posPushNextAt >= t0 + 2 * MIN && +seen!.posPushNextAt <= Date.now() + 2 * MIN);
+  assert.equal(orderWrites().length, 1, 'one write: status + lease together');
+  assert.equal(dto.posPushState, 'none', 'being sent: no "retrying" badge');
+});
+
+test('the API dies during the first push: the worker picks the order after the lease, pushes it, the state is cleared', async () => {
+  const w = world();
+  await submit(w, () => undefined); // the process died: nothing after the lease
+  const lease = +w.orders[0].posPushNextAt;
+  pos(w, [{ status: 201, body: { orderId: 'pos-3', orderNumber: 3 } }]);
+  assert.deepEqual(await posIntegrationService.retryPosPushes(new Date(lease - 30_000)), { sent: 0, rescheduled: 0, failed: 0 }, 'not before the lease ends');
+  assert.equal(w.pushes, 0);
+  const out = await posIntegrationService.retryPosPushes(new Date(lease + 1000));
+  assert.equal(out.sent, 1);
+  assert.equal(w.pushes, 1);
+  const o = w.orders[0];
+  assert.equal(o.externalOrderId, 'pos-3');
+  assert.equal(o.posPushNextAt, null);
+  assert.equal(posPushStateOf(o), 'ok');
+  assert.match(w.notes[0], /yarım kalan ilk gönderim tamamlandı/);
+  assert.equal(w.staff.length, 0);
+});
+
+test('the recovered first push fails too: the first-failure notice once, retry in 1 min', async () => {
+  const w = world();
+  await submit(w, () => undefined);
+  const t = new Date(+w.orders[0].posPushNextAt + 1000);
+  pos(w, [{ status: 503 }]);
+  assert.equal((await posIntegrationService.retryPosPushes(t)).rescheduled, 1);
+  const o = w.orders[0];
+  assert.equal(o.posPushAttempts, 1);
+  assert.equal(+o.posPushNextAt, t.getTime() + MIN);
+  assert.equal(posPushStateOf(o), 'retrying');
+  assert.equal(w.staff.length, 1);
+  assert.match(w.staff[0].text, /POS'A ULAŞMADI #42/);
+});
+
+test('a successful first push ends the lease (posPushNextAt null); a 409 too', async () => {
+  for (const answer of [{ status: 201, body: { orderId: 'pos-1', orderNumber: 1 } }, { status: 409, body: { orderId: 'pos-1' } }]) {
+    const w = world({ posPushNextAt: new Date(Date.now() + 2 * MIN) });
+    pos(w, [answer]);
+    await posIntegrationService.pushOrderWithRetry('t1', 'o1');
+    assert.equal(w.orders[0].externalOrderId, 'pos-1');
+    assert.equal(w.orders[0].posPushNextAt, null, `HTTP ${answer.status}`);
+    assert.equal(posPushStateOf(w.orders[0]), 'ok');
+    restores.splice(0).reverse().forEach((r) => r());
+    fake.__reset();
+  }
+  // already in the POS: the lease is cleared as well
+  const w = world({ externalOrderId: 'pos-x', posPushNextAt: new Date(Date.now() + 2 * MIN) });
+  pos(w, []);
+  await posIntegrationService.pushOrderWithRetry('t1', 'o1');
+  assert.equal(w.orders[0].posPushNextAt, null);
+});
+
+test('a tenant without POS: setPendingConfirmation writes no lease, the push writes nothing, the badge stays "none"', async () => {
+  const w = world({}, { pos: false });
+  pos(w, []);
+  const realPush = posIntegrationService.pushOrderWithRetry.bind(posIntegrationService);
+  let pushed = null as Promise<void> | null;
+  const dto = await submit(w, () => {
+    pushed = realPush('t1', 'o1');
+  });
+  await pushed;
+  const writes = orderWrites();
+  assert.equal(writes.length, 1, `only the status write: ${JSON.stringify(writes.map((c) => c.args.data))}`);
+  assert.equal('posPushNextAt' in writes[0].args.data, false);
+  const o = w.orders[0];
+  assert.equal(o.posPushNextAt, null);
+  assert.equal(o.posPushAttempts, 0);
+  assert.equal(w.pushes, 0);
+  assert.equal(posPushStateOf(o), 'none');
+  assert.equal(dto.posPushState, 'none');
 });
